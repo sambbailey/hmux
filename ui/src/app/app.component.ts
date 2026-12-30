@@ -343,6 +343,11 @@ export class AppComponent implements OnInit, OnDestroy {
   });
   /** Overview's sidebar reaches the top of the window: the title bar starts beside it. */
   protected readonly barStart = computed(() => (this.settingsOpen() || this.usageHistoryOpen() ? 0 : this.overview.barStart()));
+  /** Overview's open agent's workspace, as the menu lists it. */
+  protected readonly overviewOn = computed(() => {
+    const ws = this.overviewTitle()?.ws;
+    return ws ? (this.workspaces().find((w) => w.id === this.linked.homeOf(ws.id)) ?? ws) : null;
+  });
   protected readonly overviewTitle = computed(() => (this.settingsOpen() || this.usageHistoryOpen() || this.overview.narrow() ? null : (this.overviewRef()?.title() ?? null)));
   /** What the title bar names: the tab on screen, not a chat an open ticket covers. */
   protected readonly barTitle = computed<{ name: string; ws: string | null; agent: AgentDto | null; sim: SimTabDto | null; ticket: number | null } | null>(() => {
@@ -504,7 +509,7 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly mac = IS_MAC;
   private readonly paletteActions: PaletteActions = {
     focusAgent: (id) => this.focusAgent(id),
-    pickWorkspace: (id) => this.pickWorkspace(id),
+    pickWorkspace: (id) => this.pickListed(id),
     newAgent: (kind) => void this.newAgent(kind),
     addAgent: () => this.openSettingsAt('agents'),
     addWorkspace: () => void this.addWorkspace(),
@@ -534,8 +539,9 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly paletteItems = computed<PaletteEntry[]>(() =>
     paletteEntries(
       {
-        current: this.workspace(),
-        workspaces: this.workspaces(),
+        current: this.menuWorkspaces().find((w) => w.id === this.home()?.id) ?? null,
+        workspaces: this.menuWorkspaces(),
+        machineOf: (a) => this.linked.machineOf(this.store.workspaceOf(a.id)?.id ?? ''),
         agents: this.offered(),
         now: this.now(),
         status: (a) => this.paletteStatus(a),
@@ -2246,6 +2252,11 @@ export class AppComponent implements OnInit, OnDestroy {
     theme: () => this.resolvedTheme(),
     waitingOnBg: (a) => this.waitingOnBg(a),
     machine: (ws) => (ws.connectionId ? (this.remotes.remotes().find((r) => r.id === ws.connectionId)?.name ?? null) : null),
+    twinOf: (ws) => {
+      const t = this.linked.twins().get(ws.id);
+      return t ? { ws: t, name: ws.link!.remoteName, offline: this.linked.offline(t.id) } : null;
+    },
+    toBring: (ws) => (ws.link && !ws.connectionId ? (this.links.state(ws.id)()?.tickets.length ?? 0) : 0),
   };
   protected readonly elapsedFn = (a: AgentDto) => this.elapsed(a);
   protected readonly waitingOnBgFn = (a: AgentDto) => this.waitingOnBg(a);

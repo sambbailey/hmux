@@ -14,10 +14,12 @@ import type { TabHost } from '../side-tab.component';
 import { OverviewSidebarComponent } from './overview-sidebar.component';
 import type { ResolvedTheme } from '../theme';
 import { OverviewViewService } from './overview-view.service';
-import { buildSidebar, NeedCard, numbered, SidebarContext, SidebarModel, WorkRow } from './sidebar-model';
+import { allRows, buildSidebar, NeedCard, numbered, SidebarContext, SidebarModel, WorkRow } from './sidebar-model';
 
 /** What the app knows of an agent that its state does not say. */
-export interface OverviewHost extends TabHost, Pick<SidebarContext, 'reason' | 'tabOpen' | 'sims' | 'ticketTabs'> {
+export interface OverviewHost extends TabHost, Pick<SidebarContext, 'reason' | 'tabOpen' | 'sims' | 'ticketTabs' | 'twinOf'> {
+  /** Tickets finished on a linked remote that are not on this Mac yet. */
+  toBring?(ws: WorkspaceDto): number;
   /** The machine a workspace is on; null for this Mac. */
   machine(ws: WorkspaceDto): string | null;
   /** Changes when its terminal has to attach afresh. */
@@ -83,12 +85,16 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
       <hmx-overview-rail [model]="model()" [host]="host()" (open)="show($event)" (jump)="openAgent.emit($event)" (closeTab)="closeTab.emit($event)" (restart)="runAgain.emit($event)" (tabMenu)="tabMenu.emit($event)" (tabDown)="tabDown.emit($event)" />
     }
     @if (open(); as o) {
+      @if (o.away) {
+        <p class="away" role="status">Can’t reach {{ o.away }}. This tab carries on there and comes back when it reconnects.</p>
+      } @else {
       <hmx-overview-panel
         [agent]="o.agent" [where]="o.where" [path]="o.ws.path" [head]="view.narrow()"
         [paneKey]="host().paneKey(o.agent)" [fontSize]="host().fontSize()" [theme]="host().theme()" [elapsed]="host().elapsed(o.agent)" [waitingOnBg]="host().waitingOnBg(o.agent)" [host]="host()" [covered]="covered()" (runAgain)="runAgain.emit($event)" (ratioChange)="ratioChange.emit({ workspaceId: o.ws.id, change: $event })"
         [leadName]="host().leadName(o.agent)" [hasTeammates]="host().hasTeammates(o.agent)"
         (leave)="leave()" (jump)="openAgent.emit(o.agent.id)" (login)="login.emit($event)" (messageLead)="messageLead.emit($event)"
       />
+      }
     } @else if (!view.narrow() && nobody()) {
       <hmx-overview-empty [workspaces]="workspaces()" [selected]="selected()" [agents]="agents()" (create)="create.emit($event)" />
     }
@@ -98,6 +104,7 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
   `,
   styles: `
     :host { position: absolute; inset: 0; z-index: 22; box-sizing: border-box; display: flex; background: var(--pane-bg); outline: none; }
+    .away { margin: auto; max-width: 46ch; padding: 0 16px; text-align: center; color: var(--text-2); }
     /* Its question lies over the title bar too. */
     :host(.asking) { z-index: 31; }
   `,
@@ -153,8 +160,8 @@ export class OverviewComponent {
 
   protected readonly model = computed<SidebarModel>(() => {
     const now = this.now();
-    const { elapsed, quiet, reason, tabOpen, sims, ticketTabs } = this.host();
-    const m = buildSidebar(this.workspaces(), this.tickets.tickets(), this.questions.open(), { now, elapsed, reason, tabOpen, sims, ticketTabs, quiet });
+    const { elapsed, quiet, reason, tabOpen, sims, ticketTabs, twinOf } = this.host();
+    const m = buildSidebar(this.workspaces(), this.tickets.tickets(), this.questions.open(), { now, elapsed, reason, tabOpen, sims, ticketTabs, quiet, twinOf });
     const gone = this.notes().flatMap((n) => (n.gone && !m.needs.some((c) => c.key === n.key) ? [n.gone] : []));
     return gone.length ? { ...m, needs: [...gone, ...m.needs].sort((a, b) => (a.sinceMs ?? Infinity) - (b.sinceMs ?? Infinity) || 0) } : m;
   });
@@ -165,11 +172,12 @@ export class OverviewComponent {
       const agent = ws.agents.find((a) => a.id === id);
       if (!agent) continue;
       const machine = this.host().machine(ws);
-      return { ws, agent, where: machine ? `${ws.name} · ${machine}` : ws.name };
+      const offline = this.model().groups.some((g) => g.twin?.offline && g.twin.ws.id === ws.id);
+      return { ws, agent, where: machine ? `${ws.name} · ${machine}` : ws.name, away: offline ? machine : null };
     }
     return null;
   });
-  private readonly rows = computed(() => this.model().groups.flatMap((g) => g.rows));
+  private readonly rows = computed(() => this.model().groups.flatMap(allRows));
 
   protected readonly nobody = computed(() => this.ready() && !this.rows().some((r) => r.agent) && !this.model().needs.some((c) => c.agent));
 
@@ -284,7 +292,8 @@ export class OverviewComponent {
   /** ⌘N: a tab of the workspace whose agent is open, counted as in that workspace. */
   pickTab(index: number): void {
     const ws = this.open()?.ws.id ?? this.selected();
-    const row = numbered(this.model().groups.find((g) => g.ws.id === ws)?.rows ?? [])[index];
+    const g = this.model().groups.find((g) => g.ws.id === ws || g.twin?.ws.id === ws);
+    const row = numbered(g ? allRows(g) : [])[index];
     if (row) this.go(row);
   }
 
@@ -292,7 +301,7 @@ export class OverviewComponent {
   pickGroup(index: number): void {
     const g = this.model().groups[index];
     if (!g || this.confirming()) return;
-    const agents = g.rows.filter((r) => r.agent);
+    const agents = allRows(g).filter((r) => r.agent);
     const row = agents.find((r) => r.agent!.id === this.lastIn.get(g.ws.id)) ?? agents[0];
     if (row) this.go(row);
     else this.openWorkspace.emit(g.ws.id);
@@ -306,7 +315,8 @@ export class OverviewComponent {
   /** By keyboard: its row comes into view, and the keyboard goes to its message box. */
   private go(row: WorkRow): void {
     if (this.confirming()) return;
-    if (this.view.isFolded(row.ws.id)) this.view.setFold(row.ws.id, false);
+    const home = this.model().groups.find((g) => g.twin?.ws.id === row.ws.id)?.ws.id;
+    for (const id of [row.ws.id, home]) if (id && this.view.isFolded(id)) this.view.setFold(id, false);
     this.show(row);
     const id = row.agent?.id;
     if (!id) return;

@@ -11,6 +11,8 @@ export interface PaletteState {
   /** The project on screen: its agents come first. */
   current: WorkspaceDto | null;
   workspaces: WorkspaceDto[];
+  /** The linked remote an agent is on, listed under its Mac workspace; null for any other. */
+  machineOf?: (a: AgentDto) => string | null;
   /** Clock for "finished long ago" (defaults to now). */
   now?: number;
   /** An agent's status in words (with its running time). */
@@ -73,7 +75,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
       id: `agent:${a.id}`,
       group,
       label: a.name,
-      detail: w.name,
+      detail: [w.name, s.machineOf?.(a)].filter(Boolean).join(' · '),
       hint: why || s.status(a),
       ...(a.status === 'needs_you' ? { tone: 'needs' as const } : {}),
       agent: a,
