@@ -7,6 +7,7 @@ use super::commands::{
     active_ms, effective_base, last_merge_error, last_review_verdict, project_repo,
 };
 use super::engine::{snapshot, TicketEngine};
+use super::live_checks::ChecksDto;
 use super::{git, EventRow, Run, Ticket, TicketKind, TicketState};
 
 /// How long a finished ticket stays listed.
@@ -26,6 +27,9 @@ pub struct OpenTicket {
     /// `in_progress`, `blocked`, `review` or `done`.
     pub state: String,
     pub sub_status: Option<String>,
+    /// Its checks, while they wait for a turn or run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<ChecksDto>,
     pub progress: Option<String>,
     pub review_verdict: Option<String>,
     /// Why the last approve's merge failed.
@@ -82,6 +86,7 @@ pub fn open_tickets(eng: &TicketEngine, project: &str, now_ms: u64) -> Result<Ve
     Ok(rows
         .into_iter()
         .map(|(mut t, run)| {
+            t.checks = eng.checks_of(project, t.id);
             if let (true, Some(repo), Some(r)) = (t.waits_for_owner, &repo, &run) {
                 t.diff_stat = git::diff_stat(repo, &effective_base(repo, r), &r.branch)
                     .ok()
@@ -110,6 +115,7 @@ fn open_ticket(
         parent_id: t.parent_id,
         state: t.state.as_str().to_string(),
         sub_status: t.sub_status.clone(),
+        checks: None,
         progress: t.progress.clone(),
         review_verdict: last_review_verdict(events).filter(|_| review),
         last_error: last_merge_error(events).filter(|_| review),

@@ -16,7 +16,7 @@ pub enum ChecksState {
 }
 
 /// Where a ticket's checks stand.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChecksDto {
     pub state: ChecksState,
