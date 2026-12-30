@@ -61,6 +61,8 @@ export class TicketPageComponent {
   });
 
   private readonly page = viewChild(BacklogPageComponent);
+  /** The agent whose chat is on this page, if any. */
+  readonly chatAgentId = computed(() => this.page()?.chatAgentId() ?? null);
 
   /** Put the caret in the title, on a ticket still being written. */
   focusTitle(): void {

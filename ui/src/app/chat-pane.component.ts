@@ -995,12 +995,12 @@ export class ChatPaneComponent implements OnInit, Findable {
       wasActive = now;
       const id = untracked(() => this.agent().id);
       if (gained && this.initialised) {
-        claimPaneFocus(this.api, id);
+        if (!this.embedded()) claimPaneFocus(this.api, id);
         // Picked by keyboard: another pane of the split still has the caret, and would get what is typed.
         const cell = document.activeElement?.closest('hmx-agent-cell');
         if (cell && !cell.contains(this.host)) untracked(() => this.focus());
       }
-      else if (!now && !this.peek()) releasePaneFocus(this.api, id);
+      else if (!now && !this.peek() && !this.embedded()) releasePaneFocus(this.api, id);
     });
     // A Codex or Grok tab that isn't logged in: notice when the login happens elsewhere.
     effect(() => {
@@ -1112,10 +1112,11 @@ export class ChatPaneComponent implements OnInit, Findable {
     // Like a terminal pane taking focus: the backend remembers this tab as its
     // workspace's last one (reopened on relaunch) and marks a Done tab viewed.
     // Only when active: an unfocused cell of a split group isn't being viewed.
+    // Embedded in a ticket it lies over the panes: the app reports it (`borrowPaneFocus`).
     const remount = isRemount(id);
-    if (this.active()) claimPaneFocus(this.api, id);
+    if (this.active() && !this.embedded()) claimPaneFocus(this.api, id);
     // Gone (another tab, workspace or view): it is no longer being looked at.
-    if (!this.peek()) this.destroyRef.onDestroy(() => releasePaneFocus(this.api, id));
+    if (!this.peek() && !this.embedded()) this.destroyRef.onDestroy(() => releasePaneFocus(this.api, id));
     this.initialised = true;
     this.readDraft();
     const subs = [
