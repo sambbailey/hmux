@@ -35,6 +35,14 @@ export function reviewsOf(agents: AgentDto[], leadId: string): AgentDto[] {
   return agents.filter((a) => a.reviewOf === leadId);
 }
 
+export type ReviewMark = 'needs_you' | 'working' | 'done';
+
+/** What the reviewers of `leadId` are doing, most urgent first; null when none is at work or just finished. */
+export function reviewMark(agents: AgentDto[], leadId: string): ReviewMark | null {
+  const on = new Set(reviewsOf(agents, leadId).map((a) => a.status));
+  return on.has('needs_you') ? 'needs_you' : on.has('running') ? 'working' : on.has('done') ? 'done' : null;
+}
+
 /** The subagents of `leadId`, in list order. */
 export function subsOf(agents: AgentDto[], leadId: string): AgentDto[] {
   return agents.filter((a) => a.parentId === leadId);

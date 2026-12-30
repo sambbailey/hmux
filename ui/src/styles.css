@@ -1240,7 +1240,7 @@ hmx-overview .ws-foot {
 hmx-overview .ws-box .cluster { --tab-ground: var(--surface); }
 hmx-overview .ws-foot .cluster { --tab-ground: color-mix(in srgb, var(--wash) 13%, var(--sidebar-bg)); background: var(--tab-ground); box-shadow: none; }
 /* Away, nothing of it is known to run or to ask. */
-hmx-overview .ws-foot.off :is(.dot, .pill) { display: none; }
+hmx-overview .ws-foot.off :is(.dot, .pill, .review) { display: none; }
 hmx-overview .ws-foot.off .tab[data-status='needs_you']:not(.selected, :hover) { --icon-cut: var(--tab-ground); background: none; color: var(--text-2); }
 hmx-overview .ws-box .tab:hover:not(.selected, .marked, .drop-over, [data-status='needs_you']) { --icon-cut: var(--head-hover); background: var(--head-hover); }
 hmx-overview .ws-box .tab.selected:not(.drop-over) { --icon-cut: var(--tab-on); background: var(--tab-on); }
