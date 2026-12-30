@@ -14,6 +14,10 @@ Before writing or changing any UI (Angular components, CSS) or drawing a mock or
 
 Only one full test run on this machine at a time: start a whole suite as `hmux full-run -- <command>`. `npm test`, `scripts/ticket-checks.sh` and `scripts/ci-local.sh` queue by themselves. Targeted tests don't need it.
 
+Ticket agents: run only the tests for what you changed, then submit. Submitting runs the full checks (`scripts/ticket-checks.sh`), so don't run them yourself first. After failed checks, rerun what failed, then submit. Do a full run yourself only if the ticket's acceptance criteria or approved plan ask for one.
+
+Never stop processes by name (`pkill`, `killall`): all tickets share one build folder. Stop only processes you started, by process id.
+
 ## Worktrees
 
 After merging a branch into master, remove its worktree and branch without asking. A git hook does it on `git merge`; when it says it kept one, or after a merge with conflicts, deal with the reason and run `scripts/clean-worktrees.sh`. Set the hook up in a new clone with `scripts/clean-worktrees.sh --install`.

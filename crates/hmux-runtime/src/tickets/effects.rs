@@ -783,7 +783,11 @@ impl TicketEngine {
         if machine::scheduled(&ticket) {
             text = format!("{}\n\n{}", text.trim_end(), prompt::SCHEDULED_NOTE);
         }
-        text = format!("{}\n\n{}", text.trim_end(), prompt::FULL_RUN_NOTE);
+        text = format!(
+            "{}\n\n{}",
+            text.trim_end(),
+            prompt::full_run_note(prompt::TestRunner::Agent, &cfg.check_command)
+        );
         // The owner's screenshots ride along as images on the first prompt.
         self.host()
             .prompt(&run.agent_id, &text, &ticket.screenshots)?;
