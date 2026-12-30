@@ -55,7 +55,9 @@ if [ $mode = hook ]; then
   merged=$(git rev-parse -q --verify 'HEAD^2') || exit 0
 fi
 
-mainline=$(git rev-list --first-parent master) || exit 1
+# Commits master has been at. A branch at one of them may be new, with no work in
+# it yet. The reflog has those that a fast-forward put on a second parent.
+mainline=$(git rev-list --first-parent master && git reflog show --format=%H master) || exit 1
 # The test suite leaves tmux servers behind (hmux-test-<name>-<pid of the run>-<n>)
 # until its next run: those of a run that has ended do not count.
 leftovers=' '
