@@ -17,7 +17,7 @@ export type MentionPart = { text: string } | { ref: string; name: string; tail: 
 
 const LINK = /\[@[^\]\n]*\]\((agent:|file:\/\/)([^\s()]*)\)/g;
 /** Punctuation that stays on a chip's line. */
-const TAIL = /^[.,;:!?…)\]}'"’”]*/;
+export const TAIL = /^[.,;:!?…)\]}'"’”]*/;
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 
 /** As the runtime's `file_uri` encodes a path. */
