@@ -1224,6 +1224,27 @@ nav.agent-side .side-collapse:focus-visible { outline: 2px solid var(--accent); 
    unseen, so the keyboard still reaches it; the burners stay above it. */
 nav.agent-side.rail { width: 52px; padding: 8px 6px; align-items: center; }
 nav.agent-side.rail .tabs-wrap, nav.agent-side.rail .tabs { width: 40px; }
+/* Overview, expanded and collapsed: one box is one workspace, and its lighter foot the linked remote
+   (docs/design/overview-remote-states-mock.html). */
+hmx-overview .ws-box {
+  --tab-ground: color-mix(in srgb, var(--wash) 3.5%, var(--sidebar-bg)); --tab-on: var(--hover-strong);
+  --head-hover: color-mix(in srgb, var(--wash) 7%, var(--sidebar-bg)); --icon-cut: var(--tab-ground);
+  padding: 2px; border-radius: 10px; background: var(--tab-ground); box-shadow: inset 0 0 0 1px var(--hairline);
+}
+hmx-overview .ws-foot {
+  --tab-ground: color-mix(in srgb, var(--wash) 8%, var(--sidebar-bg)); --tab-on: color-mix(in srgb, var(--wash) 8%, var(--hover-strong));
+  --head-hover: color-mix(in srgb, var(--wash) 12%, var(--sidebar-bg)); --rail-head-bg: var(--tab-ground); --icon-cut: var(--tab-ground);
+  margin: 3px -2px -2px; padding: 2px; border-top: 1px solid var(--divider); border-radius: 0 0 10px 10px;
+  background: var(--tab-ground); box-shadow: inset 0 -1px 0 0 var(--hairline);
+}
+hmx-overview .ws-box .cluster { --tab-ground: var(--surface); }
+hmx-overview .ws-foot .cluster { --tab-ground: color-mix(in srgb, var(--wash) 13%, var(--sidebar-bg)); background: var(--tab-ground); box-shadow: none; }
+/* Away, nothing of it is known to run or to ask. */
+hmx-overview .ws-foot.off :is(.dot, .pill, .review) { display: none; }
+hmx-overview .ws-foot.off .tab[data-status='needs_you']:not(.selected, :hover) { --icon-cut: var(--tab-ground); background: none; color: var(--text-2); }
+hmx-overview .ws-box .tab:hover:not(.selected, .marked, .drop-over, [data-status='needs_you']) { --icon-cut: var(--head-hover); background: var(--head-hover); }
+hmx-overview .ws-box .tab.selected:not(.drop-over) { --icon-cut: var(--tab-on); background: var(--tab-on); }
+
 /* Collapsed, a linked remote is a tray at the bottom: the Mac's tabs scroll above it, its own inside it. */
 nav.agent-side.rail .tabs-wrap:has(> .side-remote) { flex: 1 1 auto; gap: 8px; }
 nav.agent-side.rail .side-remote {
@@ -1233,6 +1254,17 @@ nav.agent-side.rail .side-remote {
 }
 nav.agent-side.rail .side-remote::-webkit-scrollbar { display: none; }
 nav.agent-side.rail .side-remote .tab.selected { background: var(--hover-strong); --icon-cut: var(--hover-strong); }
+/* Collapsed, the list's last 16px fade while there is more that way ([hmxScrollEdges]). Laid over the
+   icons rather than a mask, which would also cut the menus and labels that open from the list. */
+nav.agent-side.rail .tabs { --edge-gap: 2px; }
+hmx-overview-rail .list { --edge-gap: 4px; --edge-top: -10px; --edge-bottom: -4px; }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list) { scroll-padding-block: 16px; }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::before, :is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::after {
+  content: ''; position: sticky; z-index: 1; flex: none; align-self: stretch; height: 16px; pointer-events: none; opacity: 0;
+}
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::before { top: var(--edge-top, 0px); margin-bottom: calc(-16px - var(--edge-gap)); background: linear-gradient(var(--sidebar-bg), transparent); }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::after { bottom: var(--edge-bottom, 0px); margin-top: calc(-16px - var(--edge-gap)); background: linear-gradient(transparent, var(--sidebar-bg)); }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list).more-above::before, :is(nav.agent-side.rail .tabs, hmx-overview-rail .list).more-below::after { opacity: 1; }
 nav.agent-side.rail .chip, nav.agent-side.rail .tray-toggle { display: none; }
 nav.agent-side.rail .grp.tray, :is(nav.agent-side.rail, hmx-overview-rail) .cluster { padding: 2px; }
 /* Renaming on the rail: the field floats beside the icon, popover-styled, instead of squeezing into it. */

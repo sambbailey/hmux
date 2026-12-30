@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use super::machine::ConflictWith;
 use super::{EventRow, PlanStep, StepStatus};
 
 pub const DEFAULT_PROMPT: &str = "\
@@ -21,7 +22,7 @@ Rules:
 - Work only in this worktree, on branch {{branch}} (base: {{base_branch}}).
 - Commit as you go, with clear messages.
 - Write or update tests for what you change.
-- Run `{{check_command}}` yourself before submitting, and fix what it reports.
+- Run the tests for what you changed before submitting, and fix what they report.
 - Run `cargo fmt --all` before committing Rust changes; do not hand-reformat files you are not changing.
 - If something is genuinely ambiguous, call `ticket_ask` instead of guessing. Its `question` is ONE short line (the owner reads it on the board card); put background in `detail`, a mock or doc path in `file`, and set `approval` for a yes/no sign-off.
 - Never open, launch, quit or relaunch any app (no `open`, no build scripts with `--open`, no running the app to look at it): that interrupts the owner. Building is fine. For checks that need the running app, write them in the notes or QA doc as \"not run\" with the exact steps, and submit.
@@ -103,9 +104,40 @@ fn design_text(design: &str) -> String {
 /// rendering, so a custom `prompt_template` gets it too.
 pub const SCHEDULED_NOTE: &str = "This ticket was created by a schedule. Do the check it describes first. If nothing needs changing, call `ticket_nothing_to_do` with what you checked; don't make a change just to have one.";
 
-/// Ends the prompts of agents that run tests (worker, reviewer, merger).
-/// Appended after rendering, like [`SCHEDULED_NOTE`].
-pub const FULL_RUN_NOTE: &str = "Only one full test run at a time on this machine: start a whole suite (or the check command) as `hmux full-run -- <command>` (several commands: `hmux full-run -- sh -c '<commands>'`). It may wait for another run, so run it in the background if your command tool has a time limit. Targeted tests don't need it. If `hmux full-run` isn't available, run the command directly.";
+/// Who a [`full_run_note`] is for.
+#[derive(Debug, Clone, Copy)]
+pub enum TestRunner {
+    /// A ticket's agent, or an epic's lead.
+    Agent,
+    Reviewer,
+    Merger(ConflictWith),
+}
+
+/// How to queue for the machine's one full run; ends every [`full_run_note`].
+const QUEUE_NOTE: &str = "Only one full test run at a time on this machine: start a whole suite as `hmux full-run -- <command>` (several commands: `hmux full-run -- sh -c '<commands>'`). It may wait for another run, so run it in the background if your command tool has a time limit. Targeted tests don't need it. If `hmux full-run` isn't available, run the command directly. Never stop processes by name (`pkill`, `killall`): all tickets share one build folder. Stop only processes you started, by process id.";
+
+/// Ends the prompts of agents that run tests: what `who` should run, given the
+/// board's check command (blank for none). Appended after rendering, like
+/// [`SCHEDULED_NOTE`].
+pub fn full_run_note(who: TestRunner, check_command: &str) -> String {
+    let cmd = check_command.trim();
+    let role = match (who, cmd.is_empty()) {
+        (TestRunner::Agent, false) => format!(
+            "Tests: run only the tests for what you changed, then submit. Submitting runs the full checks (`{cmd}`), so don't run them, or a whole suite, yourself first. After failed checks: rerun what failed, then submit. Do a full run yourself only if the acceptance criteria or the approved plan ask for one."
+        ),
+        (TestRunner::Agent, true) => "Tests: run the tests for what you changed as you go, and the full suite once before you submit. This board has no check command, so nothing else runs it.".into(),
+        (TestRunner::Reviewer, false) => format!(
+            "Tests: the full checks (`{cmd}`) already passed on this commit. Don't run them, or a whole suite, again; run only the targeted tests you need."
+        ),
+        (TestRunner::Reviewer, true) => "Tests: this board has no check command, so the full suite ran only if the agent's summary says so. Run the targeted tests you need.".into(),
+        (TestRunner::Merger(ConflictWith::Base), false) => format!(
+            "Tests: run only the tests nearest the change. When you finish, the board runs the full checks (`{cmd}`) on the merged branch, so don't run them, or a whole suite, yourself."
+        ),
+        (TestRunner::Merger(ConflictWith::Base), true) => "Tests: run the tests nearest the change. This board has no check command, so nothing tests your result afterwards.".into(),
+        (TestRunner::Merger(ConflictWith::LocalEdits), _) => "Tests: run the tests nearest the change. The board's checks don't cover the combined files, so nothing tests your result afterwards. Don't run a whole suite.".into(),
+    };
+    format!("{role} {QUEUE_NOTE}")
+}
 
 /// `{{plan_block}}` of an approved ticket's first prompt: how to follow the
 /// plan, the design it came from, and the numbered steps.
@@ -289,12 +321,12 @@ The checks for {{label}} failed. Output:
 
 {{output}}
 
-Fix the problems, commit, and call `ticket_submit_for_review` again.
+Fix the problems, rerun what failed, commit, and call `ticket_submit_for_review` again. Submitting runs the full checks, so don't run them yourself first.
 ";
 
 pub const DEFAULT_REBASE: &str = "\
 The base branch {{base_branch}} has moved since you started {{label}}. Rebase your \
-branch onto it, resolve any conflicts, re-run the checks, and call \
+branch onto it, resolve any conflicts, run the project's tests again ({{check_hint}}), and call \
 `ticket_submit_for_review` again.
 {{notes}}
 ";
@@ -322,7 +354,7 @@ The agent's summary when it submitted:
 
 Review the work in this worktree (branch {{branch}}, base: {{base_branch}}): read the \
 diff against the base (`git diff {{base_branch}}...HEAD`), read the changed files and \
-their callers, and run `{{check_command}}` if useful. Check the acceptance criteria \
+their callers, and run the targeted tests you need. Check the acceptance criteria \
 are met, tests cover the change, and nothing unrelated was touched.
 {{plan_block}}
 Finish by calling exactly one of:
@@ -375,6 +407,29 @@ pub const EPIC_OLD_CHECKS_BULLET: &str = "\
 - Once every sub-task is merged, the board runs the checks on this branch. If they \
 fail, the fixes go here, on {{branch}}.
 ";
+
+/// `(current, earlier)` wording of default templates: a saved template that
+/// is the current default with the earlier wording was never customised.
+pub const EARLIER_WORDING: &[(&str, &str)] = &[
+    (EPIC_INTEGRATE_BULLET, EPIC_OLD_CHECKS_BULLET),
+    // The agent, not only the submit, ran the check command.
+    (
+        "- Run the tests for what you changed before submitting, and fix what they report.",
+        "- Run `{{check_command}}` yourself before submitting, and fix what it reports.",
+    ),
+    (
+        "Fix the problems, rerun what failed, commit, and call `ticket_submit_for_review` again. Submitting runs the full checks, so don't run them yourself first.\n",
+        "Fix the problems, commit, and call `ticket_submit_for_review` again.\n",
+    ),
+    (
+        "resolve any conflicts, run the project's tests again ({{check_hint}}), and call",
+        "resolve any conflicts, re-run the checks, and call",
+    ),
+    (
+        "and run the targeted tests you need",
+        "and run `{{check_command}}` if useful",
+    ),
+];
 
 pub const DEFAULT_EPIC_READY: &str = "\
 {{subtask}} passed review and is ready to merge into {{branch}}. Call epic_merge when you want it in.";
@@ -446,7 +501,10 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
             if v.check_command.trim().is_empty() {
                 "no check command is set; use the project's usual test command".into()
             } else {
-                format!("`{}` or the project's usual test command", v.check_command)
+                format!(
+                    "only those for what you touched: submitting runs `{}` in full",
+                    v.check_command
+                )
             }
         }
         "branch" => v.branch.clone(),
@@ -554,6 +612,52 @@ pub fn branch_name(template: &str, id: u32, title: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn full_run_note_fits_the_reader() {
+        use TestRunner::*;
+        let cases = [
+            (
+                Agent,
+                "make t",
+                "Submitting runs the full checks (`make t`)",
+            ),
+            (Agent, "  ", "the full suite once before you submit"),
+            (
+                Reviewer,
+                "make t",
+                "(`make t`) already passed on this commit",
+            ),
+            (Reviewer, "", "only if the agent's summary says so"),
+            (
+                Merger(ConflictWith::Base),
+                "make t",
+                "the board runs the full checks (`make t`) on the merged branch",
+            ),
+            (
+                Merger(ConflictWith::Base),
+                "",
+                "nothing tests your result afterwards",
+            ),
+            (
+                Merger(ConflictWith::LocalEdits),
+                "make t",
+                "don't cover the combined files",
+            ),
+            (
+                Merger(ConflictWith::LocalEdits),
+                "",
+                "don't cover the combined files",
+            ),
+        ];
+        for (who, cmd, says) in cases {
+            let note = full_run_note(who, cmd);
+            assert!(note.contains(says), "{cmd:?}: {note}");
+            assert!(!note.contains("``"), "{note}");
+            assert!(note.contains("hmux full-run -- <command>"), "{note}");
+            assert!(note.contains("Never stop processes by name"), "{note}");
+        }
+    }
+
     fn vars() -> PromptVars {
         PromptVars {
             id: 7,
@@ -653,11 +757,28 @@ mod tests {
     fn empty_check_command_drops_line() {
         let mut v = vars();
         v.check_command = String::new();
-        let out = render(DEFAULT_PROMPT, &v);
+        let template = "Commit as you go.\n- Run `{{check_command}}` yourself.";
+        let out = render(template, &v);
         assert!(!out.contains("yourself"));
         assert!(out.contains("Commit as you go"));
         v.check_command = "make test".into();
-        assert!(render(DEFAULT_PROMPT, &v).contains("Run `make test` yourself"));
+        assert!(render(template, &v).contains("Run `make test` yourself"));
+    }
+
+    #[test]
+    fn default_prompts_leave_the_check_command_to_the_submit() {
+        assert!(!DEFAULT_PROMPT.contains("{{check_command}}"));
+        assert!(!DEFAULT_REVIEWER.contains("{{check_command}}"));
+        let mut v = vars();
+        for (cmd, hint) in [
+            ("make t", "submitting runs `make t` in full"),
+            ("", "no check command is set"),
+        ] {
+            v.check_command = cmd.into();
+            let out = render(DEFAULT_REBASE, &v);
+            assert!(out.contains(hint), "{out}");
+            assert!(!out.contains("{{"), "{out}");
+        }
     }
 
     #[test]

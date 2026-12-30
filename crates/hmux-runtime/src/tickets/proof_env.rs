@@ -36,6 +36,7 @@ pub fn build(turn: &Slot, cmd: &str, cwd: &Path, out: &Path, timeout: Duration) 
     let out_text = out.to_string_lossy();
     let mut outcome = checks::run_in(
         Some(turn),
+        None,
         &format!("{LOW_PRIORITY}\n{cmd}"),
         cwd,
         timeout,

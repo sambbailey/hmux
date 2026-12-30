@@ -61,7 +61,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
       }
       @if (view() === 'ticket' || (view() === 'planning' && unfolded())) {
         <div class="scroll">
-          <hmx-ticket-fields class="doc" [text]="session().text()" [screenshots]="session().screenshots()" [naming]="naming()" [ticket]="ticket()" [subtasks]="subtasks()"
+          <hmx-ticket-fields class="doc" [workspaceId]="workspaceId()" [text]="session().text()" [screenshots]="session().screenshots()" [naming]="naming()" [ticket]="ticket()" [subtasks]="subtasks()"
             (changed)="edit($event.field, $event.value)" (focused)="onField($event)" (screenshotsChange)="session().setScreenshots($event)" (openMock)="openMock()" />
         </div>
       }

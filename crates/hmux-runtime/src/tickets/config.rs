@@ -403,15 +403,16 @@ pub fn effective(global: Option<&Value>, project: Option<&Value>) -> Result<Boar
             let Some(new) = d.as_str() else { continue };
             let bare = new.strip_suffix("\n{{epic_scope}}").unwrap_or(new);
             let mut olds = Vec::new();
-            // The epic prompt's earlier ending (the board ran the checks).
-            let older = new.replace(
-                prompt::EPIC_INTEGRATE_BULLET,
-                prompt::EPIC_OLD_CHECKS_BULLET,
-            );
+            // Earlier wording (see `EARLIER_WORDING`), also in the older forms.
+            let older = prompt::EARLIER_WORDING
+                .iter()
+                .fold(new.to_string(), |t, (now, was)| t.replace(now, was));
+            let older_bare = older.strip_suffix("\n{{epic_scope}}").unwrap_or(&older);
             if older != new {
                 olds.push(older.clone());
+                olds.push(older_bare.to_string());
             }
-            for s in [new, bare, older.as_str()] {
+            for s in [new, bare, older.as_str(), older_bare] {
                 if s.contains("{{label}}") {
                     olds.push(s.replace("{{label}}", "T-{{id}}"));
                 }
@@ -646,6 +647,44 @@ mod tests {
         let own = format!("{old}mine");
         let c = effective(Some(&json!({ "epic_prompt": own })), None).unwrap();
         assert_eq!(c.epic_prompt, own);
+    }
+
+    #[test]
+    fn saved_defaults_from_before_the_submit_ran_the_checks_upgrade() {
+        for (key, cur, now, was) in [
+            (
+                "prompt_template",
+                prompt::DEFAULT_PROMPT,
+                "- Run the tests for what you changed before submitting, and fix what they report.",
+                "- Run `{{check_command}}` yourself before submitting, and fix what it reports.",
+            ),
+            (
+                "checks_failed_prompt",
+                prompt::DEFAULT_CHECKS_FAILED,
+                "Fix the problems, rerun what failed, commit, and call `ticket_submit_for_review` again. Submitting runs the full checks, so don't run them yourself first.",
+                "Fix the problems, commit, and call `ticket_submit_for_review` again.",
+            ),
+            (
+                "rebase_prompt",
+                prompt::DEFAULT_REBASE,
+                "run the project's tests again ({{check_hint}})",
+                "re-run the checks",
+            ),
+            (
+                "reviewer_prompt",
+                prompt::DEFAULT_REVIEWER,
+                "and run the targeted tests you need",
+                "and run `{{check_command}}` if useful",
+            ),
+        ] {
+            let old = cur.replace(now, was);
+            assert_ne!(old, cur, "{key}");
+            let c = effective(Some(&json!({ key: old })), None).unwrap();
+            assert_eq!(serde_json::to_value(&c).unwrap()[key], json!(cur), "{key}");
+            let own = format!("{old}mine");
+            let c = effective(Some(&json!({ key: own })), None).unwrap();
+            assert_eq!(serde_json::to_value(&c).unwrap()[key], json!(own), "{key}");
+        }
     }
 
     #[test]

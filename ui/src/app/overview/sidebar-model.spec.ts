@@ -26,7 +26,7 @@ describe('buildSidebar', () => {
     const list = [ws('w', [agent('i', { status: 'idle' }), agent('zsh', { kind: 'shell', status: 'idle' }), agent('run'), agent('s', { status: 'stopped' }), agent('d', { status: 'done' }), agent('q')])];
     const m = build(list, [], [], { quiet: (a) => (a.id === 'q' ? '9m' : null) });
     expect(titles(m)).toEqual(['i', 'run', 's', 'd', 'q', 'zsh']);
-    expect(m.groups[0].counts).toEqual({ quiet: 1, working: 1, done: 1 });
+    expect(m.groups[0].counts).toEqual({ needs: 0, quiet: 1, working: 1, done: 1 });
   });
 
   it('split tabs sit together, as they do there', () => {
@@ -77,10 +77,11 @@ describe('buildSidebar', () => {
     expect(titles(m)).toEqual(['T-1.2 Known', 'T-1.3 Other', 'T-1.4']);
   });
 
-  it('ticket agents follow the chats, under one line, their open pages after them', () => {
+  it('a line stands above the tickets and above the terminals, none in a remote’s one list', () => {
     const list = [ws('w', [agent('k', { ticketOf: 'T-4' }), agent('rev', { reviewOf: 'k' }), agent('zsh', { kind: 'shell' }), agent('a')])];
     const rows = build(list, [], [], { ticketTabs: () => [{ id: 7, name: 'Page' }] }).groups[0].rows;
-    expect(clusters(rows).map((c) => [c.rows[0].title, c.line])).toEqual([['a', false], ['k', true], ['rev', false], ['T-7 Page', false], ['zsh', false]]);
+    expect(clusters(rows).map((c) => [c.rows[0].title, c.line])).toEqual([['a', false], ['k', true], ['rev', false], ['T-7 Page', false], ['zsh', true]]);
+    expect(clusters(rows, false).some((c) => c.line)).toBe(false);
     const alone = build([ws('w', [agent('k', { ticketOf: 'T-4' })])]).groups[0].rows;
     expect(clusters(alone).map((c) => c.line)).toEqual([false]);
   });
@@ -165,7 +166,8 @@ describe('buildSidebar with a linked workspace', () => {
     const m = build([home, far], [], [], twinOf(false));
     expect(m.groups.map((g) => g.ws.id)).toEqual(['w']);
     expect(m.groups[0].twin?.rows.map((r) => r.title)).toEqual(['d', 'n']);
-    expect(m.groups[0].counts.working).toBe(2);
+    expect(m.groups[0].counts).toEqual({ needs: 1, quiet: 0, working: 2, done: 0 });
+    expect(m.groups[0].twin?.counts).toEqual({ needs: 1, quiet: 0, working: 1, done: 0 });
     expect(m.needs.map((c) => [c.title, c.machine])).toEqual([['n', 'devbox']]);
     expect(allRows(m.groups[0]).map((r) => r.title)).toEqual(['a', 'd', 'n']);
     expect(search(m, 'devbox').groups[0].twin?.rows.length).toBe(2);
@@ -174,7 +176,7 @@ describe('buildSidebar with a linked workspace', () => {
   it('away, nothing of it asks or runs', () => {
     const m = build([home, far], [], [], twinOf(true));
     expect(m.needs).toEqual([]);
-    expect(m.groups[0].counts.working).toBe(1);
+    expect(m.groups[0].counts).toEqual({ needs: 0, quiet: 0, working: 1, done: 0 });
     expect(m.groups[0].twin?.rows.map((r) => r.state)).toEqual(['idle', 'idle']);
   });
 });

@@ -838,4 +838,4 @@ fn banner<H: Host>(host: &H, agent: Option<&String>, title: &str, body: &str, lo
 
 #[cfg(test)]
 #[path = "tmux_recovery_tests.rs"]
-mod tests;
+pub(crate) mod tests;

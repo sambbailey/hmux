@@ -71,7 +71,7 @@ import { BurnerPopup } from './burner-popup';
 import { labelledTab, MAX_NAME, SideTabComponent, type TabHost } from './side-tab.component';
 import { Burner, burnersOf } from './burners';
 import { atWork } from './subagent-chips';
-import { chipsFor, isTeammateTab, landing, reviewsOf, subsOf, topLevel } from './acp-subagents';
+import { chipsFor, isTeammateTab, landing, reviewMark, reviewsOf, subsOf, topLevel } from './acp-subagents';
 import { HeatService } from './heat.service';
 import { SubagentNames } from './subagent-names.service';
 import { BgTasks } from './bg-tasks';
@@ -83,6 +83,7 @@ import { formatElapsed, nextWorkAnchor } from './elapsed';
 import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
 import { VoiceService } from './voice.service';
+import { ScrollEdgesDirective } from './scroll-edges.directive';
 import { SettingsPanelComponent, type SettingsSection } from './settings-panel.component';
 import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
@@ -160,7 +161,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent, MachineHeadComponent, MachineNameComponent],
+  imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, ScrollEdgesDirective, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent, MachineHeadComponent, MachineNameComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -1406,6 +1407,11 @@ export class AppComponent implements OnInit, OnDestroy {
     if (t) this.overview.setFold(t.id, !this.overview.isFolded(t.id));
   }
 
+  /** Opens the remote's section when a tab in it is shown, so the tab can be seen. */
+  private unfoldTwin(wsId: string): void {
+    if (wsId === this.twin()?.id && this.twinFolded()) this.overview.setFold(wsId, false);
+  }
+
   /** Nothing can be asked of a remote that is away: says so. */
   private cantReach(tabOrWorkspaceId: string): boolean {
     const ws = this.store.workspaceOf(tabOrWorkspaceId)?.id ?? tabOrWorkspaceId;
@@ -2282,6 +2288,15 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly paneKeyFn = (id: string) => this.paneKey(id);
   protected readonly leadNameFn = (a: AgentDto) => this.leadNameOf(a);
   protected readonly hasTeammatesFn = (a: AgentDto) => this.hasTeammates(a);
+  private agentsBeside(a: AgentDto): AgentDto[] {
+    return this.workspaces().find((w) => w.agents.some((x) => x.id === a.id))?.agents ?? [];
+  }
+
+  private reviewWords(a: AgentDto): string {
+    const mark = reviewMark(this.agentsBeside(a), a.id);
+    return mark ? { needs_you: 'reviewer needs you', working: 'reviewer running', done: 'reviewer done' }[mark] : '';
+  }
+
   /** What a tab shows, wherever it is listed. */
   protected readonly tabHost: TabHost = {
     statusText: (a) => this.tabStatusText(a),
@@ -2290,11 +2305,12 @@ export class AppComponent implements OnInit, OnDestroy {
     limitResets: (a) => this.limitResets(a),
     burners: (a) => this.workingSubs(a),
     finished: (a) => this.finishedList(a).length,
+    review: (a) => reviewMark(this.agentsBeside(a), a.id),
     renaming: (a) => this.editingId() === a.id,
     rename: (a, name) => (name === null ? this.cancelRename() : void this.commitRename(a, name)),
     simState: (s) => this.simState(s),
     simTablet: (s) => this.simTablet(s),
-    railState: (t) => (isSim(t) ? { state: this.simUse(t) || this.simState(t), stopped: false } : { state: this.statusText(t), stopped: t.status === 'stopped' && commandState(t) !== 'done' }),
+    railState: (t) => (isSim(t) ? { state: this.simUse(t) || this.simState(t), stopped: false } : { state: [this.statusText(t), this.reviewWords(t)].filter(Boolean).join(' · '), stopped: t.status === 'stopped' && commandState(t) !== 'done' }),
   };
 
   protected readonly overviewHost: OverviewHost = {
@@ -2895,6 +2911,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.gitView.hide();
     this.filesView.hide();
     this.switchWorkspace(ws.id);
+    this.unfoldTwin(ws.id);
     this.hideTicketTab();
     this.boardOpen.set(false);
     this.select(agentId);
@@ -2913,6 +2930,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!ws) return;
     this.boardSvc.select(ws, null);
     this.setView(false);
+    this.unfoldTwin(ws);
     this.ticketTabs.open(ws, id, opts);
   }
 
@@ -2920,6 +2938,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!ws) return;
     if (ws !== this.workspace()?.id) this.switchWorkspace(ws);
     this.setView(false);
+    this.unfoldTwin(ws);
     this.ticketTabs.activate(ws, id);
   }
 

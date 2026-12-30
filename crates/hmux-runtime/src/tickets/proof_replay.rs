@@ -313,6 +313,7 @@ fn copy_of(ctx: &ReplayCtx, sha: &str, dir: PathBuf) -> Result<Copy, CouldNotRun
         let turn = take_turn(ctx, "proof setup")?;
         let out = checks::run_in(
             Some(&turn),
+            None,
             setup,
             &copy.dir.join(ctx.subdir),
             Duration::from_secs(ctx.cfg.check_timeout_secs),
@@ -729,6 +730,7 @@ fn run_test(ctx: &ReplayCtx, cwd: &Path, command: &str) -> Result<(bool, String)
     let turn = take_turn(ctx, "proof broken copy")?;
     let out = checks::run_in(
         Some(&turn),
+        None,
         &format!("renice -n 10 -p $$ >/dev/null 2>&1\n{command}"),
         cwd,
         Duration::from_secs(ctx.cfg.check_timeout_secs),

@@ -1,0 +1,58 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Linked remote on Overview's collapsed sidebar</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+:root{--pane-bg:#0a0a0b;--sidebar-bg:#0f0f11;--hairline:#1c1c20;--border:#232328;--divider:#26262b;--text:#ededef;--text-2:#a1a1a8;--text-3:#7c7c85;--selected:#1a1a1e;--hover-strong:#26262b;--pop-bg:#111113;--st-needs-you:#f5a524;--st-done:#45c46e;--st-idle:#4a4a52;--brand-claude:#c96f50}
+*{box-sizing:border-box}body{margin:0;padding:28px 32px;background:var(--pane-bg);color:var(--text);font:13px/1.45 Geist,sans-serif;width:1500px}
+h1{font-size:20px;margin:0 0 20px;font-weight:600}h2{font-size:15px;font-weight:600;margin:0}p{margin:4px 0 0;color:var(--text-2);min-height:57px}
+.cols{display:grid;grid-template-columns:250px 370px 370px 370px;gap:28px}.win{position:relative;height:910px;margin-top:14px;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.rail{position:absolute;inset:0 auto 0 0;width:52px;background:var(--sidebar-bg);border-right:1px solid var(--hairline);padding:8px 6px;display:flex;flex-direction:column;align-items:center;gap:2px}
+.t{position:relative;width:40px;height:36px;flex:none;border-radius:8px;display:grid;place-items:center;color:var(--text-3)}.t.sel{background:var(--selected)}
+.i{position:relative;width:16px;height:16px;display:block}.d{position:absolute;right:-3px;bottom:-3px;width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 2px var(--sidebar-bg)}
+.sel .d{box-shadow:0 0 0 2px var(--selected)}.ln{width:28px;height:1px;background:var(--divider);margin:5px 0;flex:none}.sp{flex:1}
+.nm{font-size:10px;color:var(--text-2);line-height:11px}.head{display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px 0}
+.n{position:absolute;right:3px;top:3px;font:500 10px/12px Geist Mono,monospace;color:var(--text-2)}
+.tray{background:rgba(255,255,255,.035);box-shadow:inset 0 0 0 1px var(--hairline);border-radius:10px;width:42px;padding:3px 1px;display:flex;flex-direction:column;align-items:center;gap:2px}
+.pop{position:absolute;left:60px;width:272px;background:var(--pop-bg);border:1px solid var(--border);border-radius:10px;padding:5px;box-shadow:0 12px 32px rgba(0,0,0,.5)}
+.ph,.r{display:flex;align-items:center;gap:10px;height:32px;padding:0 9px;border-radius:6px}.ph{font-weight:600}.r{color:var(--text-2);font-size:12.5px}.r.hov{background:var(--hover-strong);color:var(--text)}
+.r .d{box-shadow:0 0 0 2px var(--pop-bg)}.g{flex:1}.m{font:12px Geist Mono,monospace;color:var(--text-3)}
+.st{position:absolute;left:76px;top:24px;right:16px}.st div.row{display:flex;align-items:center;gap:12px;height:46px;color:var(--text-2);font-size:12px}.cap{font-size:11px;color:var(--text-3)}
+
+body{width:1560px}.cols{grid-template-columns:repeat(5,1fr);gap:24px}p{min-height:96px}.win{height:940px}
+.rail{padding:10px 0;gap:4px}.t{width:36px}.ln{width:24px;margin:4px 0}
+.ws{display:flex;flex-direction:column;align-items:center;gap:2px;flex:none}
+.box{width:40px;padding:2px 0;border-radius:10px;background:rgba(255,255,255,.035);box-shadow:inset 0 0 0 1px var(--hairline)}
+.box .t.sel,.tray .t.sel{background:var(--hover-strong)}
+.tray{width:40px;padding:2px 0;margin-top:4px}
+.box .tray{width:36px;margin:4px 0 0;padding:0;border-radius:8px;background:rgba(255,255,255,.055);box-shadow:none}
+.tile{position:relative;width:24px;height:24px;border-radius:6px;display:grid;place-items:center;font-size:11px;font-weight:600}
+.sv{height:28px}.gap{height:10px;flex:none}
+.note{position:absolute;left:66px;right:12px;font-size:12px;color:var(--text-2)}.note b{display:block;color:var(--text);font-weight:500}
+</style><h1>Linked remote on Overview's collapsed sidebar</h1><div class="cols" id="c"></div><script>
+const col={i:'--st-idle',r:'--brand-claude',n:'--st-needs-you',d:'--st-done'};
+const dot=k=>k?`<span class="d" style="background:var(${col[k]})"></span>`:'';
+const cl=k=>`<span class="i"><svg width="16" height="16" viewBox="0 0 24 24"><path fill="#c96f50" d="m4.714 15.956l4.718-2.648l.079-.23l-.08-.128h-.23l-.79-.048l-2.695-.073l-2.337-.097l-2.265-.122l-.57-.121l-.535-.704l.055-.353l.48-.321l.685.06l1.518.104l2.277.157l1.651.098l2.447.255h.389l.054-.158l-.133-.097l-.103-.098l-2.356-1.596l-2.55-1.688l-1.336-.972l-.722-.491L2 6.223l-.158-1.008l.656-.722l.88.06l.224.061l.893.686l1.906 1.476l2.49 1.833l.364.304l.146-.104l.018-.072l-.164-.274l-1.354-2.446l-1.445-2.49l-.644-1.032l-.17-.619a3 3 0 0 1-.103-.729L6.287.133L6.7 0l.995.134l.42.364l.619 1.415L9.735 4.14l1.555 3.03l.455.898l.243.832l.09.255h.159V9.01l.127-1.706l.237-2.095l.23-2.695l.08-.76l.376-.91l.747-.492l.583.28l.48.685l-.067.444l-.286 1.851l-.558 2.903l-.365 1.942h.213l.243-.242l.983-1.306l1.652-2.064l.728-.82l.85-.904l.547-.431h1.032l.759 1.129l-.34 1.166l-1.063 1.347l-.88 1.142l-1.263 1.7l-.79 1.36l.074.11l.188-.02l2.853-.606l1.542-.28l1.84-.315l.832.388l.09.395l-.327.807l-1.967.486l-2.307.462l-3.436.813l-.043.03l.049.061l1.548.146l.662.036h1.62l3.018.225l.79.522l.473.638l-.08.485l-1.213.62l-1.64-.389l-3.825-.91l-1.31-.329h-.183v.11l1.093 1.068l2.003 1.81l2.508 2.33l.127.578l-.321.455l-.34-.049l-2.204-1.657l-.85-.747l-1.925-1.62h-.127v.17l.443.649l2.343 3.521l.122 1.08l-.17.353l-.607.213l-.668-.122l-1.372-1.924l-1.415-2.168l-1.141-1.943l-.14.08l-.674 7.254l-.316.37l-.728.28l-.607-.461l-.322-.747l.322-1.476l.388-1.924l.316-1.53l.285-1.9l.17-.632l-.012-.042l-.14.018l-1.432 1.967l-2.18 2.945l-1.724 1.845l-.413.164l-.716-.37l.066-.662l.401-.589l2.386-3.036l1.439-1.882l.929-1.086l-.006-.158h-.055L4.138 18.56l-1.13.146l-.485-.456l.06-.746l.231-.243l1.907-1.312Z"/></svg>${dot(k)}</span>`;
+const sv=(k,c='currentColor')=>`<span class="i"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="2"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01" stroke-linecap="round"/></svg>${dot(k)}</span>`;
+const lap=`<span class="i"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="5" width="14" height="10" rx="2"/><path d="M2.5 19h19"/></svg></span>`;
+const bolt=`<span class="i"><svg width="16" height="16" viewBox="0 0 24 24" fill="#8a8a93"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>${dot('d')}</span>`;
+const plus='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a1a1a8" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
+const side='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>';
+const t=(x,s='',e='')=>`<div class="t ${s}">${x}${e}</div>`,ln='<div class="ln"></div>',sp='<div class="sp"></div>';
+
+const opt=(h,p,rail,x='')=>`<section><h2>${h}</h2><p>${p}</p><div class="win"><div class="rail">${rail}</div>${x}</div></section>`;
+const tk=k=>`<span class="i"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM5 7h6M5 10h3.5"/></svg>${dot(k)}</span>`;
+const tile=(n,h,k)=>`<div class="t"><span class="tile" style="color:${h};background:color-mix(in srgb,${h} 16%,transparent)">${n}${dot(k)}</span></div>`;
+const Hm=k=>tile('Hm','#7aa2f7',k),Co=k=>tile('Co','#e0af68',k),Bw=k=>tile('BW','#bb9af7',k);
+const chats=t(cl('i'))+t(cl('r'),'sel')+t(cl('i')),tickets=[...'rrrr'].map(k=>t(cl(k))).join('')+t(tk('n')),term=t(bolt);
+const server=k=>`<div class="t sv">${sv(k)}</div>`,far=t(cl('i'))+ln+[...'irr'].map(k=>t(cl(k))).join('');
+const farIn=t(cl('i'))+[...'irr'].map(k=>t(cl(k))).join('');
+const co=t(cl('r'))+t(cl('i')),gap='<div class="gap"></div>';
+const ws=(x,s='')=>`<div class="ws ${s}">${x}</div>`,tray=x=>`<div class="tray">${x}</div>`;
+const note=(y,h,b)=>`<div class="note" style="top:${y}px"><b>${h}</b>${b}</div>`;
+const end=sp+t(side);
+c.innerHTML=
+opt('Inside a workspace','What you like: tabs on the plain sidebar, the remote in a tray of its own.',chats+t(plus)+ln+tickets+ln+term+t(plus)+sp+tray(server('')+farIn)+t(side))
++opt('Overview today','The box is spent on the workspace, so the remote is a loose icon. A line among its tabs, which the workspace doesn’t have, looks like the bigger break.',ws(Hm('')+chats+ln+tickets+term+server('')+far,'box')+ws(Co('r'))+ws(Bw(''))+end,note(425,'Remote starts here','No edge around it'))
++opt('A · Same as inside','No box around a workspace: its tile leads it and space parts it from the next. Only the remote has a tray, exactly as inside. Terminals get their line too.',ws(Hm('')+chats+ln+tickets+ln+term+tray(server('')+farIn))+gap+ws(Co('')+co)+gap+ws(Bw(''))+end)
++opt('B · Tray in the box','The workspace keeps its box. The remote is a lighter tray at its foot, so it clearly belongs to that workspace, with one more layer to look at.',ws(Hm('')+chats+ln+tickets+ln+term+tray(server('')+farIn),'box')+ws(Co('')+co,'box')+ws(Bw(''))+end)
++opt('C · One open at a time','A click opens a workspace as it looks inside, + buttons too, and closes the last one. The others are tiles with their most urgent dot. Shortest, but you no longer see every agent at once.',ws(Hm('')+chats+t(plus)+ln+tickets+ln+term+t(plus)+tray(server('')+farIn))+gap+ws(Co('r'))+ws(Bw('n'))+end);
+</script></html>

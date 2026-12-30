@@ -540,7 +540,7 @@ export class TicketDrawerComponent {
         for (const p of paths) {
           if (p in this.previews()) continue;
           this.api
-            .imagePreview(p)
+            .imagePreview(p, { workspaceId: this.workspaceId() })
             .then((src) => this.previews.update((m) => ({ ...m, [p]: src })))
             .catch(() => {});
         }

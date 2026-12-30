@@ -1450,17 +1450,31 @@ describe('ChatPaneComponent', () => {
     const png = new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' });
     const e = paste(t.el, [{ kind: 'file', type: 'image/png', getAsFile: () => png }]);
     expect(e.defaultPrevented).toBe(true);
-    await vi.waitFor(() => expect(t.api.savePastedImage).toHaveBeenCalledWith('iVBORw==', 'image/png'));
+    await vi.waitFor(() => expect(t.api.savePastedImage).toHaveBeenCalledWith('iVBORw==', 'image/png', { agentId: 'a1' }));
     await flush(t.f);
     const chips = qa(t.el, '.files .file');
     expect(chips.map((c) => q(c, '.f-name')!.textContent)).toEqual(['pasted-1.png']);
-    await vi.waitFor(() => expect(t.api.imagePreview).toHaveBeenCalledWith('/data/pasted/pasted-1.png'));
+    await vi.waitFor(() => expect(t.api.imagePreview).toHaveBeenCalledWith('/data/pasted/pasted-1.png', { agentId: 'a1' }));
     await flush(t.f);
     expect(q(chips[0], 'img.f-thumb')!.getAttribute('src')).toBe('data:image/png;base64,25');
     type(t.el, 'what is this');
     key(t.el, 'Enter');
     await flush(t.f);
     expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'what is this', ['/data/pasted/pasted-1.png']);
+  });
+
+  it('an image dropped on a remote agent is copied to its machine', async () => {
+    const t = setup({ type: 'ready' });
+    TestBed.inject(WorkspaceStore).workspaces.set([{ id: 'w1', connectionId: 'r1', agents: [{ id: 'a1' }] } as unknown as WorkspaceDto]);
+    await flush(t.f);
+    t.api.imagePreview.mockResolvedValueOnce('data:image/png;base64,iVBORw==');
+    t.drop('drop', ['/Users/me/shot.png', '/Users/me/notes.txt']);
+    await vi.waitFor(() => expect(t.api.savePastedImage).toHaveBeenCalledExactlyOnceWith('iVBORw==', 'image/png', { agentId: 'a1' }));
+    expect(t.api.imagePreview).toHaveBeenNthCalledWith(1, '/Users/me/shot.png');
+    await flush(t.f);
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', '', ['/data/pasted/pasted-1.png', '/Users/me/notes.txt']);
   });
 
   it('pasting text is left to the text box', async () => {

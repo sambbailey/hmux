@@ -648,7 +648,8 @@ exec sleep 100
     }
 
     fn until(what: &str, f: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+        // Waits for what must happen are long: they are there to catch a hang, not load.
+        let end = Instant::now() + Duration::from_secs(60);
         while !f() {
             assert!(Instant::now() < end, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(10));
