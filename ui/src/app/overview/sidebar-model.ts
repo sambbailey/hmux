@@ -1,7 +1,7 @@
 import { reviewsOf, subsOf, topLevel } from '../acp-subagents';
 import { AgentDto, isSim, SimTabDto, WorkspaceDto } from '../api.service';
 import { isRunning } from '../rail';
-import { limitWaitMs, tabStatusLabel } from '../status';
+import { limitWaitMs, tabStatusLabel, checksOf, checksTab } from '../status';
 import { Section, sectionOf, stripItems } from '../strip';
 import { LOCAL } from '../transport-routing';
 import { formatWhen } from '../usage';
@@ -187,10 +187,11 @@ function rowsOf(ws: WorkspaceDto, ticketOf: (a: AgentDto) => TicketAt | null, ti
   const agentRow = (agent: AgentDto, under: string | null = null): WorkRow => {
     const quiet = ctx.quiet(agent);
     const limit = limitWaitMs(agent);
+    const checks = checksOf(agent);
     return {
       ...blank, key: `a:${agent.id}`, agent, ticket: ticketOf(agent), title: agent.name, under,
       state: quiet ? 'quiet' : isRunning(agent) ? 'working' : agent.status === 'done' ? 'done' : 'idle',
-      time: limit !== null ? formatWhen(limit, ctx.now) : quiet ? `quiet ${quiet}` : (ctx.elapsed(agent) ?? ''),
+      time: checks ? checksTab(checks, ctx.now) : limit !== null ? formatWhen(limit, ctx.now) : quiet ? `quiet ${quiet}` : (ctx.elapsed(agent) ?? ''),
     };
   };
   const items = stripItems([...topLevel(ws.agents), ...ctx.sims(ws)], ws.groups ?? []);

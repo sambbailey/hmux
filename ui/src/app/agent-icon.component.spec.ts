@@ -62,6 +62,18 @@ describe('AgentIconComponent', () => {
     expect(agent.hasAttribute('data-cmd')).toBe(false);
   });
 
+  it('a ticket at its checks: a still hollow dot waiting, a pulsing one running, never done or idle', () => {
+    for (const status of ['idle', 'done', 'running']) {
+      const at = (state: 'waiting' | 'running') => dot({ agent: { id: 'a', name: 'n', status, kind: 'acp', checks: { state, sinceMs: 0 } }, connecting: false })!;
+      const waiting = at('waiting');
+      expect([waiting.getAttribute('data-dot'), waiting.classList.contains('pulse'), waiting.classList.contains('throb')]).toEqual(['limited', false, false]);
+      const running = at('running');
+      expect([running.getAttribute('data-dot'), running.classList.contains('pulse'), running.classList.contains('throb')]).toEqual(['checks', true, false]);
+    }
+    const asks = dot({ agent: { id: 'a', name: 'n', status: 'needs_you', checks: { state: 'running', sinceMs: 0 } }, connecting: false })!;
+    expect(asks.getAttribute('data-dot')).toBe('needs_you');
+  });
+
   it('an agent waiting for the usage limit wears a still hollow dot', () => {
     const d = dot({ agent: { id: 'a', name: 'n', status: 'running', kind: 'acp', limitedUntil: 1_000 }, connecting: false })!;
     expect(d.getAttribute('data-dot')).toBe('limited');

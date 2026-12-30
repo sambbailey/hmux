@@ -3198,6 +3198,18 @@ describe('AppComponent', () => {
       expect(tab.title).toBe('agent 1 — Waiting for limit · ⌘1');
     });
 
+    it('a_tab_at_its_checks_never_reads_done_or_idle', async () => {
+      const since = Date.now() - 130_000;
+      const agent = (id: string, status: string, state?: 'waiting' | 'running') => ({ id, name: id, status, kind: 'claude' as const, statusChangedMs: since, ...(state ? { checks: { state, sinceMs: since } } : {}) });
+      setup({ workspaces: [{ groups: [], id: 'w1', name: 'Remux', path: '/r', agents: [agent('a1', 'done', 'waiting'), agent('a2', 'idle', 'running'), agent('a3', 'done')] }] });
+      const f = await render();
+      const tab = (i: number) => rows(f)[i];
+      const says = (i: number) => [tab(i).querySelector('.dot')?.getAttribute('data-dot'), tab(i).querySelector('.elapsed')?.textContent?.trim() ?? null, tab(i).title];
+      expect(says(0)).toEqual(['limited', 'queued 2:10', 'a1 — Waiting to run checks · ⌘1']);
+      expect(says(1)).toEqual(['checks', 'checks 2:10', 'a2 — Running checks · ⌘2']);
+      expect(says(2)).toEqual(['done', null, 'a3 — Done · ⌘3']);
+    });
+
     it('a_quiet_tab_says_for_how_long_instead_of_its_timer', async () => {
       const agent = (id: string, status: string) => ({ id, name: id, status, kind: 'claude' as const, statusChangedMs: Date.now() - 65_000 });
       const h = setup({
