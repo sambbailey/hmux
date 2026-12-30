@@ -1915,17 +1915,27 @@ fn sim_events(h: &TestHost) -> Vec<Value> {
         .collect()
 }
 
-fn sim_in<'a>(list: &'a Value, udid: &str) -> &'a Value {
-    let devices = list["devices"].as_array().unwrap();
-    devices.iter().find(|d| d["udid"] == udid).unwrap()
+/// The device in a list, if it has it. A listing that failed before any good
+/// one was sent has a `reason` and no devices.
+fn sim_device<'a>(list: &'a Value, udid: &str) -> Option<&'a Value> {
+    list["devices"]
+        .as_array()?
+        .iter()
+        .find(|d| d["udid"] == udid)
 }
 
-/// The last list sent, once `done` says it is the one.
-fn sim_event_when(h: &TestHost, done: impl Fn(&Value) -> bool) -> Value {
+fn sim_in<'a>(list: &'a Value, udid: &str) -> &'a Value {
+    sim_device(list, udid).unwrap_or_else(|| panic!("{udid} is not in {list}"))
+}
+
+/// The last list sent, once it has the device and `done` says the device is as
+/// wanted. A list without it is not yet: the next look sends a better one.
+fn sim_event_when(h: &TestHost, udid: &str, done: impl Fn(&Value) -> bool) -> Value {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
-        if let Some(l) = sim_events(h).last().filter(|l| done(l)) {
-            return l.clone();
+        let last = sim_events(h).pop();
+        if let Some(l) = last.filter(|l| sim_device(l, udid).is_some_and(&done)) {
+            return l;
         }
         assert!(
             std::time::Instant::now() < end,
@@ -1934,6 +1944,33 @@ fn sim_event_when(h: &TestHost, done: impl Fn(&Value) -> bool) -> Value {
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+}
+
+#[test]
+fn a_wait_for_a_simulator_rides_out_a_failed_first_listing() {
+    let (h, log) = sim_host("[ -e \"$D/busy\" ] && { echo 'timed out' >&2; exit 1; }");
+    let busy = log.with_file_name("busy");
+    std::fs::write(&busy, "").unwrap();
+    // Nothing good was sent yet, so there is no list of devices to keep.
+    dispatch(&h, "list_simulators", json!({})).unwrap();
+    let last = sim_events(&h).pop().unwrap();
+    assert_eq!(
+        (&last["reason"], &last["devices"]),
+        (&json!("timed out"), &json!([]))
+    );
+    assert!(sim_device(&last, SIM_ON).is_none());
+    let later = {
+        let h = h.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::fs::remove_file(busy).unwrap();
+            dispatch(&h, "list_simulators", json!({})).unwrap();
+        })
+    };
+    let l = sim_event_when(&h, SIM_ON, |d| d["state"] == "on");
+    later.join().unwrap();
+    assert_eq!(l["reason"], json!(null));
+    assert_eq!(sim_in(&l, SIM_ON)["state"], "on");
 }
 
 #[test]
@@ -1964,16 +2001,13 @@ fn opening_a_simulator_starts_it_and_splits_it_with_the_tab() {
     assert_eq!(w["sims"], json!([tab]));
     assert_eq!(w["simChoice"]["lastUsed"], SIM);
     assert_eq!(w["groups"][0]["tree"]["b"]["agentId"], tab["id"]);
-    sim_event_when(&h, |l| sim_in(l, SIM)["state"] == "on");
+    sim_event_when(&h, SIM, |d| d["state"] == "on");
     let states: Vec<Value> = sim_events(&h)
         .iter()
         .map(|l| sim_in(l, SIM)["state"].clone())
         .collect();
     assert_eq!(states, ["off", "starting", "on"]);
-    assert_eq!(
-        sim_in(sim_events(&h).last().unwrap(), SIM)["touch"],
-        "works"
-    );
+    sim_event_when(&h, SIM, |d| d["touch"] == "works");
 }
 
 #[test]
@@ -1982,7 +2016,7 @@ fn a_simulator_that_does_not_start_says_why() {
     for _ in 0..2 {
         dispatch(&h, "boot_simulator", json!({"udid": SIM})).unwrap();
     }
-    let l = sim_event_when(&h, |l| !sim_in(l, SIM)["bootError"].is_null());
+    let l = sim_event_when(&h, SIM, |d| !d["bootError"].is_null());
     assert_eq!(sim_in(&l, SIM)["bootError"], "No space left");
     assert_eq!(sim_in(&l, SIM)["state"], "off");
     let log = std::fs::read_to_string(log).unwrap();
@@ -2020,7 +2054,7 @@ fn touch_is_checked_once_on_a_simulator_hmux_did_not_start() {
     let (h, log) = sim_host("");
     for _ in 0..2 {
         dispatch(&h, "boot_simulator", json!({"udid": SIM_ON})).unwrap();
-        sim_event_when(&h, |l| sim_in(l, SIM_ON)["touch"] == "works");
+        sim_event_when(&h, SIM_ON, |d| d["touch"] == "works");
     }
     let log = std::fs::read_to_string(log).unwrap();
     assert_eq!(log.matches("log show").count(), 1, "{log}");
@@ -2122,7 +2156,7 @@ fn touch_is_checked_when_a_simulator_with_a_tab_is_found_running() {
         .unwrap();
     for _ in 0..3 {
         dispatch(&h, "list_simulators", json!({})).unwrap();
-        sim_event_when(&h, |l| sim_in(l, SIM_ON)["touch"] == "works");
+        sim_event_when(&h, SIM_ON, |d| d["touch"] == "works");
     }
     assert_eq!(checks(), 1);
 }
@@ -2320,7 +2354,7 @@ fn an_agent_opens_the_first_simulator_beside_its_tab() {
     let w = sim_ws(&h);
     assert_eq!(w["groups"][0]["tree"]["a"]["agentId"], agent);
     assert_eq!(w["groups"][0]["tree"]["b"]["agentId"], w["sims"][0]["id"]);
-    sim_event_when(&h, |l| sim_in(l, SIM)["state"] == "on");
+    sim_event_when(&h, SIM, |d| d["state"] == "on");
 }
 
 #[test]
@@ -2661,7 +2695,7 @@ fn it_ends_after_60_s_of_quiet_and_the_ui_is_told() {
     dispatch(&h, "list_simulators", json!({})).unwrap();
     agent_acts(&h, SIM_ON, &agent).unwrap();
     let user = json!({"by": "agent", "agentId": agent, "name": "Fix login"});
-    assert_eq!(sim_in(sim_events(&h).last().unwrap(), SIM_ON)["user"], user);
+    sim_event_when(&h, SIM_ON, |d| d["user"] == user);
     let sent = sim_events(&h).len();
     h.state
         .sim_control
@@ -2671,7 +2705,7 @@ fn it_ends_after_60_s_of_quiet_and_the_ui_is_told() {
     h.state
         .sim_control
         .advance(std::time::Duration::from_secs(2));
-    sim_event_when(&h, |l| sim_in(l, SIM_ON)["user"].is_null());
+    sim_event_when(&h, SIM_ON, |d| d["user"].is_null());
     assert_eq!(sim_events(&h).len(), sent + 1);
     dispatch(&h, "list_simulators", json!({})).unwrap();
     assert_eq!(sim_events(&h).len(), sent + 1);
@@ -2692,10 +2726,10 @@ fn take_over_and_hand_back_are_commands_and_the_list_says_who() {
     .unwrap();
     dispatch(&h, "take_over_simulator", json!({"udid": SIM_ON})).unwrap();
     let user = json!({"by": "owner", "agentId": agent, "name": "Fix login"});
-    assert_eq!(sim_in(sim_events(&h).last().unwrap(), SIM_ON)["user"], user);
+    sim_event_when(&h, SIM_ON, |d| d["user"] == user);
     assert_eq!(user_of(&h, SIM_ON), user);
     dispatch(&h, "hand_back_simulator", json!({"udid": SIM_ON})).unwrap();
-    assert!(sim_in(sim_events(&h).last().unwrap(), SIM_ON)["user"].is_null());
+    sim_event_when(&h, SIM_ON, |d| d["user"].is_null());
 }
 
 #[test]
@@ -2770,7 +2804,7 @@ fn the_owners_hold_ends_when_the_device_is_off_or_the_agent_is_gone() {
     assert!(h.state.sim_control.holder(SIM_ON).is_none());
     // Waited for: the touch check's look may be what drops the hold, and then
     // tells the UI after `remove_agent` has returned.
-    sim_event_when(&h, |l| sim_in(l, SIM_ON)["user"].is_null());
+    sim_event_when(&h, SIM_ON, |d| d["user"].is_null());
 }
 
 #[test]
@@ -2798,7 +2832,7 @@ fn an_agents_turn_ending_frees_it_and_the_ui_is_told() {
         .set_status_direct(&agent, hmux_core::status::Status::Idle, "test", &mut sink)
         .unwrap();
     assert!(h.state.sim_control.holder(SIM_ON).is_none());
-    assert!(sim_in(sim_events(&h).last().unwrap(), SIM_ON)["user"].is_null());
+    sim_event_when(&h, SIM_ON, |d| d["user"].is_null());
 }
 
 // ---- sim_look, sim_tap, sim_swipe, sim_type, sim_press ----
@@ -3404,7 +3438,7 @@ fn off_starting_and_dead_touch_say_what_to_do() {
     let s = sim_driven("");
     s.open(SIM);
     // `open_simulator` starts it: wait for that, then shut it down.
-    sim_event_when(&s.h, |l| sim_in(l, SIM)["state"] == "on");
+    sim_event_when(&s.h, SIM, |d| d["state"] == "on");
     std::fs::remove_file(s.h._dir.path().join("sim/booted")).unwrap();
     let off = format!("{} is off. Call sim_open to start it.", s.label(SIM));
     for tool in FIVE {
@@ -3429,7 +3463,7 @@ fn off_starting_and_dead_touch_say_what_to_do() {
     );
     s.open(SIM_ON);
     dispatch(&s.h, "list_simulators", json!({})).unwrap();
-    sim_event_when(&s.h, |l| sim_in(l, SIM_ON)["touch"] == "dead");
+    sim_event_when(&s.h, SIM_ON, |d| d["touch"] == "dead");
     let dead = format!(
         "Taps don't work on {}. Ask the user to press Repair in its pane; it closes the apps open there.",
         s.label(SIM_ON)
