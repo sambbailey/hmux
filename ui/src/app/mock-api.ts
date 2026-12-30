@@ -1938,7 +1938,7 @@ export class MockHmuxApi implements Api {
       endedBy: 'owner', outcome: 'resumed', ...over,
     });
     return [
-      stop(1, 97, 'Drag files into a chat', 'question', 'Copy the file into the worktree, or link to the original?', { level: 10, closedMs: null, endedBy: null, outcome: null }),
+      stop(1, 97, 'Drag files into a chat', 'question', 'Copy the file into the worktree, or link to the original?', { level: 11, closedMs: null, endedBy: null, outcome: null }),
       stop(2, 9, 'Local chat', 'merge_waiting', 'ui/src/styles.css has uncommitted changes', { tries: 41, closedMs: null, endedBy: null, outcome: null }),
       stop(3, 13, 'Find bar', 'stopped', 'agent stopped without finishing', { endedBy: 'hmux', outcome: 'resumed' }),
       stop(4, 4, 'Old spike', 'tab_exited', 'agent tab exited', { deleted: true, agentId: null, outcome: 'deleted' }),
