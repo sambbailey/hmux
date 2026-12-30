@@ -1,46 +1,58 @@
-import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { AgentDto, TicketDto } from '../api.service';
+import { AgentDto, TicketDto, WorkspaceDto } from '../api.service';
+import { openTicket } from '../overview/testing';
+import { LOCAL } from '../transport-routing';
+import { WorkspaceStore } from '../workspace-store';
 import { TicketTabIconComponent } from './ticket-tab-icon.component';
-
-@Component({
-  imports: [TicketTabIconComponent],
-  template: `<hmx-ticket-tab-icon [ticket]="ticket" [planner]="planner" />`,
-})
-class Host {
-  ticket: TicketDto | null = null;
-  planner: AgentDto | null = null;
-}
+import { ticketLookups } from './ticket-tab-icon.testing';
 
 const t = (p: Partial<TicketDto>): TicketDto => ({ id: 3, state: 'backlog', planApprovedMs: null, ...p }) as TicketDto;
+const planner: AgentDto = { id: 'p', name: 'Planning', status: 'running', kind: 'acp', planOf: 'T-3' };
 
-function render(h: Partial<Host>): HTMLElement {
-  const f = TestBed.createComponent(Host);
-  Object.assign(f.componentInstance, h);
+function render(agents: AgentDto[], lookups: Parameters<typeof ticketLookups>[0]) {
+  TestBed.configureTestingModule({ providers: ticketLookups(lookups) });
+  const store = TestBed.inject(WorkspaceStore);
+  store.workspaces.set([{ id: 'w', name: 'w', path: '/w', agents, groups: [] } as WorkspaceDto]);
+  const f = TestBed.createComponent(TicketTabIconComponent);
+  f.componentRef.setInput('workspace', 'w');
+  f.componentRef.setInput('ticket', 3);
   f.detectChanges();
-  return f.nativeElement as HTMLElement;
+  const el = f.nativeElement as HTMLElement;
+  return { f, el, store, dot: () => el.querySelector('.dot')?.getAttribute('data-dot') };
 }
 
 describe('TicketTabIconComponent', () => {
-  it('shows_agent_icon_with_plan_badge_while_planning', () => {
-    const el = render({ ticket: t({}), planner: { id: 'p', name: 'Planning', status: 'running', kind: 'acp', planOf: 'T-3' } });
+  it('while planning it is the planning chat, with its status as it changes', () => {
+    const { f, el, store, dot } = render([planner], { board: [t({})] });
     expect(el.querySelector('hmx-agent-icon .ic-plan')).not.toBeNull();
     expect(el.querySelector('.glyph')).toBeNull();
+    expect(dot()).toBe('running');
+    store.setStatus('p', 'done');
+    f.detectChanges();
+    expect(dot()).toBe('done');
   });
 
-  it('shows_card_glyph_with_running_dot_for_in_progress', () => {
-    const el = render({ ticket: t({ state: 'in_progress' }) });
+  it('shows the planner where the board is not loaded', () => {
+    const { el, dot } = render([planner], {});
+    expect(el.querySelector('.ic-plan')).not.toBeNull();
+    expect(dot()).toBe('running');
+  });
+
+  it('past planning it is a card with the ticket’s own status', () => {
+    const { el, dot } = render([planner], { board: [t({ state: 'in_progress' })] });
     expect(el.querySelector('.glyph')).not.toBeNull();
-    expect(el.querySelector('.dot')?.getAttribute('data-dot')).toBe('running');
+    expect(dot()).toBe('running');
   });
 
-  it('blocked_ticket_dot_is_needs_you', () => {
-    const el = render({ ticket: t({ state: 'blocked' }) });
-    expect(el.querySelector('.dot')?.getAttribute('data-dot')).toBe('needs_you');
+  it('a blocked ticket needs you, also where the board is not loaded', () => {
+    const { el, dot } = render([planner], { open: [{ connection: LOCAL, t: openTicket({ id: 3, workspaceId: 'w', state: 'blocked' }) }] });
+    expect(el.querySelector('.glyph')).not.toBeNull();
+    expect(dot()).toBe('needs_you');
   });
 
-  it('unknown ticket shows the glyph with an idle dot', () => {
-    const el = render({ ticket: null });
-    expect(el.querySelector('.dot')?.getAttribute('data-dot')).toBe('idle');
+  it('an unknown ticket is a card with an idle dot', () => {
+    const { el, dot } = render([], {});
+    expect(el.querySelector('.glyph')).not.toBeNull();
+    expect(dot()).toBe('idle');
   });
 });

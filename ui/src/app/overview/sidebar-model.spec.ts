@@ -63,6 +63,13 @@ describe('buildSidebar', () => {
     expect(titles(m)).toEqual(['a', 'T-4 Mine', 'T-5 Known', 'T-6', 'New ticket', 'zsh', 'iPhone']);
   });
 
+  it('a ticket tab being planned is at work while its planner is; one past planning is not', () => {
+    const list = [ws('w', [agent('p4', { planOf: 'T-4' }), agent('p5', { planOf: 'T-5' }), agent('p6', { planOf: 'T-6', status: 'idle' })])];
+    const g = build(list, [at(5)], [], { ticketTabs: () => [4, 5, 6].map((id) => ({ id, name: null })) }).groups[0];
+    expect(g.rows.map((r) => r.state)).toEqual(['working', 'idle', 'idle']);
+    expect(g.counts.working).toBe(1);
+  });
+
   it('a sub-task’s ticket tab is named T-<epic>.<n>', () => {
     const m = build([ws('w', [])], [at(7, { label: 'T-1.2', title: 'Known' })], [], {
       ticketTabs: () => [{ id: 7, name: null }, { id: 8, name: 'Other', label: 'T-1.3' }, { id: 9, name: null, label: 'T-1.4' }],

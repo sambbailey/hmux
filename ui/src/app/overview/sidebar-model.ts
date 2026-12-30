@@ -5,6 +5,7 @@ import { limitWaitMs, tabStatusLabel } from '../status';
 import { Section, sectionOf, stripItems } from '../strip';
 import { LOCAL } from '../transport-routing';
 import { formatWhen } from '../usage';
+import { plannerOf } from '../board/planning';
 import { NEW_TICKET } from '../board/ticket-tabs.service';
 import type { TicketAt } from './open-tickets.service';
 import type { Asked } from './questions';
@@ -155,7 +156,10 @@ function rowsOf(ws: WorkspaceDto, ticketOf: (a: AgentDto) => TicketAt | null, ti
     const ticket = tickets.find((x) => x.t.id === id) ?? null;
     const title = name ?? ticket?.t.title;
     const num = ticket?.t.label ?? label ?? `T-${id}`;
-    return { ...blank, key: `t:${id}`, section: 'tickets', ticketTab: id, ticket, title: id === NEW_TICKET ? 'New ticket' : title ? `${num} ${title}` : num };
+    // Until it is at work, its tab stands for the chat that plans it.
+    const planner = ticket ? null : plannerOf(ws.agents, id);
+    const state = planner && isRunning(planner) ? 'working' : 'idle';
+    return { ...blank, state, key: `t:${id}`, section: 'tickets', ticketTab: id, ticket, title: id === NEW_TICKET ? 'New ticket' : title ? `${num} ${title}` : num };
   });
   return [...rows('chats'), ...rows('tickets'), ...open, ...rows('terminals')];
 }

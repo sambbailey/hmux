@@ -74,7 +74,6 @@ import { SubagentNames } from './subagent-names.service';
 import { BgTasks } from './bg-tasks';
 import { RestartWait } from './restart-wait';
 import { PaneLoading } from './pane-loading.service';
-import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { formatElapsed, nextWorkAnchor } from './elapsed';
@@ -90,8 +89,7 @@ import { ChatDrafts } from './chat-pane.component';
 import { TicketPageComponent } from './board/ticket-page.component';
 import { TicketEditorService } from './board/ticket-editor.service';
 import { NEW_TICKET, TicketTabsService } from './board/ticket-tabs.service';
-import { TicketTabIconComponent } from './board/ticket-tab-icon.component';
-import { plannerOf } from './board/planning';
+import { TabIconComponent } from './tab-icon.component';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
 import { DEFAULT_PAIR, applyTheme, mirrorPair, mirrorTheme, readStoredPair, readStoredTheme, resolveTheme, systemPrefersDark, watchSystemDark, type ResolvedTheme, type ThemeId, type ThemePair } from './theme';
 import { NotificationsComponent } from './notifications.component';
@@ -99,7 +97,6 @@ import { NotificationCenter, ago } from './notifications.service';
 import { Toasts, type AgentToast } from './toasts.service';
 import { WorkspaceStore } from './workspace-store';
 import { SimStore } from './sim/sim-store';
-import { SimIconComponent } from './sim/sim-icon.component';
 import { SimPaneComponent } from './sim/sim-pane.component';
 import { OverviewViewService } from './overview/overview-view.service';
 import { OverviewComponent, type OverviewHost } from './overview/overview.component';
@@ -160,7 +157,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, AgentIconComponent, SimIconComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TicketTabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent],
+  imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -318,6 +315,18 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Overview's sidebar reaches the top of the window: the title bar starts beside it. */
   protected readonly barStart = computed(() => (this.settingsOpen() || this.usageHistoryOpen() ? 0 : this.overview.barStart()));
   protected readonly overviewTitle = computed(() => (this.settingsOpen() || this.usageHistoryOpen() || this.overview.narrow() ? null : (this.overviewRef()?.title() ?? null)));
+  /** What the title bar names: the tab on screen, not a chat an open ticket covers. */
+  protected readonly barTitle = computed<{ name: string; ws: string | null; agent: AgentDto | null; sim: SimTabDto | null; ticket: number | null } | null>(() => {
+    const none = { ws: this.workspace()?.id ?? null, agent: null, sim: null, ticket: null };
+    if (this.overview.visible()) {
+      const t = this.overviewTitle();
+      return t && { ...none, ws: t.ws.id, agent: t.agent, name: t.name };
+    }
+    const ticket = this.ticketTabOpen();
+    if (ticket !== null) return { ...none, ticket, name: this.ticketTabName(ticket).trim() };
+    const [agent, sim] = [this.selectedAgent(), this.selectedSim()];
+    return agent ? { ...none, agent, name: agent.name } : sim ? { ...none, sim, name: sim.name } : null;
+  });
   /** The agent open in Overview. */
   private readonly panelAgent = computed(() => (this.overview.visible() ? this.overview.panel() : null));
   /** The agent whose chat lies over the panes: Overview's, or the planner on the open ticket. */
@@ -2799,10 +2808,6 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.boardSvc.board()?.tickets.find((t) => t.id === id) ?? null;
   }
 
-  /** The ticket's planning chat, if Claude is planning it. */
-  protected plannerFor(id: number): AgentDto | null {
-    return plannerOf(this.workspace()?.agents ?? [], id);
-  }
 
   /** The tab's title: the ticket's, once this workspace's board is loaded. */
   protected ticketTitle(id: number): string {

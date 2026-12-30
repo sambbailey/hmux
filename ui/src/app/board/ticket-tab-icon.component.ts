@@ -1,7 +1,10 @@
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import { AgentDto, TicketDto } from '../api.service';
+import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { AgentIconComponent } from '../agent-icon.component';
-import { isPlanning } from './planning';
+import { OpenTicketsService } from '../overview/open-tickets.service';
+import { LOCAL } from '../transport-routing';
+import { WorkspaceStore } from '../workspace-store';
+import { BoardService } from './board.service';
+import { isPlanning, plannerOf } from './planning';
 import { ticketDot } from './ticket-card.component';
 
 /**
@@ -14,7 +17,7 @@ import { ticketDot } from './ticket-card.component';
   imports: [AgentIconComponent],
   template: `
     @if (planning(); as p) {
-      <hmx-agent-icon [agent]="p" />
+      <hmx-agent-icon [agent]="p" [connecting]="false" />
     } @else {
       <span class="glyph">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -39,17 +42,33 @@ import { ticketDot } from './ticket-card.component';
   `,
 })
 export class TicketTabIconComponent {
-  /** Null until the workspace's board has loaded. */
-  readonly ticket = input<TicketDto | null>(null);
-  readonly planner = input<AgentDto | null>(null);
+  private readonly store = inject(WorkspaceStore);
+  private readonly boards = inject(BoardService);
+  private readonly open = inject(OpenTicketsService);
+
+  /** The workspace's id. */
+  readonly workspace = input.required<string | null>();
+  readonly ticket = input.required<number>();
+
+  private readonly ws = computed(() => this.store.workspaces().find((w) => w.id === this.workspace()) ?? null);
+  private readonly onBoard = computed(() => {
+    if (this.boards.loadedFor() !== this.workspace()) return null;
+    return this.boards.board()?.tickets.find((t) => t.id === this.ticket()) ?? null;
+  });
+  /** Where the board isn't loaded (Overview): tickets past Backlog only. */
+  private readonly atWork = computed(() => {
+    const ws = this.ws();
+    return ws && (this.open.tickets().find((x) => x.connection === (ws.connectionId ?? LOCAL) && x.t.workspaceId === ws.id && x.t.id === this.ticket())?.t ?? null);
+  });
 
   protected readonly planning = computed(() => {
-    const t = this.ticket();
-    const p = this.planner();
-    return t && isPlanning(t, p) ? p : null;
+    const p = plannerOf(this.ws()?.agents ?? [], this.ticket());
+    const t = this.onBoard();
+    if (t) return isPlanning(t, p) ? p : null;
+    return this.atWork() ? null : p;
   });
   protected readonly dot = computed(() => {
-    const t = this.ticket();
+    const t = this.onBoard() ?? this.atWork();
     return t ? ticketDot(t) : 'idle';
   });
 }

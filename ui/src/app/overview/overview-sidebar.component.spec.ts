@@ -1,5 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { AgentDto, WorkspaceDto } from '../api.service';
+import { ticketLookups } from '../board/ticket-tab-icon.testing';
+import { WorkspaceStore } from '../workspace-store';
 import { tabHost } from '../side-tab.testing';
 import type { OverviewHost } from './overview.component';
 import { OverviewSidebarComponent } from './overview-sidebar.component';
@@ -22,7 +24,10 @@ const host: OverviewHost = {
 };
 
 describe('OverviewSidebarComponent', () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    TestBed.configureTestingModule({ providers: ticketLookups() });
+  });
 
   function render(model: SidebarModel) {
     const f = TestBed.createComponent(OverviewSidebarComponent);
@@ -134,7 +139,7 @@ describe('OverviewSidebarComponent', () => {
   it('teammates wear their character; ticket and simulator tabs have their own icon', () => {
     const sim = { id: 's', udid: 'u', name: 'iPhone', kind: 'simulator' as const };
     const { f, el } = render({ needs: [], groups: [group(HMUX, [row('Lead'), row('Mate', { under: 'Lead' }), row('T-5', { agent: null, ticketTab: 5 }), row('iPhone', { agent: null, sim })])] });
-    const icon = (r: Element) => r.firstElementChild!.tagName.toLowerCase();
+    const icon = (r: Element) => r.querySelector('hmx-agent-icon, hmx-mate-icon, hmx-ticket-tab-icon, hmx-sim-icon')!.tagName.toLowerCase();
     expect([...el.querySelectorAll('.tab')].map(icon)).toEqual(['hmx-agent-icon', 'hmx-mate-icon', 'hmx-ticket-tab-icon', 'hmx-sim-icon']);
     const out: string[] = [];
     f.componentInstance.open.subscribe((r) => out.push(r.key));
@@ -143,6 +148,13 @@ describe('OverviewSidebarComponent', () => {
     last.click();
     last.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     expect(out).toEqual(['a:iPhone']);
+  });
+
+  it('a ticket tab shows its planner’s status', () => {
+    TestBed.inject(WorkspaceStore).workspaces.set([ws('hmux', { agents: [agent('P', { planOf: 'T-5' })] })]);
+    const { el } = render({ needs: [], groups: [group(HMUX, [row('T-5', { agent: null, ticketTab: 5 })])] });
+    expect(el.querySelector('.tab .ic-plan')).not.toBeNull();
+    expect(el.querySelector('.tab .dot')!.getAttribute('data-dot')).toBe('running');
   });
 
   it('who needs you wears the mark its tab wears', () => {
