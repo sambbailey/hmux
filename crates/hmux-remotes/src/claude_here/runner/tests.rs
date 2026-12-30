@@ -356,6 +356,22 @@ fn an_adapter_that_dies_reports_its_last_words() {
     until("ssh to end", || (!alive(ssh)).then_some(()));
 }
 
+/// A dropped network ends the adapter's links to its MCP servers too, and it may
+/// die of that before this link is seen to go: still a lost link, not a crash.
+#[test]
+fn an_adapter_that_dies_with_the_link_is_no_crash() {
+    let rig = Rig::new();
+    open(&rig, "far", "mac");
+    let (adapter, ssh) = (pid(&rig.path("mac/adapter.pid")), pid(&rig.path("ssh.pid")));
+    // SAFETY: the fake adapter and ssh this test's runner started.
+    unsafe {
+        libc::kill(adapter, libc::SIGKILL);
+        libc::kill(ssh, libc::SIGKILL);
+    }
+    let (.., end) = rig.ends.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(end, End::Closed);
+}
+
 #[test]
 fn an_adapter_that_cannot_start_is_a_crash() {
     let rig = Rig::new();
