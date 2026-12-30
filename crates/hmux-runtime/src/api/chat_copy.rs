@@ -18,7 +18,9 @@ const LOAD: Duration = Duration::from_secs(30);
 #[serde(rename_all = "camelCase")]
 pub struct ChatCopyArgs {
     /// The agent the message goes to.
-    pub agent_id: String,
+    pub agent_id: Option<String>,
+    /// Or, while that one isn't open yet, the workspace it will be in.
+    pub workspace_id: Option<String>,
     /// The one whose chat it is; in the same workspace.
     pub of: String,
     /// The copy's file name: the name on the chip.
@@ -34,14 +36,18 @@ pub fn chat_copy<H: Host>(host: &H, a: ChatCopyArgs) -> Result<String, String> {
     let (agent, workspace, chat) = {
         let store = lock(&state.store);
         let of = store.agent(&AgentId(a.of.clone())).ok_or("it was closed")?;
-        let asks = store
-            .agent(&AgentId(a.agent_id.clone()))
-            .ok_or("this tab is gone")?;
+        let to = match &a.agent_id {
+            Some(id) => {
+                let asks = store.agent(&AgentId(id.clone()));
+                Some(&asks.ok_or("this tab is gone")?.workspace_id.0)
+            }
+            None => a.workspace_id.as_ref(),
+        };
         // A copy would hand a private chat to whoever reads the message.
         if of.acp.as_ref().is_some_and(|i| i.agent == "local") {
             return Err("a Local chat stays on this Mac".into());
         }
-        if of.workspace_id != asks.workspace_id {
+        if Some(&of.workspace_id.0) != to {
             return Err("it is in another workspace".into());
         }
         let ws = store

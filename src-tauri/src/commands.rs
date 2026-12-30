@@ -667,12 +667,21 @@ pub async fn files_search(
 #[tauri::command]
 pub async fn chat_copy(
     app: AppHandle,
-    agent_id: String,
+    agent_id: Option<String>,
+    workspace_id: Option<String>,
     of: String,
     name: String,
 ) -> CmdResult<String> {
-    git_blocking(move || api::chat_copy(&TauriHost(app), api::ChatCopyArgs { agent_id, of, name }))
-        .await
+    git_blocking(move || {
+        let args = api::ChatCopyArgs {
+            agent_id,
+            workspace_id,
+            of,
+            name,
+        };
+        api::chat_copy(&TauriHost(app), args)
+    })
+    .await
 }
 
 /// A project file's text and version.

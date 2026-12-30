@@ -1037,7 +1037,7 @@ export class MockHmuxApi implements Api {
     const part = query.slice(cut).toLowerCase();
     return all.filter((f) => (part ? `${f.detail}/`.startsWith(inside) && f.name.toLowerCase().includes(part) : f.detail === inside));
   }
-  async chatCopy(_agentId: string, of: string, name: string): Promise<string> {
+  async chatCopy(_to: { agentId: string } | { workspaceId: string }, of: string, name: string): Promise<string> {
     return `/tmp/hmux-mock/chats/${of}/${name}`;
   }
   async fileRead(_workspaceId: string, path: string): Promise<FileTextDto> {

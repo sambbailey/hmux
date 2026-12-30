@@ -1850,9 +1850,9 @@ export class HmuxApi {
   filesSearch(from: { agentId: string } | { workspaceId: string }, query: string): Promise<FoundFileDto[]> {
     return this.t.call<FoundFileDto[]>('files_search', { ...from, query });
   }
-  /** Save a copy of agent `of`'s chat as a file called `name`, for a message to `agentId`; its path. */
-  chatCopy(agentId: string, of: string, name: string): Promise<string> {
-    return this.t.call<string>('chat_copy', { agentId, of, name });
+  /** Save a copy of agent `of`'s chat as a file called `name`, for a message to an agent, or to one that isn't open yet in a workspace; its path. */
+  chatCopy(to: { agentId: string } | { workspaceId: string }, of: string, name: string): Promise<string> {
+    return this.t.call<string>('chat_copy', { ...to, of, name });
   }
   fileRead(workspaceId: string, path: string): Promise<FileTextDto> {
     return this.t.call<FileTextDto>('file_read', { workspaceId, path });
@@ -2055,9 +2055,9 @@ export class HmuxApi {
   ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string; screenshots?: string[] }): Promise<void> {
     return this.t.call<void>('ticket_update', { workspaceId, id, ...fields });
   }
-  /** Open (or reuse) a Backlog ticket's planning chat; resolves to its agent id. `picks` are for a planner this opens. */
-  ticketPlanOpen(workspaceId: string, id: number, picks: { model?: string; effort?: string } = {}): Promise<string> {
-    return this.t.call<string>('ticket_plan_open', { workspaceId, id, ...picks });
+  /** Open (or reuse) a Backlog ticket's planning chat; resolves to its agent id. `first`: the model and effort of a planner this opens, and what its first turn gets besides the ticket. */
+  ticketPlanOpen(workspaceId: string, id: number, first: { model?: string; effort?: string; files?: string[] } = {}): Promise<string> {
+    return this.t.call<string>('ticket_plan_open', { workspaceId, id, ...first });
   }
   /** Undo one change the planning chat made (a `plan_edit` or `plan_subtask` event). */
   ticketPlanUndo(workspaceId: string, id: number, event: number): Promise<void> {

@@ -71,12 +71,14 @@ pub fn ticket_plan_open(
     id: u32,
     model: Option<String>,
     effort: Option<String>,
+    files: Option<Vec<String>>,
 ) -> Result<String, String> {
     let args = api::TicketPlanOpenArgs {
         workspace_id,
         id,
         model,
         effort,
+        files: files.unwrap_or_default(),
     };
     api::ticket_plan_open(&TauriHost(app), args)
 }

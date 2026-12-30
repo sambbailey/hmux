@@ -23,7 +23,7 @@ const PROMPT_LINES = 6;
   imports: [AgentLineComponent, BgTaskRowComponent, MarkdownDirective, MateLineComponent],
   host: { '(click)': 'onLinkClick($event)' },
   template: `
-    @for (it of items(); track $index; let i = $index) {
+    @for (it of items(); track $index) {
       @if (hiddenCount() > 0 && $index === markerAt()) {
         <div class="hidden-note">{{ hiddenCount() }} earlier blocks hidden</div>
       }
@@ -48,10 +48,6 @@ const PROMPT_LINES = 6;
         <hmx-agent-line [item]="it" [agents]="agents()" [open]="isAgentOpen($index)" [html]="isAgentOpen($index) ? md(it.text) : ''" [key]="'i' + $index" (toggled)="toggle(agentOpen, $index)" />
       } @else if (it.type === 'mate') {
         <hmx-mate-line [item]="it" [agents]="agents()" [open]="isAgentOpen($index)" [html]="isAgentOpen($index) ? mateHtml(it) : []" [key]="'i' + $index" (toggled)="toggle(agentOpen, $index)" />
-      } @else if (it.type === 'answered') {
-        @for (p of it.pairs; track $index) {
-          <div class="answered" [attr.data-f]="'i' + i + ':' + $index">{{ p.question }} <span class="said">{{ p.answer ?? 'Skipped' }}</span></div>
-        }
       } @else if (it.type === 'bg_end') {
         @if (bgById().get(it.taskId); as t) {
           <hmx-bg-task-row [task]="t" mode="end" [now]="now()" (opened)="bgOpen.emit(t.id)" />
@@ -109,8 +105,6 @@ const PROMPT_LINES = 6;
     .thinking { color: var(--text-3); padding: 2px 0; }
     .thinking summary { cursor: default; }
     .thinking-text { padding: 4px 0 4px 12px; }
-    .answered { padding: 4px 12px; color: var(--text-3); overflow-wrap: anywhere; cursor: text; }
-    .said { color: var(--text); }
     .group { padding: 4px 0; }
     .group-head { color: var(--text-3); }
     .chev { display: inline-block; width: 12px; }

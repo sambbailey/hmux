@@ -9,14 +9,6 @@ let nextId = 0;
 /** The adapter's optional free-text box under a question: shown as one compact input. */
 const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 'Other';
 
-/** One question, one choice: a pick is the whole answer. */
-const isOneChoice = (card: QuestionCard): boolean => card.fields[0]?.kind === 'single' && card.fields.slice(1).every(isOther);
-
-/** The field an answer typed in the message box fills, when the card is one choice that takes the owner's own words. */
-export function typedAnswerKey(card: QuestionCard): string | null {
-  return isOneChoice(card) ? (card.fields.find(isOther)?.key ?? null) : null;
-}
-
 /**
  * Claude's question (AskUserQuestion, or a simple MCP form) as a card in the
  * chat, one question at a time like Claude Code: tabs name the questions,
@@ -25,30 +17,12 @@ export function typedAnswerKey(card: QuestionCard): string | null {
  * the owner filled (nothing is required); Skip declines. ↑/↓ move between a
  * question's options, Enter goes to the next question (submits on the last).
  * The chevron in the header collapses the card to its header and expands it again.
- * `list`: one choice is an amber list, each trade-off under its name; anything
- * else is the card.
  * All text is interpolated, never rendered as HTML.
  */
 @Component({
   selector: 'hmx-question-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (list() && oneChoice(); as f) {
-      <div class="q-rows" role="group" [attr.aria-label]="'Question from ' + from()" (keydown)="onRowKey($event)">
-        <div class="q-ask">
-          <span>{{ f.description || f.title || card().message }}</span>
-          <button type="button" class="hmx-tb" (click)="skip.emit()">Skip</button>
-        </div>
-        @for (o of options(f); track o.value; let i = $index) {
-          <button type="button" class="q-row" (focus)="focused.set({ key: f.key, value: o.value })" (mouseenter)="focused.set({ key: f.key, value: o.value })" (click)="pick(f, o.value)">
-            <span class="q-n">{{ i + 1 }}</span> <span class="q-name">{{ plain(o.title) }}</span>
-            @if (plain(o.title) !== o.title) { <span class="q-pick">Claude’s pick</span> }
-            @if (o.description) { <span class="q-rd">{{ o.description }}</span> }
-          </button>
-        }
-        @if (preview(f); as p) { <pre class="q-preview">{{ p }}</pre> }
-      </div>
-    } @else {
     <form class="q" role="group" [attr.aria-label]="'Question from ' + from()" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
       <div class="q-head">
         <svg class="q-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>
@@ -128,7 +102,6 @@ export function typedAnswerKey(card: QuestionCard): string | null {
       </div>
       }
     </form>
-    }
   `,
   styles: `
     /* Sits just above the message box, with a small gap. */
@@ -213,8 +186,6 @@ export function typedAnswerKey(card: QuestionCard): string | null {
 })
 export class QuestionCardComponent {
   readonly card = input.required<QuestionCard>();
-  /** At the end of a planning chat. */
-  readonly list = input(false);
   /** Who asks: Claude, or one of its subagents by name. */
   readonly from = input('Claude');
   /** Submit: the filled fields only. */
@@ -244,8 +215,6 @@ export class QuestionCardComponent {
     });
   }
 
-  protected readonly oneChoice = computed(() => (isOneChoice(this.card()) ? this.card().fields[0] : null));
-
   protected options(f: QuestionField): QuestionOption[] {
     return f.kind === 'text' ? [] : f.options;
   }
@@ -269,33 +238,6 @@ export class QuestionCardComponent {
 
   protected send(): void {
     this.answer.emit(this.form.content());
-  }
-
-  protected pick(f: QuestionField, value: string): void {
-    this.answer.emit({ [f.key]: value });
-  }
-
-  /** A choice's name without the mark Claude puts on the one it would take. */
-  protected plain(title: string): string {
-    return title.replace(/\s*\(recommended\)\s*$/i, '');
-  }
-
-  protected onRowKey(e: KeyboardEvent): void {
-    const f = this.oneChoice();
-    if (f && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      const o = this.options(f)[Number(e.key) - 1];
-      if (o) {
-        e.preventDefault();
-        this.pick(f, o.value);
-      }
-      return;
-    }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    const row = (e.target as HTMLElement).closest('.q-row');
-    if (!row) return;
-    e.preventDefault();
-    const rows = Array.from(row.parentElement!.querySelectorAll<HTMLElement>('.q-row'));
-    rows[rows.indexOf(row as HTMLElement) + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
   }
 
   protected onKey(e: KeyboardEvent): void {

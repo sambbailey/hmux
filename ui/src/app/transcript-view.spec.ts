@@ -1,5 +1,5 @@
 import { AgentDto, TranscriptBlock } from './api.service';
-import { Item, buildView, withAnswers, categoryOf, groupSummary, CallView } from './transcript-view';
+import { Item, buildView, categoryOf, groupSummary, CallView } from './transcript-view';
 
 const use = (id: string, name: string, arg = ''): TranscriptBlock => ({ kind: 'tool_use', id, name, arg, ts_ms: null });
 const res = (id: string, summary: string, is_error = false): TranscriptBlock => ({ kind: 'tool_result', tool_use_id: id, is_error, summary, text: summary, ts_ms: null });
@@ -239,31 +239,5 @@ describe('buildView: teammates', () => {
     const tools = ['wait_agent', 'team_tasks', 'task_add', 'team_roster', 'close_agent'];
     const items = buildView(tools.map((t, i) => use(`${i}`, hmux(t), 'api')), undefined, team);
     expect(groups(items)[0].calls).toHaveLength(tools.length);
-  });
-});
-
-describe('withAnswers', () => {
-  const ASK = 'AskUserQuestion';
-  const said = (t: string) => `Your questions have been answered: ${t}. You can now continue with these answers in mind.`;
-  const view = (...b: TranscriptBlock[]) => withAnswers(buildView(b));
-
-  it('an answered question stands alone, between the calls around it', () => {
-    const items = view(use('1', 'Read'), res('1', 'r'), use('2', ASK, 'Which?'), res('2', said('"Which?"="Speed"')), use('3', 'Read'));
-    expect(items.map((i) => (i.type === 'group' ? i.calls.map((c) => c.id) : i))).toEqual([['1'], { type: 'answered', pairs: [{ question: 'Which?', answer: 'Speed' }] }, ['3']]);
-    expect(groups(items).map((g) => g.active)).toEqual([false, true]);
-  });
-
-  it('several questions in one call, and quotes in the words', () => {
-    const items = view(use('1', ASK), res('1', said('"Use "fast" mode?"="Yes, "fast"", "And then?"="Stop. Then wait"')));
-    expect(items).toEqual([{ type: 'answered', pairs: [{ question: 'Use "fast" mode?', answer: 'Yes, "fast"' }, { question: 'And then?', answer: 'Stop. Then wait' }] }]);
-  });
-
-  it('a skipped question says so', () => {
-    expect(view(use('1', ASK, 'Which?'), res('1', 'The user did not answer the questions.'))).toEqual([{ type: 'answered', pairs: [{ question: 'Which?', answer: null }] }]);
-  });
-
-  it('an open question is not a tool call; a failed one stays one', () => {
-    expect(view(use('1', ASK, 'Which?'))).toEqual([]);
-    expect(groups(view(use('1', ASK, 'Which?'), res('1', 'no valid questions', true))).length).toBe(1);
   });
 });

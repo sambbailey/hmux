@@ -627,9 +627,10 @@ describe('BacklogPageComponent', () => {
     await settle();
     await click('Send');
     expect(api.ticketCreate.mock.calls[0][2]).toBe('Work on this');
-    expect(calls).toEqual(['create', 'planOpen', 'copy', 'prompt']);
-    expect(api.chatCopy).toHaveBeenCalledExactlyOnceWith('pl1', 'a1', 'Board');
-    expect(api.acpPrompt).toHaveBeenCalledExactlyOnceWith('pl1', '', ['/copy'], ['a1']);
+    // Part of Claude's first turn, not queued after it.
+    expect(calls).toEqual(['create', 'copy', 'planOpen']);
+    expect(api.chatCopy).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'w' }, 'a1', 'Board');
+    expect(api.ticketPlanOpen).toHaveBeenCalledExactlyOnceWith('w', 42, { files: ['/copy'] });
     expect(TestBed.inject(ChatDrafts).files('pl1')).toEqual([]);
   });
 
@@ -674,7 +675,8 @@ describe('BacklogPageComponent', () => {
     await settle();
     await click('Send');
     await click('Try again');
-    expect(api.acpPrompt).toHaveBeenCalledExactlyOnceWith('pl1', '', ['/copy'], ['a1']);
+    expect(ticketPlanOpen).toHaveBeenLastCalledWith('w', 42, { files: ['/copy'] });
+    expect(api.acpPrompt).not.toHaveBeenCalled();
   });
 
   it('Write it myself keeps a file by its path and an agent by its name', async () => {

@@ -28,7 +28,7 @@ import { claimPaneFocus, isRemount, releasePaneFocus, typingOutsidePanes } from 
 import { ClaudeHere } from './claude-here.service';
 import { ChatJump } from './chat-jump.service';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, OpenAskDto, PermissionOption, QuestionContent } from './api.service';
-import { QuestionCardComponent, typedAnswerKey } from './question-card.component';
+import { QuestionCardComponent } from './question-card.component';
 import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
 import { BoardConfirmService } from './board/board-confirm.service';
 import { RuleSuggestionsComponent } from './rule-suggestions.component';
@@ -53,7 +53,7 @@ import { SubagentPeekComponent } from './subagent-peek.component';
 import { SubagentNames } from './subagent-names.service';
 import { VERBS, formatElapsed } from './transcript-status';
 import { formatWhen } from './usage';
-import { agentNote, buildView, withAnswers } from './transcript-view';
+import { agentNote, buildView } from './transcript-view';
 import { BgTasks, bgEnds } from './bg-tasks';
 import { RestartLineComponent } from './restart-line.component';
 import { RestartWait, restartLabel } from './restart-wait';
@@ -130,9 +130,6 @@ function cannotRun(type: AcpTabState['type']): boolean {
           </div>
         </div>
       }
-      @if (embedded() && question(); as qc) {
-        <hmx-question-card [list]="true" [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
-      }
     </div>
     @if (peeked(); as s) {
       <hmx-subagent-peek [agentId]="s.id" [name]="s.name" [running]="s.state === 'working' || s.state === 'needs_you'" />
@@ -180,7 +177,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
         <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [options]="a.options ?? []" [source]="a" [busy]="askBusy()" [error]="askError()"
           (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
       }
-      @if (!embedded() && question(); as qc) {
+      @if (question(); as qc) {
         <hmx-question-card [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
       }
       @if (handoff() === 'review') {
@@ -442,8 +439,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     const i = this.embedded() ? blocks.findIndex((b) => b.kind === 'prompt') : -1;
     const shown = i < 0 ? blocks : blocks.map((b, j) => (j === i ? ({ kind: 'note', text: '' } as ChatBlock) : b));
     const team = this.mates().filter((a) => a.parentId === this.agent().id && a.teammate);
-    const items = buildView(shown, bgEnds(this.bgList()), team);
-    return this.embedded() ? withAnswers(items) : items;
+    return buildView(shown, bgEnds(this.bgList()), team);
   });
   /** Text just sent, until it shows up as a prompt block (or the send fails). */
   protected readonly pending = signal<Sending[]>([]);
@@ -481,13 +477,6 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** The one kept on screen by a click: a read-only line stands in for the message box. */
   protected readonly viewing = computed(() => (this.pinned() ? this.peeked() : null));
   protected readonly chatShown = computed(() => !this.boxOnly() || this.peeked() !== null);
-  /** A ticket's chat: what is typed while Claude asks is the answer. */
-  private readonly answers = computed(() => this.embedded());
-  /** The field a typed answer fills, when Claude's question takes one. */
-  protected readonly typedKey = computed(() => {
-    const q = this.question();
-    return q && typedAnswerKey(q);
-  });
   private readonly back = viewChild<ElementRef<HTMLElement>>('back');
   protected readonly adapterCommands = signal<AcpCommand[]>([]);
   /** The adapter's session config options (model, effort). */
@@ -522,7 +511,6 @@ export class ChatPaneComponent implements OnInit, Findable {
   private readonly hasDraft = computed(() => this.box()?.hasDraft() ?? false);
   protected readonly boxPlaceholder = computed(() => {
     if (this.peeked()) return 'Message lead…';
-    if (this.answers() && this.typedKey()) return 'Or type your own answer';
     return this.placeholder() ?? `Message ${this.who()}…`;
   });
   /** Files dropped on the window go to one chat: in a split the focused one, not each of them. */
@@ -622,7 +610,6 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly footHint = computed(() => {
     if (this.viewing()) return 'esc to go back';
     const queued = !this.hasDraft() && this.queue().length > 0;
-    if (this.answers() && this.typedKey() && this.hasDraft()) return '⏎ answer · esc to stop';
     if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : queued ? '⌘⏎ send queued now · esc to stop' : 'esc to stop';
     if (this.busy()) return '';
     if (queued) return '⏎ send queued';
@@ -947,7 +934,7 @@ export class ChatPaneComponent implements OnInit, Findable {
       if (!a) out.push(f);
       else {
         out.push(
-          await this.api.chatCopy(to, a.id, a.name).catch((e: unknown) => {
+          await this.api.chatCopy({ agentId: to }, a.id, a.name).catch((e: unknown) => {
             if (this.agent().id === to) this.actionNote.set(`Not sent. Couldn’t read ${a.name}’s chat: ${errText(e)}`);
             throw e;
           }),
@@ -1113,14 +1100,6 @@ export class ChatPaneComponent implements OnInit, Findable {
     }
     this.sent.emit();
     this.box()?.clear();
-    const asked = this.answers() ? this.question() : null;
-    const key = this.typedKey();
-    if (asked && key) {
-      const id = this.agent().id;
-      const answer = (real: string[]) => this.api.acpAnswerQuestion(id, asked.request_id, 'accept', { [key]: [text, ...real].filter(Boolean).join('\n') });
-      (files.some(chipAgent) ? this.withCopies(files).then(answer) : answer(files)).catch(() => this.giveBack(text, files));
-      return;
-    }
     // Mid-turn the backend queues it (in Claude Code's own queue when it can, which Claude
     // reads at its next step); it shows in the queue, not as "sending".
     const queued = ['running', 'permission', 'question'].includes(this.state().type) || (this.state().type === 'starting' && this.pending().length > 0);

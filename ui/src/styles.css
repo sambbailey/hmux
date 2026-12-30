@@ -1526,19 +1526,7 @@ hmx-backlog-page [data-view='start'] hmx-message-box .box:not(.expanded) textare
    the reason takes at most half, both cut with an ellipsis. */
 .q-item:has(.q-why) .q-text { flex: 1 0 25%; }
 .q-why { flex: 0 1 auto; min-width: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A question's choices as rows at the end of a planning chat: Claude waits, so it is amber, and it is never cut short. */
-.q-rows { margin: 8px 0 4px; overflow: hidden; border: 1px solid var(--needs-you-line); border-radius: 10px; background: var(--needs-you-bg); animation: hmx-rise 160ms var(--ease); }
-.q-ask { display: flex; align-items: flex-start; gap: 8px; padding: 8px 8px 8px 14px; color: var(--text); font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; }
-.q-ask > span { flex: 1; min-width: 0; padding-top: 3px; overflow-wrap: anywhere; }
-.q-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; width: 100%; min-height: 34px; padding: 8px 14px; border: 0; border-top: 1px solid var(--needs-you-line); background: transparent; color: var(--text-2); font: inherit; font-size: calc(13px * var(--text-scale, 1)); text-align: left; cursor: default; }
-.q-row:hover, .q-row:focus-visible { background: var(--row-active); color: var(--text); }
-.q-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.q-row .q-n { flex: none; width: 12px; color: var(--text-3); font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); }
-.q-row .q-name { min-width: 0; color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
-.q-row .q-pick { color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); }
-.q-row .q-rd { flex: 1 0 100%; box-sizing: border-box; padding-left: 22px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); overflow-wrap: anywhere; }
-.q-rows .q-preview { margin: 0 14px 12px; }
-@media (prefers-reduced-motion: reduce) { .q-rows, hmx-chat-pane.embedded .view { animation: none; } }
+@media (prefers-reduced-motion: reduce) { hmx-chat-pane.embedded .view { animation: none; } }
 /* A state beside a count or on a tile's corner, as the dot on an agent's icon. */
 .hmx-mark { flex: none; box-sizing: border-box; width: 6px; height: 6px; border-radius: 50%; }
 .hmx-mark[data-mark='quiet'] { width: 7px; height: 7px; border: 1.5px solid var(--st-needs-you); }

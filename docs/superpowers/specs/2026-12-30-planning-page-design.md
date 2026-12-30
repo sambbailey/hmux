@@ -2,7 +2,9 @@
 
 Status: approved by the owner 2026-12-30. Size: one page rebuilt around the existing chat window, plus a prompt edit and a small backend change for `@`. Changes parts of `2026-12-28-one-page-ticket-design.md` (see "What this replaces").
 
-Canvas: https://claude.ai/artifact/Mnqh8ekWrv77th9wbLTgDz, page "1 in detail". Build frames 1.1, 1.2, 1.3 and 1.5 to 1.10 as drawn. Frame 1.4 (big cards) was not picked.
+Canvas: https://claude.ai/artifact/Mnqh8ekWrv77th9wbLTgDz, page "1 in detail". Build frames 1.1, 1.2 and 1.5 to 1.10 as drawn. Frame 1.4 (big cards) was not picked.
+
+**Changed 2026-12-30 by the owner, after seeing it in the app:** Claude's questions use the question card every Claude tab has, in its usual place over the message box. The amber list (frame 1.3) is gone, and so is answering by typing in the message box: the card has its own field for that.
 
 Lines marked **(call)** are choices made while writing this up, not things the owner said.
 
@@ -69,11 +71,10 @@ The planning chat is the ordinary chat pane, not the docked version. It has ever
 - the bottom line with what Claude is doing, its subagents and the key hints
 - the usual look of messages, tool calls and code
 
-Three differences:
+Two differences:
 
 - **No Mode pill (call).** A planner is always read-only, so there is nothing to pick.
 - **760px wide (call),** in line with the ticket's fields. Other tabs use nearly the full width.
-- **Single-choice questions are the amber list** below, not today's card.
 
 ### `@` everywhere, from the first message
 
@@ -81,19 +82,15 @@ Frame 1.10. The list, its keys and its chips are the ones in `2026-12-29-at-ment
 
 - It works in Start and in the Ticket view's box too, before a planner exists. Today those use a separate, simpler box with no `@`, and the file search only accepts an agent. It has to accept a workspace as well.
 - **Files and folders** go to Claude with the message. When the first message becomes the ticket's detail, their paths are added to it, so the building agent has them too **(call)**.
-- **Agents:** Claude gets a copy of that agent's chat, as in other tabs. The planner still can't message the agent back; hmux blocks that for planners today and this keeps it **(call)**. The copy goes to the planner only, not into the ticket **(call)**.
+- **Agents:** Claude gets a copy of that agent's chat, as in other tabs. In the first message it comes with the ticket, in Claude's first turn, not queued after it. The planner still can't message the agent back; hmux blocks that for planners today and this keeps it **(call)**. The copy goes to the planner only, not into the ticket **(call)**.
 - Model and Effort picked before the first message apply to the planner that opens **(call)**.
 - Title, detail and Done when stay plain text fields with no `@` **(call)**.
 
 ## Claude's questions
 
-- A question with choices is an amber list at the end of the chat, directly above the message box: the question, then a row per choice with its name, its trade-off on the line below, and "Claude's pick" on the recommended one.
-- A click answers. Number keys and ↑↓ with ↵ work as in today's rows **(call: rows are numbered 1, 2, 3, so the label is the key to press)**.
-- Typing in the message box answers in the owner's own words. Skip stays.
-- Several questions at once, multi-select, permission requests and mock picks keep the cards they have today, in the same place.
-- Once answered, the question stays in the chat as one line with the answer **(call)**.
+The question card every Claude tab has, unchanged and in its usual place, for one question or several.
 
-**The planner has to ask this way.** Today `plan_chat.md` never mentions a question tool, so Claude writes A, B and C as plain text, as it did on T-34, and no list appears. The prompt gets one rule: when a question has choices you can name, ask it with AskUserQuestion, your pick first and marked, the trade-off in each description. Open questions stay plain text. Findings go in the reply before the question, not inside it.
+**The planner has to ask this way.** Before this, `plan_chat.md` never mentioned a question tool, so Claude wrote A, B and C as plain text, as it did on T-34, and no card appeared. The prompt gets one rule: when a question has choices you can name, ask it with AskUserQuestion, your pick first and marked, the trade-off in each description. Open questions stay plain text. Findings go in the reply before the question, not inside it.
 
 ## Decided
 
@@ -126,7 +123,6 @@ Its rules on saving, and on the owner's words winning over Claude's edits, stay.
 - `ui/src/app/board/backlog-page.component.ts`: the three views and when they switch.
 - `ui/src/app/chat-pane.component.ts`: the planning chat uses the `pane` layout, with its footer. The `dock` layout and the `.hmx-dock` rules in `ui/src/styles.css` go once nothing uses them.
 - The message box (text, chips, `@`, `/`, dictation, footer pills) becomes a component of its own, used by the chat pane and by Start before there is an agent.
-- `ui/src/app/question-card.component.ts`: the amber list, from today's `joined` rows.
 - `ui/src/app/board/plan-box.component.ts`: removed; the shared message box replaces it.
 - `crates/hmux-runtime/src/api/files_search.rs`: search by workspace when there is no agent. An older remote without it shows no list, as today.
 - Opening a planner takes the picked model and effort, if it doesn't already.
@@ -138,7 +134,7 @@ Its rules on saving, and on the owner's words winning over Claude's edits, stay.
 ## Done when
 
 - The T-34 reply and its three choices show in full, with no scrolling, at 1280×800.
-- A planning question with choices arrives as the amber list, in a real planning run.
+- A planning question with choices arrives as the question card, in a real planning run.
 - `@` adds a file and an agent in Start, in Planning and in the Ticket view, and Claude receives both. Also checked on a remote workspace.
 - Apart from the three differences above, the planning chat and an ordinary Claude tab look and act the same side by side.
 - Other Claude tabs are unchanged.

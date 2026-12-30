@@ -179,12 +179,12 @@ describe('ChatPaneComponent embedded (a ticket planning chat)', () => {
     expect(q(el, '[role=listbox]')).toBeNull();
   });
 
-  it('says it waits for the answer, and what ↵ does', async () => {
+  it('says it waits for the answer', async () => {
     const { f, el } = await planning(speed);
     expect(q(el, '.foot .f-status')!.textContent).toBe('Waiting for your answer');
     type(el, 'yes');
     f.detectChanges();
-    expect(q(el, '.foot .f-hint')!.textContent).toBe('⏎ answer · esc to stop');
+    expect(q(el, '.foot .f-hint')!.textContent).toBe('⏎ queue · esc to stop');
   });
 
   const speed: AcpTabState = {
@@ -204,48 +204,26 @@ describe('ChatPaneComponent embedded (a ticket planning chat)', () => {
     return t;
   }
 
-  it('a question is a list at the end of the chat', async () => {
-    const { el, api } = await planning(speed);
-    expect(q(el, '.composer hmx-question-card')).toBeNull();
-    expect(qa(el, '.q-rows').length).toBe(1);
-    qa(el, '.q-row')[1].click();
+  it('a question is the same card as in any Claude tab, over the box', async () => {
+    const { f, el, api } = await planning(speed);
+    expect(qa(el, 'hmx-question-card').length).toBe(1);
+    const card = q(el, '.composer hmx-question-card')!;
+    expect(card.textContent).toContain('Claude has a question');
+    expect(card.querySelector('.q-msg')!.textContent).toBe('m');
+    const [, looks] = card.querySelectorAll<HTMLInputElement>('input[type=radio]');
+    looks.click();
+    f.detectChanges();
+    (qa(el, 'button').find((b) => b.textContent!.trim() === 'Submit') as HTMLButtonElement).click();
     expect(api.acpAnswerQuestion).toHaveBeenCalledExactlyOnceWith('a1', '41', 'accept', { q0: 'L' });
   });
 
-  it('typing answers it, numbers included, and never starts a message', async () => {
+  it('what is typed meanwhile waits its turn, as in any Claude tab', async () => {
     const { el, api } = await planning(speed);
-    expect(input(el).placeholder).toBe('Or type your own answer');
-    key(el, '2');
-    expect(api.acpAnswerQuestion).not.toHaveBeenCalled();
-    type(el, 'yes, speed');
-    key(el, 'Enter');
-    expect(api.acpAnswerQuestion).toHaveBeenCalledExactlyOnceWith('a1', '41', 'accept', { q0_custom: 'yes, speed' });
-    expect(api.acpPrompt).not.toHaveBeenCalled();
-  });
-
-  it('other tabs keep the card, and typing still waits its turn', async () => {
-    const { f, el, api } = setup(speed);
-    await flush(f);
-    expect(q(el, '.q-rows')).toBeNull();
-    expect(q(el, '.composer hmx-question-card')).not.toBeNull();
+    expect(input(el).placeholder).toBe('Message Claude…');
     type(el, 'yes, speed');
     key(el, 'Enter');
     expect(api.acpAnswerQuestion).not.toHaveBeenCalled();
     expect(api.acpPrompt).toHaveBeenCalled();
-  });
-
-  it('an answered question is one line, only here', async () => {
-    const blocks = [
-      { kind: 'tool_use', id: 't', name: 'AskUserQuestion', arg: 'Which first?', ts_ms: null },
-      { kind: 'tool_result', tool_use_id: 't', is_error: false, summary: 's', text: 'Your questions have been answered: "Which first?"="Looks". You can now continue with these answers in mind.', ts_ms: null },
-    ] as ChatBlock[];
-    const { f, el } = await planning({ type: 'ready' }, blocks);
-    expect(q(el, '.answered')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Which first? Looks');
-    expect(q(el, '.group')).toBeNull();
-    f.componentInstance.embedded.set(false);
-    f.detectChanges();
-    expect(q(el, '.answered')).toBeNull();
-    expect(q(el, '.group')).not.toBeNull();
   });
 });
 
@@ -361,27 +339,11 @@ describe('ChatPaneComponent in a ticket', () => {
   it('answering a question counts as a message', async () => {
     const { f, el, api, host } = await ticket(choice, [brief]);
     await flush(f);
-    qa(el, '.q-row')[1].click();
+    qa(el, 'hmx-question-card input[type=radio]')[1].click();
+    f.detectChanges();
+    (qa(el, 'button').find((b) => b.textContent!.trim() === 'Submit') as HTMLButtonElement).click();
     expect(api.acpAnswerQuestion).toHaveBeenCalledExactlyOnceWith('a1', '41', 'accept', { q0: 'ask' });
     expect(host.sends).toBe(1);
-  });
-
-  it('or type the answer; it is given back if it does not go through', async () => {
-    const { f, el, api } = await ticket(choice, [brief], { acpAnswerQuestion: vi.fn().mockRejectedValue(new Error('gone')) });
-    type(el, 'an hour');
-    key(el, 'Enter');
-    expect(api.acpAnswerQuestion).toHaveBeenCalledExactlyOnceWith('a1', '41', 'accept', { q0_custom: 'an hour' });
-    expect(api.acpPrompt).not.toHaveBeenCalled();
-    await flush(f);
-    expect(input(el).value).toBe('an hour');
-  });
-
-  it('typing during any other question queues a message, as before', async () => {
-    const { el, api } = await ticket({ ...choice, fields: [...choice.fields, { key: 'q1', kind: 'multi', options: [{ value: 'a', title: 'A' }] }] } as AcpTabState, [brief]);
-    expect(input(el).placeholder).toBe('Message Claude…');
-    type(el, 'wait');
-    key(el, 'Enter');
-    expect(api.acpPrompt).toHaveBeenCalledWith('a1', 'wait', []);
   });
 
   it('takes focus only when nothing else has it', async () => {
@@ -2875,7 +2837,7 @@ describe('ChatPaneComponent @ list', () => {
       expect(t.api['chatCopy' as keyof typeof t.api]).not.toHaveBeenCalled();
       key(t.el, 'Enter');
       await flush(t.f);
-      expect(t.api['chatCopy' as keyof typeof t.api]).toHaveBeenCalledWith('a1', 'fix', 'Fix board');
+      expect(t.api['chatCopy' as keyof typeof t.api]).toHaveBeenCalledWith({ agentId: 'a1' }, 'fix', 'Fix board');
       expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'do as', ['/data/chats/1/Fix board'], ['fix']);
       expect(t.el.textContent).toContain('@Fix board');
     });

@@ -3938,6 +3938,21 @@ fn chat_copy_is_for_agents_of_the_same_workspace() {
     let copy = dispatch(&h, "chat_copy", args).unwrap();
     let text = std::fs::read_to_string(copy.as_str().unwrap()).unwrap();
     assert!(text.ends_with("No messages yet.\n"), "{text}");
+    // For an agent that isn't open yet, its workspace stands in for it.
+    let first = |of: &Value| {
+        dispatch(
+            &h,
+            "chat_copy",
+            json!({"workspaceId": ws, "of": of, "name": "x"}),
+        )
+    };
+    assert!(first(&other).is_ok());
+    assert!(first(&far)
+        .unwrap_err()
+        .message
+        .contains("another workspace"));
+    let args = json!({"of": other, "name": "x"});
+    assert!(dispatch(&h, "chat_copy", args).is_err());
     // A chat that is there but did not load is not called empty.
     let id = hmux_core::ids::AgentId(other.as_str().unwrap().into());
     let mut store = h.state.store.lock().unwrap();

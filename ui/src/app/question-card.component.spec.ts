@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
-import { QuestionCardComponent, QuestionCard, typedAnswerKey } from './question-card.component';
+import { QuestionCardComponent, QuestionCard } from './question-card.component';
 import { QuestionContent } from './api.service';
 
 const CARD: QuestionCard = {
@@ -22,11 +22,10 @@ const CARD: QuestionCard = {
 
 @Component({
   imports: [QuestionCardComponent],
-  template: `<hmx-question-card [card]="card()" [list]="list()" (answer)="answers.push($event)" (skip)="skips = skips + 1" />`,
+  template: `<hmx-question-card [card]="card()" (answer)="answers.push($event)" (skip)="skips = skips + 1" />`,
 })
 class Host {
   card = signal<QuestionCard>(CARD);
-  list = signal(false);
   answers: QuestionContent[] = [];
   skips = 0;
 }
@@ -221,15 +220,7 @@ describe('QuestionCardComponent', () => {
   });
 });
 
-describe('QuestionCardComponent keys and typed answers', () => {
-  const ONE: QuestionCard = { ...CARD, fields: CARD.fields.slice(0, 2) };
-
-  it('knows which answer can be typed in the box instead', () => {
-    expect(typedAnswerKey(ONE)).toBe('question_0_custom');
-    expect(typedAnswerKey({ ...ONE, fields: ONE.fields.slice(0, 1) })).toBeNull();
-    expect(typedAnswerKey(CARD)).toBeNull();
-  });
-
+describe('QuestionCardComponent keys', () => {
   it('the ↵ that confirms an input method\'s word does not answer', async () => {
     const { el, host } = await setup();
     const other = el.querySelector<HTMLInputElement>('input[type=text]')!;
@@ -237,74 +228,5 @@ describe('QuestionCardComponent keys and typed answers', () => {
     other.dispatchEvent(e);
     expect(e.defaultPrevented).toBe(false);
     expect(host.answers ?? []).toEqual([]);
-  });
-});
-
-describe('QuestionCardComponent as a list in a planning chat', () => {
-  const ONE: QuestionCard = {
-    type: 'question',
-    request_id: '42',
-    message: 'm',
-    fields: [
-      { key: 'question_0', title: 'Speed', description: 'Which first?', kind: 'single', options: [
-        { value: 'Speed (Recommended)', title: 'Speed (Recommended)', description: 'Fast, but rough' },
-        { value: 'Looks', title: 'Looks', description: 'Slower' },
-        { value: 'Both', title: 'Both' },
-      ] },
-      { key: 'question_0_custom', title: 'Other', kind: 'text' },
-    ],
-  };
-
-  afterEach(() => document.body.replaceChildren());
-
-  async function list(card: QuestionCard) {
-    const t = await setup(card);
-    t.host.list.set(true);
-    document.body.appendChild(t.el);
-    t.f.detectChanges();
-    return { ...t, rows: () => [...t.el.querySelectorAll<HTMLButtonElement>('.q-row')] };
-  }
-  const part = (r: HTMLElement, c: string) => r.querySelector(c)?.textContent ?? null;
-
-  it('numbers the choices, puts the trade-off under the name and marks the pick', async () => {
-    const { el, rows, host } = await list(ONE);
-    expect(el.textContent).toContain('Which first?');
-    expect(rows().map((r) => [part(r, '.q-n'), part(r, '.q-name'), part(r, '.q-rd'), part(r, '.q-pick')])).toEqual([
-      ['1', 'Speed', 'Fast, but rough', 'Claude’s pick'],
-      ['2', 'Looks', 'Slower', null],
-      ['3', 'Both', null, null],
-    ]);
-    rows()[0].click();
-    expect(host.answers).toEqual([{ question_0: 'Speed (Recommended)' }]);
-  });
-
-  it('arrows move, a number picks its row, Skip skips', async () => {
-    const { rows, key, host, click } = await list(ONE);
-    rows()[0].focus();
-    key(rows()[0], 'ArrowDown');
-    expect(document.activeElement).toBe(rows()[1]);
-    expect(host.answers).toEqual([]);
-    key(rows()[1], '9');
-    expect(host.answers).toEqual([]);
-    key(rows()[1], '2');
-    expect(host.answers).toEqual([{ question_0: 'Looks' }]);
-    click('Skip');
-    expect(host.skips).toBe(1);
-  });
-
-  it('a number with a modifier held is a shortcut, not a pick', async () => {
-    const { rows, host } = await list(ONE);
-    rows()[0].dispatchEvent(new KeyboardEvent('keydown', { key: '2', metaKey: true, bubbles: true }));
-    expect(host.answers).toEqual([]);
-  });
-
-  it('several questions, or tick boxes, keep the card', async () => {
-    const { el, f, host } = await list(CARD);
-    expect(el.querySelector('.q-row')).toBeNull();
-    expect(el.querySelectorAll('[role=tab]').length).toBe(2);
-    host.card.set({ ...CARD, fields: CARD.fields.slice(2) });
-    f.detectChanges();
-    expect(el.querySelector('.q-row')).toBeNull();
-    expect(el.querySelectorAll('input[type=checkbox]').length).toBe(2);
   });
 });
