@@ -152,6 +152,8 @@ pub struct CoreState {
     /// terminal Claude tabs' statuslines report it: the account's real
     /// window, which the ACP adapter may not know (runtime only).
     pub context_windows: Mutex<std::collections::HashMap<String, u64>>,
+    /// The user's `~/.claude`, only ever read. None in this crate's tests.
+    pub claude_dir: Mutex<Option<PathBuf>>,
     /// Who to bring back after the tmux server died (see `tmux_recovery`). Taken after
     /// the store lock when both are held.
     pub recovery: Mutex<crate::tmux_recovery::Recovery>,
@@ -198,6 +200,11 @@ impl CoreState {
             agent_setup: Default::default(),
             sim_probe: std::sync::OnceLock::new(),
             context_windows: Mutex::new(Default::default()),
+            claude_dir: Mutex::new(
+                dirs::home_dir()
+                    .filter(|_| !cfg!(test))
+                    .map(|h| h.join(".claude")),
+            ),
             recovery: Mutex::new(Default::default()),
             recovery_tick: Mutex::new(()),
             local_server: false,
@@ -564,17 +571,21 @@ impl CoreState {
             .store(dark, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Extra environment for a new Claude process: agent teams on (Settings →
-    /// Agents). Terminal tabs get none.
-    pub fn team_env(&self, kind: AgentKind) -> Vec<(String, String)> {
-        if kind == AgentKind::Claude && lock(&self.settings).agent_teams {
-            vec![(
+    /// Extra environment for a new Claude Code tab: agent teams on (Settings →
+    /// Agents) and when to compact. Terminal tabs get none.
+    pub fn claude_env(&self, kind: AgentKind) -> Vec<(String, String)> {
+        if kind != AgentKind::Claude {
+            return vec![];
+        }
+        let s = lock(&self.settings);
+        let mut env = hmux_core::claude_window::launch_env(&s);
+        if s.agent_teams {
+            env.push((
                 "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".to_string(),
                 "1".to_string(),
-            )]
-        } else {
-            vec![]
+            ));
         }
+        env
     }
 
     /// The model choice a new Claude agent records: the model
@@ -1505,7 +1516,12 @@ impl AppState {
         let spec = SessionSpec {
             name: a.session.clone(),
             cwd,
-            env: [agent_env(&self.paths, &id), self.team_env(a.kind), run_env].concat(),
+            env: [
+                agent_env(&self.paths, &id),
+                self.claude_env(a.kind),
+                run_env,
+            ]
+            .concat(),
             command,
         };
         self.tmux.kill_session_if_exists(&spec.name)?;
@@ -1805,7 +1821,12 @@ impl AppState {
         let spec = SessionSpec {
             name: session.clone(),
             cwd,
-            env: [agent_env(&self.paths, &id), self.team_env(kind), extra_env].concat(),
+            env: [
+                agent_env(&self.paths, &id),
+                self.claude_env(kind),
+                extra_env,
+            ]
+            .concat(),
             command,
         };
         match self.tmux.new_session(&spec) {
@@ -2443,7 +2464,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (core, _, _) = core(&dir);
             assert_eq!(core.launch_args(None), DARK);
-            assert!(core.team_env(AgentKind::Claude).is_empty());
+            assert!(core.claude_env(AgentKind::Claude).is_empty());
             let core = core.with_settings(Settings {
                 agent_teams: true,
                 claude_args: "--verbose".into(),
@@ -2458,16 +2479,30 @@ mod tests {
                 format!("--verbose --teammate-mode tmux {DARK}")
             );
             assert_eq!(
-                core.team_env(AgentKind::Claude),
+                core.claude_env(AgentKind::Claude),
                 vec![(
                     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".to_string(),
                     "1".to_string()
                 )]
             );
             assert!(
-                core.team_env(AgentKind::Shell).is_empty(),
+                core.claude_env(AgentKind::Shell).is_empty(),
                 "Terminal tabs are not Claude launches"
             );
+            core.update_settings(Settings {
+                agent_teams: false,
+                context_window: Some(400_000),
+                ..core.settings()
+            })
+            .unwrap();
+            assert_eq!(
+                core.claude_env(AgentKind::Claude),
+                vec![
+                    ("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "400000".into()),
+                    ("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".into(), "90".into()),
+                ]
+            );
+            assert!(core.claude_env(AgentKind::Shell).is_empty());
         }
 
         #[test]
