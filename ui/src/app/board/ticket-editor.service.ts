@@ -2,6 +2,7 @@ import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { HmuxApi, TicketDto } from '../api.service';
 import { ChatDrafts } from '../chat-pane.component';
 import { chipAgent } from '../at-agents';
+import { forTicket, mentionLink, withoutAgents } from '../mentions';
 import { BoardService, MAX_SCREENSHOTS, isScreenshot } from './board.service';
 import { NEW_TICKET, TicketTabsService } from './ticket-tabs.service';
 import { ticketTitle } from './ticket-title';
@@ -24,12 +25,21 @@ const hasWords = (t: TicketWords): boolean => FIELDS.some((f) => t[f].trim());
 const same = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 const joined = (a: string, b: string): string => (a.trim() && b.trim() ? `${a.trimEnd()}\n\n${b}` : a.trim() ? a : b);
 
-/** A message's chips by what a ticket does with them; `room`: how many more images it takes. */
-export function splitChips(files: string[], room = MAX_SCREENSHOTS): { shots: string[]; paths: string[]; agents: string[] } {
-  const agents = files.filter(chipAgent);
-  const real = files.filter((f) => !chipAgent(f));
-  const shots = real.filter(isScreenshot).slice(0, Math.max(0, room));
-  return { shots, paths: real.filter((f) => !shots.includes(f)), agents };
+/** A message's files by what a ticket does with them; `room`: how many more images it takes. */
+export function splitChips(files: string[], room = MAX_SCREENSHOTS): { shots: string[]; paths: string[] } {
+  const shots = files.filter(isScreenshot).slice(0, Math.max(0, room));
+  return { shots, paths: files.filter((f) => !shots.includes(f)) };
+}
+
+/**
+ * A message as a ticket's words, its files (the pictures it mentions among
+ * them), and those its words don't name already.
+ */
+function asTicket(message: string, files: string[], had: string[]): { words: string; shots: string[]; paths: string[] } {
+  const { text, images } = forTicket(message);
+  const all = [...files, ...images.filter((i) => !files.includes(i))];
+  const { shots, paths } = splitChips(all.filter((f) => !had.includes(f)), MAX_SCREENSHOTS - had.length);
+  return { words: text, shots, paths: paths.filter((p) => !images.includes(p)) };
 }
 
 /** `text` with the paths it doesn't have yet on lines under it. */
@@ -150,15 +160,15 @@ export class TicketEditSession {
   /**
    * Make sure there is a ticket to plan. On a page with no words the message,
    * with its files, becomes the detail and Claude names the ticket; otherwise
-   * they are the caller's to send. Agents always are. Rejects when the ticket can't be saved.
+   * they are the caller's to send. Agents' chats always are. Rejects when the ticket can't be saved.
    */
   async createForPlan(message: string, files: string[]): Promise<number> {
-    if ((await this.flush()) === null && !hasWords(this.text()) && (message.trim() || files.some((f) => !chipAgent(f)))) {
+    if ((await this.flush()) === null && !hasWords(this.text()) && (withoutAgents(message) || files.length)) {
       const had = this.screenshots();
-      const { shots, paths } = splitChips(files.filter((f) => !had.includes(f)), MAX_SCREENSHOTS - had.length);
+      const { words, shots, paths } = asTicket(message, files, had);
       this.setScreenshots([...had, ...shots]);
       // An image alone still needs words to make a ticket of.
-      this.put('description', withPaths(message, message.trim() || paths.length ? paths : shots));
+      this.put('description', withPaths(words, words.trim() || paths.length ? paths : shots));
       clearTimeout(this.timer);
       this.running = this.drain(true).finally(() => (this.running = null));
       await this.running;
@@ -345,9 +355,12 @@ export class TicketEditorService {
   private storedMessage(ws: string, id: number): { text: string; files: string[] } {
     try {
       const d = JSON.parse(localStorage.getItem(`${MESSAGE_KEY}${ws}.${id}`) ?? '{}') as { text?: unknown; files?: unknown };
+      const files = Array.isArray(d.files) ? d.files.filter((f): f is string => typeof f === 'string') : [];
+      // An older hmux kept a mentioned agent among the files.
+      const agents = files.filter(chipAgent).map(mentionLink);
       return {
-        text: typeof d.text === 'string' ? d.text : '',
-        files: Array.isArray(d.files) ? d.files.filter((f): f is string => typeof f === 'string') : [],
+        text: [typeof d.text === 'string' ? d.text : '', ...agents].filter(Boolean).join(' '),
+        files: files.filter((f) => !chipAgent(f)),
       };
     } catch {
       return { text: '', files: [] };
@@ -401,13 +414,10 @@ export class TicketEditorService {
   keepMessage(ws: string, id: number, message: string, files: string[]): void {
     const s = this.session(ws, id);
     const had = s.screenshots();
-    const { shots, paths, agents } = splitChips(files.filter((f) => !had.includes(f)), MAX_SCREENSHOTS - had.length);
+    const { words, shots, paths } = asTicket(message, files, had);
     // Being planned from this very message: it is the detail already.
-    const names = agents.map((a) => `@${chipAgent(a)!.name}`).join(' ');
-    if ((names && !message.trim()) || withPaths(message, paths).trim() !== s.text().description.trim()) {
-      const words = withPaths(joined(message, names), paths);
-      if (words.trim()) s.set('description', joined(s.text().description, words));
-    }
+    const detail = withPaths(words, paths);
+    if (detail.trim() && detail.trim() !== s.text().description.trim()) s.set('description', joined(s.text().description, detail));
     if (shots.length) s.setScreenshots([...had, ...shots]);
   }
 
