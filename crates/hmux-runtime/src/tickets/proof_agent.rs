@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -99,6 +99,8 @@ pub(super) struct Session {
     work: Mutex<Work>,
     /// This machine's turn to prove, held until the session ends.
     turn: Mutex<Option<Slot>>,
+    /// How many scripts passed so far, readable while a tool runs.
+    shown: AtomicU32,
 }
 
 #[derive(Default)]
@@ -352,7 +354,7 @@ impl TicketEngine {
         })?;
         let cfg = snapshot(&run).ok_or_else(|| anyhow!("run config snapshot unreadable"))?;
         if let Err(why) = self.host().proof_preflight(&cfg) {
-            self.input(project, id, Input::ProofHeld { why })?;
+            self.proof_failed(project, id, &why);
             return Ok(());
         }
         let dir = self
@@ -444,6 +446,7 @@ impl TicketEngine {
             clock: Mutex::default(),
             work: Mutex::default(),
             turn: Mutex::new(Some(turn)),
+            shown: AtomicU32::new(0),
         });
         // Before the first prompt: `session/new` asks which tools the tab has.
         lock(&self.inner.proofs).insert((project.to_string(), id), session.clone());
@@ -648,8 +651,9 @@ impl TicketEngine {
             .scripts
             .first()
             .ok_or_else(|| "the script did not run".to_string())?;
-        if r.ok {
-            work.passed.insert(body);
+        if r.ok && work.passed.insert(body) {
+            s.shown.store(work.passed.len() as u32, Ordering::SeqCst);
+            self.host().board_changed(&s.project);
         }
         let pictures: Vec<String> = r
             .shots
@@ -816,6 +820,13 @@ impl TicketEngine {
             s.cancelled.store(true, Ordering::SeqCst);
             lock(&s.turn).take();
         }
+    }
+
+    /// Scripts the live Proof agent has seen pass.
+    pub(super) fn proof_shown(&self, project: &str, id: u32) -> Option<u32> {
+        lock(&self.inner.proofs)
+            .get(&(project.to_string(), id))
+            .map(|s| s.shown.load(Ordering::SeqCst))
     }
 
     /// Add `note` to the ticket's last report.

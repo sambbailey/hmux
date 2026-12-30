@@ -205,11 +205,11 @@ fn without_a_start_command_there_is_no_app() {
 }
 
 #[test]
-fn a_machine_that_cannot_prove_holds_the_ticket() {
+fn a_machine_that_cannot_prove_stops_the_ticket() {
     let Some(e) = started(cfg()) else { return };
     *e.host.proof_missing.lock().unwrap() = Some("Proof needs Node".into());
     to_review(&e, 1, "b.txt", "b\n");
-    wait_until("the hold", || has_event(&e, 1, "proof_held"));
+    wait_until("the stop", || has_event(&e, 1, "proof_failed"));
     assert_eq!(tabs(&e), 0);
 }
 

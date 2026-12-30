@@ -11,7 +11,10 @@ use super::confirm::{ConfirmAction, ConfirmRequest};
 use super::db::Db;
 use super::engine::{parent_ready, snapshot, StartOutcome, TicketEngine};
 use super::git::{self, FileChange};
-use super::machine::{block_kind, Input, BLOCK_ASK};
+use super::machine::{block_kind, Input, BLOCK_ASK, SUB_PROVING};
+use super::proof::{Criterion, CriterionResult, Finding, ProofOutcome};
+use super::proof_browser::{self, BrowserState};
+use super::review::STARTING;
 use super::screenshots;
 use super::stops::Stop;
 use super::trigger::{next_due, Schedule, Trigger, TriggerInput};
@@ -83,6 +86,12 @@ pub struct TicketDto {
     pub checks_queued: bool,
     /// Backlog only: held by the plan's usage limit until then (Unix seconds).
     pub limited_until: Option<u64>,
+    /// Where Proof stands: `queued`, `proving`, or in Review and Done how the
+    /// last one ended (`proved`, `partly`, `held`, `failed`, `gave_up`,
+    /// `nothing_to_run`).
+    pub proof: Option<String>,
+    /// While proving: criteria shown so far, of how many the ticket lists.
+    pub proof_progress: Option<[u32; 2]>,
     /// `task` or `epic`.
     pub kind: String,
     /// The epic this sub-task belongs to.
@@ -285,6 +294,8 @@ fn ticket_dto(
         review_max_rounds: run.and_then(snapshot).map_or(0, |c| c.reviewer_max_rounds),
         review_verdict: None,
         review_queue_position: None,
+        proof: None,
+        proof_progress: None,
         checks_queued: false,
         limited_until: None,
         kind: t.kind.as_str().to_string(),
@@ -554,6 +565,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
             } else {
                 (None, None)
             };
+            let proof = proof_state(db, &t, run.as_ref())?;
             let active = if t.state == TicketState::Done {
                 active_ms(&db.events(project, t.id)?)
             } else {
@@ -576,6 +588,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 queue,
                 fam,
                 stage,
+                proof,
             ));
         }
         Ok((cfg, rows))
@@ -585,7 +598,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
     let tickets: Vec<TicketDto> = rows
         .iter()
         .map(
-            |(t, run, failing, last_error, active, waiting, queue, fam, stage)| {
+            |(t, run, failing, last_error, active, waiting, queue, fam, stage, proof)| {
                 let stat = match (&repo, run) {
                     (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
                         git::diff_stat(repo, &effective_base(repo, r), &r.branch).ok()
@@ -598,6 +611,8 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.active_ms = *active;
                 dto.waiting = *waiting;
                 dto.review_queue_position = *queue;
+                dto.proof = proof.clone();
+                dto.proof_progress = proof_progress(eng, t);
                 dto.checks_queued = eng.checks_queued(project, t.id);
                 let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
                 let would_start = cfg.auto_start
@@ -1111,6 +1126,217 @@ pub fn ticket_ask_picture(
     crate::api::misc::preview_data_url(&ticket_file_path(eng, project, id, file)?)
 }
 
+/// See `TicketDto::proof`. A sent-back ticket shows nothing until it is
+/// submitted again.
+fn proof_state(db: &Db, t: &Ticket, run: Option<&Run>) -> Result<Option<String>> {
+    if !matches!(t.state, TicketState::Review | TicketState::Done) {
+        return Ok(None);
+    }
+    if t.sub_status.as_deref() == Some(SUB_PROVING) {
+        let started = run
+            .and_then(|r| r.proof_agent_id.as_deref())
+            .is_some_and(|a| a != STARTING);
+        return Ok(Some(if started { "proving" } else { "queued" }.into()));
+    }
+    Ok(last_proof_word(&db.events(&t.project_id, t.id)?))
+}
+
+fn last_proof_word(events: &[EventRow]) -> Option<String> {
+    for e in events.iter().rev() {
+        let word = match e.kind.as_str() {
+            "proof_pass" => return e.payload["outcome"].as_str().map(String::from),
+            "proof_held" => "held",
+            "proof_failed" => "failed",
+            "proof_gave_up" => "gave_up",
+            "submit" | "send_back" | "review_send_back" => return None,
+            "approve" if e.payload["without_proof"] == json!(true) => return None,
+            _ => continue,
+        };
+        return Some(word.into());
+    }
+    None
+}
+
+/// Criteria listed one per line, as a checklist or numbered.
+fn listed_criteria(acceptance: &str) -> u32 {
+    acceptance
+        .lines()
+        .map(str::trim_start)
+        .filter(|l| {
+            let numbered = l.trim_start_matches(|c: char| c.is_ascii_digit());
+            l.starts_with("- ")
+                || l.starts_with("* ")
+                || (numbered.len() < l.len()
+                    && (numbered.starts_with(". ") || numbered.starts_with(") ")))
+        })
+        .count() as u32
+}
+
+fn proof_progress(eng: &TicketEngine, t: &Ticket) -> Option<[u32; 2]> {
+    if t.sub_status.as_deref() != Some(SUB_PROVING) {
+        return None;
+    }
+    let total = listed_criteria(&t.acceptance);
+    let shown = eng.proof_shown(&t.project_id, t.id)?;
+    (total > 0).then(|| [shown.min(total), total])
+}
+
+/// A ticket's last Proof run as the app shows it. A criterion's `script` is the
+/// script's text.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProofView {
+    pub proof_id: i64,
+    pub sha: String,
+    pub started_ms: u64,
+    pub ended_ms: u64,
+    /// Times Proof has sent the ticket back, of how many before it gives up.
+    pub round: u32,
+    pub max_rounds: u32,
+    pub outcome: ProofOutcome,
+    pub reason: Option<String>,
+    pub criteria: Vec<Criterion>,
+    pub findings: Vec<Finding>,
+    pub notes: Vec<String>,
+}
+
+pub fn ticket_proof_get(eng: &TicketEngine, project: &str, id: u32) -> Result<Option<ProofView>> {
+    let (last, run) = eng.with_db(|db| {
+        Ok::<_, anyhow::Error>((db.last_proof(project, id)?, db.active_run(project, id)?))
+    })?;
+    let Some(p) = last else {
+        return Ok(None);
+    };
+    let run = run.filter(|r| r.id == p.run_id);
+    let max_rounds = run
+        .as_ref()
+        .and_then(snapshot)
+        .map_or(0, |c| c.proof_max_rounds);
+    let mut criteria = p.report.criteria;
+    for c in &mut criteria {
+        c.script = c.script.as_ref().and_then(|id| {
+            let found = p.submission.scripts.iter().find(|s| &s.id == id);
+            found.map(|s| s.body.clone())
+        });
+    }
+    Ok(Some(ProofView {
+        proof_id: p.id,
+        sha: p.sha,
+        started_ms: p.started_ms,
+        ended_ms: p.ended_ms,
+        round: run.map_or(0, |r| r.proof_rounds),
+        max_rounds,
+        outcome: p.report.outcome,
+        reason: p.report.reason,
+        criteria,
+        findings: p.report.findings,
+        notes: p.report.notes,
+    }))
+}
+
+/// A picture from the ticket's last Proof run, as a data URL.
+pub fn ticket_proof_picture(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    file: &str,
+) -> Result<String> {
+    if file.is_empty() || file.contains(['/', '\\']) || file.contains("..") {
+        bail!("not a picture of this proof");
+    }
+    let p = eng
+        .with_db(|db| db.last_proof(project, id))?
+        .ok_or_else(|| anyhow!("T-{id} has no proof"))?;
+    // The scripts ran code: a link in the folder must not lead out of it.
+    let dir = p.dir.canonicalize()?;
+    let path = dir.join(file).canonicalize()?;
+    if !path.starts_with(&dir) {
+        bail!("not a picture of this proof");
+    }
+    crate::api::misc::preview_data_url(&path)
+}
+
+/// Something only the owner or a Mac can tell, not yet looked at.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProofCheck {
+    pub proof_id: i64,
+    pub index: usize,
+    pub ticket_id: u32,
+    pub title: String,
+    pub text: String,
+    pub result: CriterionResult,
+    pub saw: String,
+    pub ended_ms: u64,
+    pub deleted: bool,
+}
+
+/// What waits for a look, newest first. A failed proof's ticket went back, so
+/// its criteria wait for nobody.
+pub fn ticket_proof_checks(eng: &TicketEngine, project: &str) -> Result<Vec<ProofCheck>> {
+    eng.with_db(|db| {
+        let mut out = Vec::new();
+        for p in db.open_looks(project)? {
+            if p.report.outcome == ProofOutcome::Failed {
+                continue;
+            }
+            let deleted = db.ticket(project, p.ticket_id)?.is_none();
+            let waiting = p.report.criteria.iter().enumerate();
+            for (index, c) in waiting.filter(|(_, c)| c.waits_for_a_look()) {
+                out.push(ProofCheck {
+                    proof_id: p.id,
+                    index,
+                    ticket_id: p.ticket_id,
+                    title: p.title.clone(),
+                    text: c.text.clone(),
+                    result: c.result,
+                    saw: c.saw.clone(),
+                    ended_ms: p.ended_ms,
+                    deleted,
+                });
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// The owner says criterion `index` of `proof_id` looks right.
+pub fn ticket_proof_looked(
+    eng: &TicketEngine,
+    project: &str,
+    proof_id: i64,
+    index: usize,
+) -> Result<()> {
+    let waiting = ticket_proof_checks(eng, project)?;
+    if !waiting
+        .iter()
+        .any(|c| c.proof_id == proof_id && c.index == index)
+    {
+        bail!("that is not waiting for a look");
+    }
+    let now = eng.host().now_ms();
+    eng.with_db(|db| db.set_looked(proof_id, index, now))?;
+    eng.host().board_changed(project);
+    Ok(())
+}
+
+pub fn proof_browser_state(eng: &TicketEngine) -> BrowserState {
+    proof_browser::state(&eng.host().proofs_root())
+}
+
+/// Start the download and return; `proof_browser_state` says how it goes.
+pub fn proof_browser_install(eng: &TicketEngine) -> Result<()> {
+    let root = eng.host().proofs_root();
+    std::thread::Builder::new()
+        .name("proof-browser".into())
+        .spawn(move || {
+            if let Err(e) = proof_browser::install(&root) {
+                crate::eventlog::log(format!("proof browser install failed: {e}"));
+            }
+        })?;
+    Ok(())
+}
+
 /// The ticket's saved mock, if its file is still there.
 pub fn existing_mock(eng: &TicketEngine, project: &str, id: u32) -> Option<PathBuf> {
     let p = super::plan::mock_path(&eng.host().mocks_root(), project, id);
@@ -1416,6 +1642,8 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         let runs = eng.with_db(|db| db.reviewing_runs(project))?;
         ticket.review_queue_position = review_queue_position(&runs, d.ticket.id);
     }
+    ticket.proof = eng.with_db(|db| proof_state(db, &d.ticket, d.run.as_ref()))?;
+    ticket.proof_progress = proof_progress(eng, &d.ticket);
     eng.with_db(|db| family(db, &d.ticket))?.apply(&mut ticket);
     ticket.mock_path = existing_mock(eng, project, id).map(|p| p.to_string_lossy().into_owned());
     let edited = d.events.iter().any(|e| e.kind == "plan_edit");
