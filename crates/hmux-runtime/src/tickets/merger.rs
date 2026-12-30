@@ -727,6 +727,7 @@ impl TicketEngine {
         cfg.take_live_merger(&self.with_db(|db| config::load(db, &project)).map_err(say)?);
         let limit = cfg.clone().resolved().merger_limit();
         let show = cfg.merger_show_first && m.with == ConflictWith::LocalEdits;
+        // The merger's scale is its own: 10 is work that can't be undone.
         if level > limit || level >= 10 || show {
             m.status = WAITING_OWNER.into();
             self.with_db(|db| db.save_merge(&m)).map_err(say)?;
@@ -988,6 +989,9 @@ impl TicketEngine {
         };
         let error = match ev {
             AgentEvent::PermissionOpened | AgentEvent::PermissionClosed => return,
+            AgentEvent::WorkLost => {
+                return self.tell_lost(agent_id, "Finish resolving the conflict and report it.")
+            }
             AgentEvent::TurnEnded => "The merger finished without a result.".to_string(),
             AgentEvent::OwnerStopped => "The merger was stopped.".to_string(),
             AgentEvent::Exited { error } => {

@@ -513,3 +513,66 @@ describe('a Local tab’s footer', () => {
     expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'mode', 'full', false);
   });
 });
+
+@Component({
+  imports: [ChatFooterComponent],
+  template: `<hmx-chat-footer [agent]="agent()" [voiceKey]="'draft:1'" [held]="held()" [modes]="modes()" [config]="config()" (picked)="picks.push($event)" />`,
+})
+class PlanHost {
+  agent = signal<AgentDto | null>(null);
+  held = signal<{ model: string | null; effort: string | null } | null>({ model: 'claude-opus-5-5', effort: 'high' });
+  modes = signal(false);
+  config = signal<AcpConfigOption[]>([]);
+  picks: { category: string; value: string }[] = [];
+}
+
+describe('ChatFooterComponent for a planner', () => {
+  afterEach(() => setClaudeModels([]));
+
+  async function plan(set: (h: PlanHost) => void = () => {}) {
+    setClaudeModels([{ value: 'claude-opus-5-5', name: 'Opus 5.5' }, { value: 'haiku', name: 'Haiku' }] as Parameters<typeof setClaudeModels>[0]);
+    const f = TestBed.createComponent(PlanHost);
+    set(f.componentInstance);
+    f.detectChanges();
+    await f.whenStable();
+    f.detectChanges();
+    const el = f.nativeElement as HTMLElement;
+    const footer = f.debugElement.query(By.directive(ChatFooterComponent)).componentInstance as ChatFooterComponent;
+    const pickers = () => [...el.querySelectorAll<HTMLElement>('hmx-option-picker')];
+    return { f, el, host: f.componentInstance, footer, pickers };
+  }
+
+  it('with no agent yet, names what it will start with, and says what was picked', async () => {
+    const { f, el, host, footer, pickers } = await plan();
+    expect(pickers().length).toBe(2);
+    expect(pickers()[0].textContent).toContain('Opus 5.5');
+    expect(pickers()[1].textContent).toContain('High');
+    expect(el.querySelector('.ctx')).toBeNull();
+    expect(el.querySelector('hmx-voice-pill')).not.toBeNull();
+    footer.open('model');
+    f.detectChanges();
+    [...el.querySelectorAll<HTMLElement>('[role=option]')].find((o) => o.textContent!.includes('Haiku'))!.click();
+    expect(host.picks).toEqual([{ category: 'model', value: 'haiku' }]);
+    footer.cycle('thought_level');
+    expect(host.picks[1].category).toBe('thought_level');
+    expect(api.acpSetStartPick).not.toHaveBeenCalled();
+    expect(api.acpSetConfig).not.toHaveBeenCalled();
+    host.held.set({ model: 'haiku', effort: null });
+    f.detectChanges();
+    expect(pickers()[0].textContent).toContain('Haiku');
+  });
+
+  it('without modes there is no Mode, by key or by name', async () => {
+    const { footer, pickers, f } = await plan((h) => {
+      h.agent.set({ id: 'a1', name: 'Plan', status: 'idle', kind: 'acp' });
+      h.held.set(null);
+      h.config.set(CFG);
+    });
+    expect(pickers().length).toBe(2);
+    footer.cycle('mode');
+    footer.open('mode');
+    f.detectChanges();
+    expect(api.acpSetConfig).not.toHaveBeenCalled();
+    expect(f.nativeElement.querySelector('[role=listbox]')).toBeNull();
+  });
+});

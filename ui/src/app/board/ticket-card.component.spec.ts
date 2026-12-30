@@ -305,3 +305,47 @@ describe('TicketCardComponent with Proof', () => {
     expect(card({ state: 'review', proof: 'gave_up' }).line).toBe('Proof gave up');
   });
 });
+
+describe('TicketCardComponent while hmux plans it', () => {
+  const card = (autoPlan: TicketDto['autoPlan'], over: Partial<TicketDto> = {}, planning = false) =>
+    render({ state: 'backlog', agentId: null, branch: null, proposed: true, createdByLabel: 'chat', autoPlan, ...over }, 100_000, null, planning);
+  const line = (el: HTMLElement) => el.querySelector('.line')?.textContent ?? '';
+
+  it('says where planning stands in place of Draft', () => {
+    for (const [phase, words] of [['queued', 'Waiting to be planned'], ['planning', 'Planning'], ['ready', 'Plan ready']] as const) {
+      const el = card(phase);
+      expect(line(el)).toBe(`${words} · From chat`);
+      expect(el.textContent).not.toMatch(/draft/i);
+      expect(el.classList.contains('blocked')).toBe(false);
+      TestBed.resetTestingModule();
+    }
+  });
+
+  it('turns amber and shows the question while it asks', () => {
+    const el = card('asking', { autoPlanQuestion: 'Which store?' }, true);
+    expect(line(el)).toBe('Needs your answer');
+    expect(el.querySelector('.ask')?.textContent).toBe('Which store?');
+    expect(el.querySelector('.line')?.getAttribute('data-kind')).toBe('needs');
+    expect(el.classList.contains('blocked')).toBe(true);
+    expect(el.classList.contains('planning')).toBe(false);
+  });
+
+  it('turns amber when it could not be planned', () => {
+    const el = card('failed');
+    expect(line(el)).toBe('Couldn’t plan');
+    expect(el.classList.contains('blocked')).toBe(true);
+    expect(ticketDot({ state: 'backlog', autoPlan: 'failed' })).toBe('needs_you');
+  });
+
+  it('says Planning once while the planner works', () => {
+    const el = card('planning', {}, true);
+    expect(el.querySelector('.who')?.textContent).toBe('Planning');
+    expect(el.querySelector('.line')).toBeNull();
+  });
+
+  it('shows a finished plan even with its planner still open', () => {
+    const el = card('ready', {}, true);
+    expect(line(el)).toBe('Plan ready · From chat');
+    expect(el.classList.contains('planning')).toBe(false);
+  });
+});

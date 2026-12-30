@@ -1,6 +1,7 @@
 //! Ticket board: persistent tickets that agents work in their own worktrees.
 //! Types live here; storage is in `db`.
 
+pub mod autoplan;
 pub mod board_tools;
 pub mod checks;
 pub mod combine;
@@ -18,6 +19,7 @@ pub mod merger;
 pub mod open_tickets;
 pub mod overview;
 pub mod plan;
+pub mod plan_check;
 pub mod prompt;
 pub mod proof;
 pub(crate) mod proof_agent;
@@ -359,6 +361,13 @@ pub struct Run {
     /// Retries used in this run while unattended.
     #[serde(default)]
     pub recoveries: recover::Recoveries,
+    /// The highest level in the text the run's agent was started with.
+    #[serde(default = "old_level_scale")]
+    pub level_scale: u32,
+}
+
+fn old_level_scale() -> u32 {
+    hmux_core::must_ask::OLD_LEVEL_SCALE
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

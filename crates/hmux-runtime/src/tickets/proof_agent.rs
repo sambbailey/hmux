@@ -1017,6 +1017,7 @@ impl TicketEngine {
     pub(super) fn on_proof_event(&self, run: &Run, agent_id: &str, ev: AgentEvent) {
         let (project, id) = (run.project_id.clone(), run.ticket_id);
         let error = match ev {
+            AgentEvent::WorkLost => return self.tell_lost(agent_id, "Finish with proof_submit."),
             AgentEvent::PermissionOpened => {
                 let cfg = snapshot(run).unwrap_or_default();
                 let stale = Input::ProofFailed {

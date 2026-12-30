@@ -322,10 +322,10 @@ impl AcpRuntime {
             // Read-only too: hmux runs its scripts.
             return reviewer_meta(sources, t.proof_allowed_tools(agent_id));
         }
-        if let Some(t) = self
-            .ticket_tools()
-            .filter(|t| self.parent_of(agent_id).is_none() && t.is_planner_agent(agent_id))
-        {
+        if let Some(t) = self.ticket_tools().filter(|t| {
+            self.parent_of(agent_id).is_none()
+                && (t.is_planner_agent(agent_id) || t.is_plan_checker(agent_id))
+        }) {
             // Read-only like a reviewer: it changes only its ticket, through hmux.
             return reviewer_meta(sources, t.planner_allowed_tools(agent_id));
         }
@@ -551,6 +551,9 @@ impl AcpRuntime {
                 if t.is_planner_agent(agent_id) {
                     f.clear();
                     f.push("plan");
+                } else if t.is_plan_checker(agent_id) {
+                    f.clear();
+                    f.push("plan_check");
                 } else if t.is_merger_agent(agent_id) {
                     f.clear();
                     f.push("merger");
@@ -577,9 +580,11 @@ impl AcpRuntime {
                     f.push("board");
                 }
             }
-            let read_only = self
-                .ticket_tools()
-                .is_some_and(|t| t.is_planner_agent(agent_id) || t.is_reviewer_agent(agent_id));
+            let read_only = self.ticket_tools().is_some_and(|t| {
+                t.is_planner_agent(agent_id)
+                    || t.is_plan_checker(agent_id)
+                    || t.is_reviewer_agent(agent_id)
+            });
             if self.0.core.learns_rules() && !read_only {
                 f.push("rules");
             }
@@ -624,9 +629,11 @@ impl AcpRuntime {
     pub(crate) fn may_use_simulators(&self, agent_id: &str) -> bool {
         self.is_claude(agent_id)
             && self.caller_role(agent_id) == Some(CallerRole::Lead)
-            && !self
-                .ticket_tools()
-                .is_some_and(|t| t.is_planner_agent(agent_id) || t.is_reviewer_agent(agent_id))
+            && !self.ticket_tools().is_some_and(|t| {
+                t.is_planner_agent(agent_id)
+                    || t.is_plan_checker(agent_id)
+                    || t.is_reviewer_agent(agent_id)
+            })
     }
 
     fn is_teammate(&self, agent_id: &str) -> bool {

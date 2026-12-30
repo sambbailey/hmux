@@ -95,6 +95,19 @@ impl Drop for WorkerGuard {
 }
 
 impl TicketEngine {
+    /// Tell a reviewer or merger what a restart cut off, and to finish.
+    pub(super) fn tell_lost(&self, agent_id: &str, then: &str) {
+        let Some(lost) = self.host().take_lost(agent_id) else {
+            return;
+        };
+        if let Err(e) = self
+            .host()
+            .prompt(agent_id, &format!("{lost}\n\n{then}"), &[])
+        {
+            eventlog::log(format!("telling {agent_id} what it lost failed: {e:#}"));
+        }
+    }
+
     /// Execute effects in order; the first failure aborts the rest.
     pub(super) fn exec(
         &self,
@@ -110,7 +123,10 @@ impl TicketEngine {
                     self.spawn_worker(project, ticket.id, move |eng| eng.start_run(&p, id))?;
                 }
                 Effect::Prompt(key, extra) => {
-                    let (r, text) = self.render_for(ticket, run, &key, extra.as_deref())?;
+                    let (r, mut text) = self.render_for(ticket, run, &key, extra.as_deref())?;
+                    if let Some(lost) = self.host().take_lost(&r.agent_id) {
+                        text = format!("{text}\n\n{lost}");
+                    }
                     self.host().prompt(&r.agent_id, &text, &[])?;
                 }
                 Effect::SubtaskMerged => self.subtask_merged(project, ticket),
@@ -679,6 +695,7 @@ impl TicketEngine {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            level_scale: hmux_core::must_ask::LEVEL_SCALE,
             proof_agent_id: None,
             proof_rounds: 0,
             proved_sha: None,

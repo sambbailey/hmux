@@ -259,6 +259,7 @@ fn changes_since_review_uses_reviewed_sha() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
         proof_agent_id: None,
         proof_rounds: 0,
         proved_sha: None,
@@ -333,6 +334,7 @@ fn commits_list_and_commit_changes() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
         proof_agent_id: None,
         proof_rounds: 0,
         proved_sha: None,
@@ -777,6 +779,7 @@ fn moved_base_does_not_inflate_diff_or_stats() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
         proof_agent_id: None,
         proof_rounds: 0,
         proved_sha: None,
@@ -840,6 +843,7 @@ fn run_for(ticket_id: u32, branch: &str, base_sha: &str, config: &str, wt: &Path
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
         proof_agent_id: None,
         proof_rounds: 0,
         proved_sha: None,
@@ -1019,6 +1023,7 @@ fn ticket_dto_carries_review_round_and_cap() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
         proof_agent_id: None,
         proof_rounds: 0,
         proved_sha: None,
@@ -1051,6 +1056,7 @@ fn review_queue_position_counts_only_runs_without_a_reviewer() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
         proof_agent_id: None,
         proof_rounds: 0,
         proved_sha: None,
@@ -1579,11 +1585,16 @@ mod plan_steps {
     };
     use crate::tickets::{StepStatus, TicketState};
 
-    /// An engine whose project folder holds `src/a.rs`.
+    /// An engine whose project folder is a git repo holding `src/a.rs`. A repo,
+    /// so the worker a start spawns succeeds: in a plain folder it blocks the
+    /// ticket at some point during the test.
     fn setup() -> (TicketEngine, tempfile::TempDir, tempfile::TempDir, u32) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
+        run_git(dir.path(), &["init", "-q", "-b", "main"]);
+        run_git(dir.path(), &["add", "."]);
+        run_git(dir.path(), &["commit", "-q", "-m", "init"]);
         let (eng, wt) = engine(Some(dir.path()));
         let id = eng.create(P, new_ticket("T")).unwrap().id;
         (eng, wt, dir, id)
@@ -2336,7 +2347,13 @@ mod plan_steps {
         own.sub = Some(sub);
         plan_save_steps(&eng, P, id, vec![own]).unwrap();
         ticket_plan_approve(&eng, P, id).unwrap();
-        assert_eq!(get(&eng, id).state, TicketState::InProgress);
+        let after = get(&eng, id);
+        assert_eq!(
+            after.state,
+            TicketState::InProgress,
+            "{:?}",
+            after.blocked_reason
+        );
         assert_eq!(approvals(&eng, id), 1);
     }
 
@@ -2610,10 +2627,7 @@ mod plan_steps {
     #[test]
     fn a_subtask_edited_before_its_epic_starts_still_starts_with_it() {
         use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
-        let (eng, _wt, d, _id) = setup();
-        run_git(d.path(), &["init", "-q", "-b", "main"]);
-        run_git(d.path(), &["add", "."]);
-        run_git(d.path(), &["commit", "-q", "-m", "init"]);
+        let (eng, _wt, _d, _id) = setup();
         auto_start(&eng);
         let id = ticket_create(&eng, P, "Idea", "", "", &[], true, "task", None)
             .unwrap()
@@ -3170,4 +3184,13 @@ fn a_ticket_says_where_its_proof_stands() {
         listed_criteria("- [ ] a\n* b\n3. c\nprose\n2026 is a year"),
         3
     );
+}
+
+#[test]
+fn board_settings_carry_the_must_ask_note() {
+    let (eng, _wt) = engine(None);
+    for project in [None, Some(P)] {
+        let dto = board_config_get(&eng, project).unwrap();
+        assert_eq!(dto.must_ask_note, hmux_core::must_ask::settings_note());
+    }
 }

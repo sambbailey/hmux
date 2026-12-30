@@ -17,7 +17,7 @@ T-9 showed the gap: it passed review, then waited on uncommitted edits in the ma
 
 ## Goals
 
-- Every stop goes through the existing 1-10 scale or is retried by hmux. None waits silently.
+- Every stop goes through the existing 1-11 scale or is retried by hmux. None waits silently.
 - Every stop and every decision made without the owner is recorded, and can be read across tickets.
 - Code is tested, combined with the latest base, before it reaches the base branch.
 - One stopped ticket never holds up the others.
@@ -126,7 +126,7 @@ While the merger handles committed work, "Rebase when behind base" has no effect
 | Combine uncommitted edits | On | On, or Off: wait for a clean checkout |
 | Merger agent | Every conflict | Every conflict, committed work only, or Off |
 | Model and effort | The stronger (advisor) model | Any model and effort, as for the reviewer |
-| Merger decides up to | Same as the board's level | 1 to 9; level 10 always goes to the owner |
+| Merger decides up to | Same as the board's level | 1 to 9; on the merger's own scale 10 always goes to the owner |
 | Show me before changing my files | Off | On: the owner approves the result before local files change |
 | Wait until files are quiet for | 2 minutes | 0 to 60 minutes |
 | Attempts before alerting | 2 | 1 to 5 |
@@ -135,7 +135,7 @@ While the merger handles committed work, "Rebase when behind base" has no effect
 
 - **Merger off:** a conflict with committed work goes back to the ticket's own agent, as today. A clash with uncommitted edits waits, retries, and alerts after 15 minutes.
 - **Changes apply to the next conflict**, including for tickets already running. A merger that has started finishes on the settings it began with.
-- **Unattended mode** leaves these settings alone, except that "Merger decides up to" follows the board's level of 9 unless it was set by hand. If "Show me before changing my files" is on, or the merger is off, the switch says that conflicts can still wait for the owner.
+- **Unattended mode** leaves these settings alone, except that "Merger decides up to" follows the board's level, at most 9, unless it was set by hand. The merger keeps its own 1 to 10 scale, where 10 is work that can't be undone. If "Show me before changing my files" is on, or the merger is off, the switch says that conflicts can still wait for the owner.
 - **Safety rules are not settings:** the backup, never committing uncommitted edits, and re-running the checks and reviewer after the merger changes a ticket's branch.
 
 This part applies to every board, not only unattended ones.
@@ -147,7 +147,8 @@ One switch in board settings, off by default. While it is on:
 | Stop | What happens | If that isn't enough |
 |---|---|---|
 | Question at level 1-9 | The agent decides and records why | - |
-| Question at level 10 | Alert; the ticket waits | - |
+| Question at level 10 | The agent decides if the saved level is 10; otherwise alert and wait | - |
+| Question at level 11 (must ask) | Alert; the ticket waits | - |
 | Permission prompt | Refused after the usual wait; the agent is told to find another way or ask with a level | Becomes a question |
 | Agent stopped without finishing | Resumed once on the stronger model | Alert |
 | Tab exited | Restarted, at most twice per run | Alert |
@@ -162,18 +163,18 @@ One switch in board settings, off by default. While it is on:
 - A stopped ticket gives up its slot, as Blocked tickets do today.
 - Turning the switch off restores the board's own settings. It affects running tickets straight away.
 
-### Level 10
+### Levels 10 and 11
 
-Level 10 always goes to the owner. The agent's instructions define it as any of:
+Changed on 2026-12-30. Unattended uses the higher of 9 and the saved level.
 
-- pushing, releasing or publishing
-- spending money
-- deleting data outside the ticket's own worktree
-- accepting a security or privacy risk
+- **10** is for changes on this Mac outside the ticket's worktree that the owner won't notice, can be undone and cost nothing. It is the agent's to decide only when the board's level is 10.
+- **11 (Must ask)** always goes to the owner and needs a reason. The reasons, and what each covers, are in `crates/hmux-core/src/must_ask.rs`.
 
 Picking between mocks is at most 9, so agents pick for themselves in unattended mode. The owner agreed to this on 2026-12-29. The mocks and the reason for the pick are recorded.
 
-The reviewer reads the ticket's decisions and sends the ticket back if one should have been a 10.
+The reviewer reads the ticket's decisions and sends the ticket back if one should have been an 11.
+
+The merger keeps its own 1 to 10 scale, where 10 is work that can't be undone.
 
 ## Order of work
 
@@ -182,7 +183,7 @@ One plan, in this order. Each part is useful by itself:
 1. The log and the Stops view.
 2. Checks before every merge.
 3. Conflicts: combining uncommitted edits, then the merger agent.
-4. Unattended mode and the level 10 definition.
+4. Unattended mode and the level definitions.
 
 ## Where it touches
 

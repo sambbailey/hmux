@@ -12,6 +12,7 @@ use crate::tickets::fake_host::{FakeHost, HostCall};
 use crate::tickets::git;
 use crate::tickets::machine::Input;
 use crate::tickets::{config, CreatedBy, NewTicket, Ticket, TicketState};
+use hmux_core::must_ask::{self, MustAsk, LEVEL_SCALE, OLD_LEVEL_SCALE, REASONS};
 
 const P: &str = "p";
 const AGENT: &str = "agent-1";
@@ -210,6 +211,26 @@ fn create_limit_per_run() {
     assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().created_count, 2);
 }
 
+/// An agent's ticket starts only with an approved plan: approve every Backlog
+/// one and let the scheduler run.
+fn approve_plans(e: &Env) {
+    e.eng
+        .with_db(|db| {
+            for t in db.tickets(P)? {
+                if t.state == TicketState::Backlog {
+                    db.transition(P, t.id, |t| {
+                        t.plan_approved_ms = Some(1);
+                        Ok(vec![])
+                    })?;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    e.eng.schedule(P);
+    e.eng.idle();
+}
+
 #[test]
 fn held_tickets_never_autostart() {
     let Some(e) = env(json!({"agent_ticket_mode": "hold"})) else {
@@ -229,7 +250,7 @@ fn auto_mode_created_tickets_start() {
         return;
     };
     call(&e, "ticket_create", json!({"title": "idea"})).unwrap();
-    e.eng.idle();
+    approve_plans(&e);
     assert!(!ticket(&e, 2).proposed);
     assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
 }
@@ -299,9 +320,12 @@ fn create_without_flag_is_unchanged() {
         json!({"title": "child", "after_this": false}),
     )
     .unwrap();
-    assert_eq!(out, "Created T-2.");
+    assert_eq!(
+        out,
+        "Created T-2. It is planned first, then starts on its own."
+    );
     call(&e, "ticket_create", json!({"title": "other"})).unwrap();
-    e.eng.idle();
+    approve_plans(&e);
     assert_eq!(ticket(&e, 2).starts_after, None);
     assert_eq!(ticket(&e, 3).starts_after, None);
     assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
@@ -318,7 +342,7 @@ fn create_with_after_this_in_hold_mode_is_still_proposed_and_waiting() {
         json!({"title": "c", "after_this": true}),
     )
     .unwrap();
-    assert!(out.contains("held in the backlog"), "{out}");
+    assert!(out.contains("waits for the user to approve"), "{out}");
     assert!(out.contains("It will start after T-1 is done."), "{out}");
     let t = ticket(&e, 2);
     assert!(t.proposed);
@@ -1889,7 +1913,7 @@ fn flat_ticket_prompt_has_no_scope_block() {
 mod planning {
     use super::*;
     use crate::tickets::commands::ticket_start;
-    use crate::tickets::plan::{planning_notes, ticket_plan_open};
+    use crate::tickets::plan::{planning_notes, ticket_plan_open, PlanOpen};
 
     fn backlog_env() -> Option<Env> {
         env_with(json!({"auto_start": false}), true)
@@ -1913,7 +1937,7 @@ mod planning {
     #[test]
     fn plan_open_creates_once_and_reuses() {
         let Some(e) = backlog_env() else { return };
-        let a = ticket_plan_open(&e.eng, P, 1).unwrap();
+        let a = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         assert_eq!(planner_tabs(&e), 1);
         assert_eq!(
             e.eng.with_db(|db| db.plan_agent(P, 1)).unwrap().as_deref(),
@@ -1924,7 +1948,10 @@ mod planning {
             first.contains("T-1") && first.contains("plan_ticket_update"),
             "{first}"
         );
-        assert_eq!(ticket_plan_open(&e.eng, P, 1).unwrap(), a);
+        assert_eq!(
+            ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap(),
+            a
+        );
         assert_eq!(planner_tabs(&e), 1, "a live planner is reused");
     }
 
@@ -1937,7 +1964,7 @@ mod planning {
         let mut nt = new_ticket("Shots", false, None);
         nt.screenshots = shots.clone();
         let id = e.eng.create(P, nt).unwrap().id;
-        let a = ticket_plan_open(&e.eng, P, id).unwrap();
+        let a = ticket_plan_open(&e.eng, P, id, PlanOpen::default()).unwrap();
         let files = e.host.calls().into_iter().find_map(|c| match c {
             HostCall::Prompt { agent, files, .. } if agent == a => Some(files),
             _ => None,
@@ -1946,9 +1973,37 @@ mod planning {
     }
 
     #[test]
+    fn plan_open_hands_over_files_with_the_first_turn() {
+        let Some(e) = backlog_env() else { return };
+        let with = || PlanOpen {
+            files: vec!["/data/chats/1/Board".into()],
+            ..PlanOpen::default()
+        };
+        let sent = |e: &Env| -> Vec<(bool, Vec<String>)> {
+            let calls = e.host.calls().into_iter();
+            calls
+                .filter_map(|c| match c {
+                    HostCall::Prompt { text, files, .. } => Some((text.is_empty(), files)),
+                    _ => None,
+                })
+                .collect()
+        };
+        ticket_plan_open(&e.eng, P, 1, with()).unwrap();
+        assert_eq!(sent(&e), [(false, with().files)]);
+        // It has the copy of a mentioned agent's chat, but may not message anyone.
+        let calls = e.host.calls();
+        assert!(!calls
+            .iter()
+            .any(|c| matches!(c, HostCall::AllowAsks { .. })));
+        // A planner that is there already still gets them.
+        ticket_plan_open(&e.eng, P, 1, with()).unwrap();
+        assert_eq!(sent(&e)[1], (true, with().files));
+    }
+
+    #[test]
     fn planner_tab_uses_planner_model() {
         let Some(e) = backlog_env() else { return };
-        ticket_plan_open(&e.eng, P, 1).unwrap();
+        ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         let picks = e.host.calls().into_iter().find_map(|c| match c {
             HostCall::CreatePlannerTab { model, effort, .. } => Some((model, effort)),
             _ => None,
@@ -1957,18 +2012,56 @@ mod planning {
     }
 
     #[test]
+    fn planner_tab_uses_the_picks_it_was_opened_with() {
+        let Some(e) = backlog_env() else { return };
+        let (model, effort) = ("claude-sonnet-5-5".to_string(), "high".to_string());
+        let with = PlanOpen {
+            model: Some(model.clone()),
+            effort: Some(effort.clone()),
+            ..PlanOpen::default()
+        };
+        ticket_plan_open(&e.eng, P, 1, with).unwrap();
+        let picks = e.host.calls().into_iter().find_map(|c| match c {
+            HostCall::CreatePlannerTab { model, effort, .. } => Some((model, effort)),
+            _ => None,
+        });
+        assert_eq!(picks, Some((Some(model), Some(effort))));
+    }
+
+    #[test]
+    fn picks_do_not_touch_a_live_planner() {
+        let Some(e) = backlog_env() else { return };
+        let a = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
+        let b = ticket_plan_open(
+            &e.eng,
+            P,
+            1,
+            PlanOpen {
+                model: Some("claude-sonnet-5-5".into()),
+                ..PlanOpen::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(a, b);
+        assert_eq!(planner_tabs(&e), 1);
+    }
+
+    #[test]
     fn plan_open_resumes_a_disconnected_planner_instead_of_replacing_it() {
         let Some(e) = backlog_env() else { return };
-        let a = ticket_plan_open(&e.eng, P, 1).unwrap();
+        let a = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         e.host.mark_dead(&a);
-        assert_eq!(ticket_plan_open(&e.eng, P, 1).unwrap(), a);
+        assert_eq!(
+            ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap(),
+            a
+        );
         assert_eq!(planner_tabs(&e), 1, "the chat is kept");
     }
 
     #[test]
     fn deleting_a_planned_ticket_closes_its_planner() {
         let Some(e) = backlog_env() else { return };
-        let a = ticket_plan_open(&e.eng, P, 1).unwrap();
+        let a = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         e.eng.delete(P, 1).unwrap();
         let calls = e.host.calls();
         assert!(calls.contains(&HostCall::Stop(a.clone())), "{calls:?}");
@@ -1978,7 +2071,9 @@ mod planning {
     #[test]
     fn plan_open_refused_outside_backlog() {
         let Some(e) = env(json!({})) else { return };
-        let err = ticket_plan_open(&e.eng, P, 1).unwrap_err().to_string();
+        let err = ticket_plan_open(&e.eng, P, 1, PlanOpen::default())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("Backlog"), "{err}");
         assert_eq!(planner_tabs(&e), 0);
     }
@@ -2005,7 +2100,7 @@ mod planning {
     #[test]
     fn start_includes_planning_notes_and_stops_planner() {
         let Some(e) = backlog_env() else { return };
-        let p = ticket_plan_open(&e.eng, P, 1).unwrap();
+        let p = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         e.host.set_chat(
             &p,
             vec![(true, "Same as tabs".into()), (false, "Got it".into())],
@@ -2036,7 +2131,7 @@ mod planning {
     /// Returns the building agent's first prompt and the mock's path.
     fn start_with_design_only(cfg: Value) -> Option<(String, String)> {
         let e = env_with(cfg, true)?;
-        let p = ticket_plan_open(&e.eng, P, 1).unwrap();
+        let p = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         e.host.set_chat(&p, vec![(true, "Same as tabs".into())]);
         crate::tickets::plan::plan_save_design(&e.eng, P, 1, "Use a timer".into()).unwrap();
         let mock =
@@ -2074,6 +2169,7 @@ mod planning {
 
     #[test]
     fn park_takes_a_queued_ticket_out_of_the_queue() {
+        use crate::tickets::autoplan::{AutoPlan, Phase};
         use crate::tickets::commands::{ticket_park, ticket_ready};
         let Some(e) = env_with(json!({"auto_start": false}), false) else {
             return;
@@ -2082,6 +2178,10 @@ mod planning {
             let mut t = new_ticket("Queued", true, None);
             t.created_by = by;
             let id = e.eng.create(P, t).unwrap().id;
+            // Planning is over for it: parking is the owner's again.
+            e.eng
+                .with_db(|db| db.set_auto_plan(P, id, &AutoPlan::new(Phase::Skipped)))
+                .unwrap();
             ticket_ready(&e.eng, P, id).unwrap();
             ticket_park(&e.eng, P, id).unwrap();
             // Parked already: nothing to do, no error.
@@ -2463,14 +2563,14 @@ fn asks_cannot_be_decided_while_blocked() {
 }
 
 #[test]
-fn level_must_be_one_to_ten() {
+fn level_must_be_one_to_eleven() {
     let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
         return;
     };
-    for bad in [json!(0), json!(11), json!("high"), json!(2.5)] {
+    for bad in [json!(0), json!(12), json!("high"), json!(2.5)] {
         let args = json!({"question": "q?", "decision": "a", "level": bad});
         let err = call(&e, "ticket_ask", args).unwrap_err();
-        assert_eq!(err, "level must be a whole number from 1 to 10");
+        assert_eq!(err, "level must be a whole number from 1 to 11");
     }
 }
 
@@ -2758,7 +2858,7 @@ fn epic_add_subtask_in_an_approved_epic_is_parked() {
 
 mod plan_open_race {
     use super::*;
-    use crate::tickets::plan::ticket_plan_open;
+    use crate::tickets::plan::{ticket_plan_open, PlanOpen};
 
     #[test]
     fn concurrent_opens_share_one_planner() {
@@ -2767,7 +2867,7 @@ mod plan_open_race {
         };
         let agents: Vec<String> = std::thread::scope(|s| {
             let hs: Vec<_> = (0..4)
-                .map(|_| s.spawn(|| ticket_plan_open(&e.eng, P, 1).unwrap()))
+                .map(|_| s.spawn(|| ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap()))
                 .collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
@@ -3297,4 +3397,160 @@ fn yes_typed_to_a_plan_change_leaves_it_open() {
     let a = one_ask(&e);
     assert!(answer_owner_ask(&e.eng, P, 1, a.ask_id, AskReply::Approve).unwrap());
     assert_eq!(ticket(&e, 1).plan[1].title, "New title");
+}
+
+const LEVEL_TOOLS: [&str; 2] = ["ticket_ask", "ticket_plan_change"];
+
+/// A question or a plan change, with `extra` laid over the arguments.
+fn rated(e: &Env, tool: &str, extra: Value) -> Result<String, String> {
+    let mut args = match tool {
+        "ticket_ask" => json!({"question": "q?", "decision": "a"}),
+        _ => json!({"n": 2, "reason": "r", "title": "New"}),
+    };
+    for (k, v) in extra.as_object().unwrap() {
+        args[k] = v.clone();
+    }
+    call(e, tool, args)
+}
+
+/// An approved ticket on a board where agents decide up to `up_to`.
+fn rated_env(up_to: u32, unattended: bool) -> Option<Env> {
+    let e = env(json!({
+        "ask_timeout_secs": 1,
+        "agents_decide_up_to": up_to,
+        "unattended": unattended,
+        "check_command": "true",
+    }))?;
+    approved(&e);
+    Some(e)
+}
+
+fn event(e: &Env, kind: &str) -> Option<Value> {
+    e.eng
+        .with_db(|db| db.events(P, 1))
+        .unwrap()
+        .into_iter()
+        .find(|ev| ev.kind == kind)
+        .map(|ev| ev.payload)
+}
+
+#[test]
+fn a_10_is_the_agents_at_10() {
+    for (tool, kind) in LEVEL_TOOLS
+        .into_iter()
+        .zip(["decided", "plan_change_applied"])
+    {
+        let Some(e) = rated_env(10, false) else {
+            return;
+        };
+        let args = json!({"level": 10, "level_scale": LEVEL_SCALE});
+        rated(&e, tool, args).unwrap();
+        assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+        assert_eq!(event(&e, kind).expect(kind)["level"], 10);
+        assert!(event(&e, "ask").is_none());
+    }
+}
+
+/// The question goes to the owner.
+fn assert_asks(e: &Env, tool: &str, extra: Value) {
+    rated(e, tool, extra).unwrap();
+    assert_eq!(ticket(e, 1).state, TicketState::Blocked, "{tool}");
+    assert!(event(e, "ask").is_some(), "{tool}");
+}
+
+#[test]
+fn a_10_asks_at_9() {
+    for tool in LEVEL_TOOLS {
+        let Some(e) = rated_env(9, false) else { return };
+        assert_asks(&e, tool, json!({"level": 10, "level_scale": LEVEL_SCALE}));
+    }
+}
+
+#[test]
+fn a_10_from_an_old_tab_asks() {
+    for tool in LEVEL_TOOLS {
+        let Some(e) = rated_env(10, false) else {
+            return;
+        };
+        assert_asks(&e, tool, json!({"level": 10}));
+    }
+}
+
+#[test]
+fn a_10_from_an_old_run_asks() {
+    for tool in LEVEL_TOOLS {
+        let Some(e) = rated_env(10, false) else {
+            return;
+        };
+        e.eng
+            .with_db(|db| {
+                let mut run = db.active_run(P, 1)?.unwrap();
+                run.level_scale = OLD_LEVEL_SCALE;
+                db.update_run(&run)
+            })
+            .unwrap();
+        assert_asks(&e, tool, json!({"level": 10, "level_scale": LEVEL_SCALE}));
+    }
+}
+
+#[test]
+fn an_11_always_asks() {
+    for unattended in [false, true] {
+        for r in &REASONS {
+            for tool in LEVEL_TOOLS {
+                let Some(e) = rated_env(10, unattended) else {
+                    return;
+                };
+                let args = json!({
+                    "level": LEVEL_SCALE,
+                    "level_scale": LEVEL_SCALE,
+                    "must_ask_reason": r.key,
+                });
+                assert_asks(&e, tool, args);
+                let ev = event(&e, "ask").unwrap();
+                assert_eq!(ev["must_ask_reason"], r.key);
+                assert_eq!(ev["must_ask_label"], r.label);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_11_without_a_valid_reason_is_refused() {
+    for tool in LEVEL_TOOLS {
+        let Some(e) = rated_env(10, false) else {
+            return;
+        };
+        for bad in [
+            json!({"level": LEVEL_SCALE}),
+            json!({"level": LEVEL_SCALE, "must_ask_reason": null}),
+            json!({"level": LEVEL_SCALE, "must_ask_reason": "because"}),
+        ] {
+            assert_eq!(rated(&e, tool, bad).unwrap_err(), must_ask::refusal());
+        }
+        assert!(event(&e, "ask").is_none());
+        assert!(event(&e, "plan_change").is_none());
+        let t = ticket(&e, 1);
+        assert!(t.plan_change.is_none());
+        assert_eq!(t.state, TicketState::InProgress);
+        let args = json!({"level": LEVEL_SCALE, "must_ask_reason": MustAsk::Money.key()});
+        assert_asks(&e, tool, args);
+    }
+}
+
+#[test]
+fn an_open_must_ask_carries_its_label() {
+    let label = MustAsk::Network.label();
+    for tool in LEVEL_TOOLS {
+        let Some(e) = rated_env(10, false) else {
+            return;
+        };
+        let args = json!({"level": LEVEL_SCALE, "must_ask_reason": MustAsk::Network.key()});
+        assert_asks(&e, tool, args);
+        assert_eq!(one_ask(&e).must_ask.as_deref(), Some(label), "{tool}");
+        let open = crate::tickets::commands::ticket_open_ask(&e.eng, AGENT)
+            .unwrap()
+            .expect("open ask");
+        assert_eq!(open.must_ask.as_deref(), Some(label), "{tool}");
+    }
 }

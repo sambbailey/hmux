@@ -22,6 +22,18 @@ interface StateLike {
 
 /** Events about this machine (its agents' accounts, its settings, its installed agents, its mic, its simulators, the Claude it runs for remotes): a remote's are not ours. */
 const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'agent-limits-changed', 'settings-changed', 'voice:event', 'about-you-changed', 'simulators-changed', 'agents-setup-changed', 'owner_here', 'owner_left', 'remote-claude-ended', 'claude-account-changed']);
+/**
+ * A plan usage alert (worded in usage_alert.rs). Every Mac raises its own for the
+ * account it is signed in to, so a remote's repeats ours. Told by its title: a
+ * remote's server may be older than this app, and sends nothing else to know it by.
+ */
+const USAGE_ALERT = /^Claude (?:(?:session|week) running out|usage \d+%)$/;
+
+function isUsageAlert(d: unknown): boolean {
+  const a = d as { agentId?: unknown; title?: unknown } | null;
+  return !a?.agentId && typeof a?.title === 'string' && USAGE_ALERT.test(a.title);
+}
+
 /** Confirm ids are per runtime, so a remote's are shifted into their own range. */
 const CONFIRM_RANGE = 1_000_000_000;
 
@@ -267,11 +279,17 @@ export class RoutingTransport implements Transport {
     }
     if (event === 'agent-toast') {
       l.wrap = (connection) => (d) => {
+        if (connection !== LOCAL && isUsageAlert(d)) return;
         const id = (d as { agentId?: unknown } | null)?.agentId;
         if (connection !== LOCAL || typeof id !== 'string' || this.shown.has(id)) return l.cb(d);
         void this.isElsewhere(id).then((skip) => {
           if (!skip && !l.dead) l.cb(d);
         });
+      };
+    }
+    if (event === 'remote-banner') {
+      l.wrap = (connection) => (d) => {
+        if (connection === LOCAL || !isUsageAlert(d)) l.cb(d);
       };
     }
     this.listeners.add(l);

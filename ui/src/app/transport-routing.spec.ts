@@ -116,6 +116,25 @@ describe('RoutingTransport', () => {
     });
   });
 
+  it("drops a remote's plan usage alerts and keeps this machine's", async () => {
+    const { r, local, box } = setup();
+    const usage = ['Claude session running out', 'Claude week running out', 'Claude usage 92%'];
+    for (const event of ['agent-toast', 'remote-banner']) {
+      const seen: string[] = [];
+      await r.on<{ title: string }>(event, (d) => seen.push(d.title));
+      // A banner names no tab with '', a toast by leaving it out.
+      const about = event === 'remote-banner' ? { agentId: '' } : {};
+      for (const title of usage) box.emit(event, { ...about, title });
+      expect(seen, event).toEqual([]);
+      for (const title of usage) local.emit(event, { ...about, title });
+      expect(seen, event).toEqual(usage);
+      // Its other alerts still come, also a tab's that is named like one.
+      box.emit(event, { ...about, title: 'All agents stopped' });
+      box.emit(event, { agentId: 'ar', title: usage[0] });
+      expect(seen.slice(3), event).toEqual(['All agents stopped', usage[0]]);
+    }
+  });
+
   it('merges every connection\'s workspaces and tags the remote ones', async () => {
     const { r } = setup();
     const s = await r.call<{ workspaces: { id: string; connectionId?: string }[]; selectedWorkspaceId: string }>('get_state');

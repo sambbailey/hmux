@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-use super::git::git_allowed;
+use super::git::{git_allowed, workspace_dir};
 use crate::app_state::lock;
 use crate::host::Host;
 use hmux_core::ids::AgentId;
@@ -20,7 +20,11 @@ const MAX_WALK: usize = 20_000;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilesSearchArgs {
-    pub agent_id: String,
+    /// Whose folder to look in; without one, the workspace's own.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
     /// What follows the `@`.
     #[serde(default)]
     pub query: String,
@@ -39,21 +43,32 @@ pub struct FoundFile {
 }
 
 pub fn files_search<H: Host>(host: &H, a: FilesSearchArgs) -> Result<Vec<FoundFile>, String> {
-    let root = super::acp::acp(host.state())?
-        .agent_cwd(&a.agent_id)
-        .ok_or_else(|| format!("unknown agent {}", a.agent_id))?;
+    let (root, workspace) = place(host, &a)?;
     if let Some(found) = outside(&root, &a.query) {
         return Ok(found);
     }
-    let workspace = lock(&host.state().store)
-        .agent(&AgentId(a.agent_id.clone()))
-        .map(|a| a.workspace_id.0.clone());
     let git = workspace.is_some_and(|w| git_allowed(host.state(), &w));
     let entries = git
         .then(|| git_entries(&root))
         .flatten()
         .unwrap_or_else(|| walk(&root));
     Ok(rank(&root, &entries, &a.query))
+}
+
+/// The folder to look in, and the workspace it belongs to.
+fn place<H: Host>(host: &H, a: &FilesSearchArgs) -> Result<(PathBuf, Option<String>), String> {
+    let state = host.state();
+    let Some(id) = &a.agent_id else {
+        let ws = a.workspace_id.as_ref().ok_or("no agent or workspace")?;
+        return Ok((workspace_dir(state, ws)?, Some(ws.clone())));
+    };
+    let root = super::acp::acp(state)?
+        .agent_cwd(id)
+        .ok_or_else(|| format!("unknown agent {id}"))?;
+    let workspace = lock(&state.store)
+        .agent(&AgentId(id.clone()))
+        .map(|a| a.workspace_id.0.clone());
+    Ok((root, workspace))
 }
 
 /// The folders one level inside a `~/…` or `../…` query; None for any other query.

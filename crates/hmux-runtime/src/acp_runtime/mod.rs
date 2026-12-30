@@ -27,6 +27,7 @@ pub mod launch;
 mod lifecycle;
 mod limit_wait;
 pub mod local;
+mod lost;
 pub mod mcp;
 mod messages;
 pub mod model_probe;
@@ -180,8 +181,11 @@ struct Tab {
     config: Vec<AcpConfigOption>,
     /// A reload was asked for mid-turn: do it once the turn has ended.
     reload_after_turn: bool,
-    /// The owner restarted it while it was at work (see [`restart_wait`]).
+    /// The owner restarted it, or its account changed, while it was at work
+    /// (see [`restart_wait`]).
     restart_waiting: bool,
+    /// The unfinished work last put in the store (see [`lost`]).
+    work_noted: Option<hmux_core::store::Unfinished>,
     /// A mode or effort pick (category, value, remember) awaiting the adapter's
     /// answer, oldest first (one entry per request in flight, `None` for any
     /// other option). Once accepted it becomes the tab's start pick (so a
@@ -348,6 +352,8 @@ enum TicketNote {
         agent_id: String,
         error: Option<String>,
     },
+    /// A restart cut off unfinished work (see [`lost`]).
+    WorkLost(String),
 }
 
 thread_local! {
@@ -500,6 +506,19 @@ pub trait TicketTools: Send + Sync {
     /// Run one `plan_*` tool for planner tab `agent_id`, on its own ticket only.
     fn plan_call(&self, _agent_id: &str, _tool: &str, _args: &Value) -> Result<String, String> {
         Err("plan tools are not available here".into())
+    }
+    /// True when this agent is checking a ticket's plan.
+    fn is_plan_checker(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// Run `plan_check_done` for checker tab `agent_id`.
+    fn plan_check_call(
+        &self,
+        _agent_id: &str,
+        _tool: &str,
+        _args: &Value,
+    ) -> Result<String, String> {
+        Err("plan check tools are not available here".into())
     }
     /// The read-only tool patterns a planner may use without a card.
     fn planner_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
@@ -714,6 +733,7 @@ impl AcpRuntime {
                 }
                 TicketNote::PermissionOpened(id) => self.0.sink.permission_opened(&id),
                 TicketNote::PermissionClosed(id) => self.0.sink.permission_closed(&id),
+                TicketNote::WorkLost(id) => self.0.sink.work_lost(&id),
                 TicketNote::TabExited { agent_id, error } => {
                     self.0.sink.tab_exited(&agent_id, error.as_deref())
                 }

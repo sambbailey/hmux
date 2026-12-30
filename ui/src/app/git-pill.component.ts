@@ -3,6 +3,7 @@ import { HmuxApi, type GitCommitDto, type GitStatusDto } from './api.service';
 import { pillAria, pillLabel, pushLabel } from './git-panel';
 import { ago } from './notifications.service';
 import { GitViewService } from './git/git-view.service';
+import { MachineNameComponent } from './machine-name.component';
 
 /** Refresh period while the pill is visible. */
 export const GIT_POLL_MS = 30_000;
@@ -17,6 +18,7 @@ const LEAVE_MS = 160;
  * one request in flight at a time.
  */
 @Component({
+  imports: [MachineNameComponent],
   selector: 'hmx-git-pill',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -30,6 +32,7 @@ const LEAVE_MS = 160;
   template: `
     @if (status(); as s) {
       <button type="button" class="hmx-pill pill" [class.open]="card()" [class.active]="active()" aria-haspopup="dialog" [attr.aria-expanded]="card()" [attr.aria-label]="aria()" [title]="aria()" (click)="toggleCard()">
+        <hmx-machine-name [workspaceId]="workspaceId()" />
         <span class="mark" aria-hidden="true">⎇</span>
         <span class="label"><span class="bn">{{ s.branch }}</span>@if (counts(); as c) {<span class="cn"> {{ c }}</span>}</span>
         @if (s.files.length) {

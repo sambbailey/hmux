@@ -128,6 +128,9 @@ import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } 
 import { DEFAULT_SETTINGS, validateSettings } from './settings';
 import { DEFAULT_MODEL, modelByValue, type ModelChoice } from './model';
 
+/** A sample: the real line is built by the server from its must-ask list. */
+const MUST_ASK_NOTE = 'Must-ask questions always come to you.';
+
 type Unlisten = () => void;
 type Api = Pick<HmuxApi, keyof HmuxApi>;
 
@@ -778,6 +781,21 @@ export class MockHmuxApi implements Api {
   linkWorkspace(): void {
     const w = this.state.workspaces.find((x) => x.id === 'w1');
     if (w) w.link = { ...MOCK_LINK };
+    this.state.workspaces.push({
+      id: MOCK_LINK.remoteWorkspaceId,
+      name: 'tallycsv',
+      path: MOCK_LINK.remotePath,
+      connectionId: MOCK_LINK.remoteId,
+      isRepo: true,
+      agents: [
+        { id: 'r1a', name: 'parse speed', status: 'running', contextPct: 41, ...mockModelFor('claude-opus-5-5') },
+        { id: 'r1b', name: 'date formats', status: 'needs_you', ...mockModelFor('claude-sonnet-5-5') },
+        { id: 'r1c', name: 'bench', status: 'idle', kind: 'shell' },
+        { id: 'r1d', name: 'error list', status: 'done', ...mockModelFor('claude-sonnet-5-5') },
+        { id: 'r1e', name: 'server', status: 'idle', kind: 'shell' },
+      ],
+      groups: [{ id: 'r1g', tree: { type: 'split', dir: 'row', ratio: 0.5, a: { type: 'leaf', agentId: 'r1d' }, b: { type: 'leaf', agentId: 'r1e' } } }],
+    } as WorkspaceDto);
   }
 
   private state: StateDto;
@@ -1061,7 +1079,7 @@ export class MockHmuxApi implements Api {
       .map(([name, isDir]) => ({ name, dir: isDir, ignored: false }))
       .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
   }
-  async filesSearch(_agentId: string, query: string): Promise<FoundFileDto[]> {
+  async filesSearch(_from: { agentId: string } | { workspaceId: string }, query: string): Promise<FoundFileDto[]> {
     const found = (path: string): FoundFileDto => {
       const parts = path.split('/').filter(Boolean);
       const dir = path.endsWith('/');
@@ -1073,7 +1091,7 @@ export class MockHmuxApi implements Api {
     const part = query.slice(cut).toLowerCase();
     return all.filter((f) => (part ? `${f.detail}/`.startsWith(inside) && f.name.toLowerCase().includes(part) : f.detail === inside));
   }
-  async chatCopy(_agentId: string, of: string, name: string): Promise<string> {
+  async chatCopy(_to: { agentId: string } | { workspaceId: string }, of: string, name: string): Promise<string> {
     return `/tmp/hmux-mock/chats/${of}/${name}`;
   }
   async fileRead(_workspaceId: string, path: string): Promise<FileTextDto> {
@@ -1973,7 +1991,7 @@ export class MockHmuxApi implements Api {
       endedBy: 'owner', outcome: 'resumed', ...over,
     });
     return [
-      stop(1, 97, 'Drag files into a chat', 'question', 'Copy the file into the worktree, or link to the original?', { level: 10, closedMs: null, endedBy: null, outcome: null }),
+      stop(1, 97, 'Drag files into a chat', 'question', 'Copy the file into the worktree, or link to the original?', { level: 11, closedMs: null, endedBy: null, outcome: null }),
       stop(2, 9, 'Local chat', 'merge_waiting', 'ui/src/styles.css has uncommitted changes', { tries: 41, closedMs: null, endedBy: null, outcome: null }),
       stop(3, 13, 'Find bar', 'stopped', 'agent stopped without finishing', { endedBy: 'hmux', outcome: 'resumed' }),
       stop(4, 4, 'Old spike', 'tab_exited', 'agent tab exited', { deleted: true, agentId: null, outcome: 'deleted' }),
@@ -2067,11 +2085,11 @@ export class MockHmuxApi implements Api {
   }
   private boardConfig: Record<string, unknown> = { auto_start: true, max_concurrent: 2, agents_decide_up_to: 6, columns: ['Backlog', 'In Progress', 'Review', 'Done'] };
   async boardConfigGet(_workspaceId?: string): Promise<BoardConfigDto> {
-    return { effective: { ...this.boardConfig }, overridden: [] };
+    return { effective: { ...this.boardConfig }, overridden: [], mustAskNote: MUST_ASK_NOTE };
   }
   async boardConfigSet(_workspaceId: string | undefined, partial: Record<string, unknown>): Promise<BoardConfigDto> {
     Object.assign(this.boardConfig, partial);
-    return { effective: { ...this.boardConfig }, overridden: Object.keys(partial) };
+    return { effective: { ...this.boardConfig }, overridden: Object.keys(partial), mustAskNote: MUST_ASK_NOTE };
   }
   onBoardChanged(cb: (e: BoardChangedEvent) => void): Promise<Unlisten> {
     return this.on('board-changed', cb);

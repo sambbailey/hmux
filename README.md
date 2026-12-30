@@ -8,6 +8,8 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 
 ## What it does
 
+The main features are below. The full list is in [docs/features.md](docs/features.md).
+
 ### Workspaces and tabs
 
 - A **workspace** is a folder. The workspace dropdown in the title bar switches between workspaces, and a **Home** workspace (`~`) is always pinned at the top.
@@ -15,7 +17,11 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 - Each workspace has any number of **tabs**. The main kinds (from the `+` menu or the shortcuts below):
   - **Claude**: a chat view driven directly over the [Agent Client Protocol](https://agentclientprotocol.com) through the `claude-agent-acp` adapter, using your existing Claude login. It shows the conversation, tool calls and permission cards, has a `/` command menu and a `⋯` actions menu, and lets hmux own subagents and teammates.
   - **Terminal**: a plain shell in the workspace folder (dev server, tests, logs, ssh). Run `claude` in one to use the Claude Code CLI.
+  - **Codex** and **Grok Build**: chat tabs on your own installs.
+  - **Local**: a private chat with an Ollama model on your Mac, through OpenCode.
 - With Xcode installed, an **iOS simulator** opens as a tab too (`+` menu or `⌘K`), beside a terminal or chat: watch it, tap, scroll and type. Settings › Simulators picks the ones each workspace uses.
+- **Overview** (`⌥⌘0`) shows every workspace and its agents in one view, where you can open and answer them.
+- **Linked workspaces** show the same project on your Mac and a server as one, and bring tickets merged on the server into your Mac's base branch ([Link a workspace](docs/remote-daemon.md#link-a-workspace)).
 - Tabs, history and Claude sessions are restored when you reopen the app.
 
 ![A Claude tab with its summary of the changes it made](docs/screenshots/claude-tab.png)
@@ -25,6 +31,7 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 - Every tab shows a live status: running, **needs you**, done or idle. Status for Claude Code tabs comes from Claude Code hooks (see [How it works](#how-it-works)).
 - When an agent finishes or asks for permission you get a macOS banner, and a bar at the bottom of the window points at the agent that needs you. Clicking either jumps to that agent.
 - Banners and sound can be switched off in Settings.
+- An **iPhone app** lists open questions, lets you answer them, and alerts you when you are away from the Mac. You sign it with your own Apple account ([Alerts on your iPhone](docs/remote-daemon.md#alerts-on-your-iphone)).
 
 ![A Claude Code agent asking before it creates a file](docs/screenshots/claude-code-permission.png)
 
@@ -37,13 +44,15 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 ### Ticket board
 
 - Each workspace has a **board** (`⌘B`, the title bar button or the palette): Backlog, In Progress, Review, Done. Add a ticket and hmux starts a Claude agent for it, up to the concurrency limit; the rest wait in Backlog.
-- Each ticket gets its own Claude tab, git worktree and branch, cut from the base branch. Agents report through the `ticket_get`, `ticket_progress`, `ticket_ask`, `ticket_submit_for_review` and `ticket_create` tools; a stalled or blocked agent shows as **Blocked** ("needs you"). Agents rate each question from 1 to 10 and settle the ones up to **Agents decide up to** in Board settings (6 to start); harder ones come to you, and level 10 (data loss, spending, publishing, secrets) always does.
+- Each ticket gets its own Claude tab, git worktree and branch, cut from the base branch. Agents report through the `ticket_get`, `ticket_progress`, `ticket_ask`, `ticket_submit_for_review` and `ticket_create` tools; a stalled or blocked agent shows as **Blocked** ("needs you"). Agents rate each question from 1 to 11 and settle the ones up to **Agents decide up to** in Board settings (6 to start, 10 at most); harder ones come to you, and must-ask questions (level 11) always do, such as passwords, money or anything that interrupts you.
 - Before a ticket reaches Review, your check command (tests, build) must pass. Failing checks go back to the agent, up to a retry limit.
 - In Review, see the diff, checks and the agent's summary. **Approve & merge** merges locally into the base branch and archives the tab; **Send back** sends your notes to the same agent. Drag Backlog → In Progress to start a ticket, Review → Done to approve, or any card back to Backlog to reset. Other drags are refused.
-- **Plan with Claude:** in a Claude tab, Claude can read and edit its own workspace's board (`board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`). Tickets it creates wait in Backlog, marked "proposed · from chat", until you start them. A ticket can wait for another one (`after`), and a sub-task waits for the one before it unless Claude marks it parallel. Starting, resuming, moving, sending back, resetting or deleting a ticket first shows an Allow/Deny card in that tab (the tab shows "needs you"); approving and merging is always yours. Ticket agents, subagents and teammates never get these tools. Terminal Claude Code tabs get the same tools (they launch with hmux's `--mcp-config`; a tab started before this needs a restart), and their Allow/Deny card floats over the terminal.
+- **Plan with Claude:** in a Claude tab, Claude can read and edit its own workspace's board (`board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`). Tickets it creates start by themselves when a slot is free; set **Tickets agents create** to **Hold for me** in Board settings to keep them in Backlog until you start them. hmux plans each ticket before it starts, unless you already planned it with Claude in that chat (`planned_with_user`). A ticket can wait for another one (`after`), and a sub-task waits for the one before it unless Claude marks it parallel. Starting, resuming, moving, sending back, resetting or deleting a ticket first shows an Allow/Deny card in that tab (the tab shows "needs you"); so does approving and merging one. Ticket agents, subagents and teammates never get these tools. Terminal Claude Code tabs get the same tools (they launch with hmux's `--mcp-config`; a tab started before this needs a restart), and their Allow/Deny card floats over the terminal.
 - Settings → Board sets the defaults for every workspace; each workspace's board header overrides them. Keys you haven't changed show "Inherited"; changed keys have "Reset". Agents run in accept-edits mode by default: they edit files freely and ask before running commands, so an unattended ticket shows Blocked until you answer. Bypass permissions is a choice you make in the settings, with a warning.
 - **Schedules** (the board header's Schedules button) create tickets by themselves: every N hours, every day, weekdays or chosen days, in the time zone of the machine that runs the board. The ticket goes through the board like any other. Schedules run only while hmux (or, for a remote, its daemon) is running; times missed meanwhile make one ticket. A due time is skipped while the schedule's last ticket isn't Done. A scheduled ticket that finds nothing to change closes itself: its worktree and branch are deleted and it is hidden from the board. With Bypass permissions and auto-merge both on, a schedule changes your base branch with nobody watching.
 - Ticket data lives in `hmux.db` in the app data folder, never in your repo.
+- **More agents**: an optional **reviewer** checks each change before you do, a **merger** settles conflicts hmux can't combine, and an **epic** has a lead agent that splits the work into sub-tasks.
+- **Merging without you** is off by default. It happens only if you turn on the reviewer's auto-merge or **Unattended** in Board settings.
 - **What you approve is what lands**: a commit added to a ticket after it was submitted is not merged; the checks run again and the ticket waits for another approve.
 
 ### Usage and context
@@ -56,6 +65,8 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 
 ### Other
 
+- **Git** (`⌘G`): changes, commits, history, branches, merges and stashes. **Files** (`⌘E`): browse and edit the workspace's files.
+- **Voice**: hold `⌥Space` to dictate into a chat or terminal. Speech is recognised on your Mac.
 - **Command palette** (`⌘K`): jump to any agent in any workspace, switch workspace, or run an action.
 - **`hmux` CLI**: inside an hmux tab, `hmux term new|ls|read|send|close` lets an agent (or you) open, read and type into named terminal tabs in the same workspace. An opt-in Claude skill teaches Claude about it.
 - **About you:** agents can suggest rules about how you work, you approve each one, and Settings > Agents > Claude > About you lists them.
@@ -144,10 +155,11 @@ To work on the UI without the app, run `npm --prefix ui start` and open `http://
 
 ## Docs
 
+- [docs/features.md](docs/features.md): everything hmux does
 - [docs/superpowers/specs/](docs/superpowers/specs/): design documents for each feature
 - [docs/ideas.md](docs/ideas.md): planned ideas, not yet built (for example a worktree finish flow with Create PR)
 - [docs/qa/](docs/qa/): QA tracker and reports
 
 ## Status
 
-Version 0.3.x. License: [MIT](LICENSE). File and folder icons: [vscode-icons](https://github.com/vscode-icons/vscode-icons), [CC BY-SA 4.0](ui/public/file-icons/LICENSE.md).
+Version 0.5.x. License: [MIT](LICENSE). File and folder icons: [vscode-icons](https://github.com/vscode-icons/vscode-icons), [CC BY-SA 4.0](ui/public/file-icons/LICENSE.md).

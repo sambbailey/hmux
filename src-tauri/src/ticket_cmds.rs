@@ -65,8 +65,22 @@ pub fn ticket_park(app: AppHandle, workspace_id: String, id: u32) -> Result<(), 
 }
 
 #[tauri::command(async)]
-pub fn ticket_plan_open(app: AppHandle, workspace_id: String, id: u32) -> Result<String, String> {
-    api::ticket_plan_open(&TauriHost(app), api::TicketArgs { workspace_id, id })
+pub fn ticket_plan_open(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    model: Option<String>,
+    effort: Option<String>,
+    files: Option<Vec<String>>,
+) -> Result<String, String> {
+    let args = api::TicketPlanOpenArgs {
+        workspace_id,
+        id,
+        model,
+        effort,
+        files: files.unwrap_or_default(),
+    };
+    api::ticket_plan_open(&TauriHost(app), args)
 }
 
 #[tauri::command(async)]

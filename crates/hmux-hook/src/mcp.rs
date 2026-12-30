@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use hmux_core::ipc::{self, Request, PROTOCOL_VERSION};
+use hmux_core::must_ask::{self, LEVEL_SCALE, REASONS};
 use serde_json::{json, Value};
 
 use crate::beat::{self, Beating};
@@ -75,7 +76,17 @@ fn team_tools() -> Vec<Value> {
 /// How far a question or plan change is the owner's to settle. The owner sets
 /// the level up to which agents decide for themselves.
 fn level_prop() -> Value {
-    json!({"type": "integer", "minimum": 1, "maximum": 10, "description": "How much this is the owner's call. 1-3: routine detail. 4-6: choosing between approaches with the same result, or how to check the work. 7-8: a small visible behaviour change, or unclear acceptance criteria. 9: changes the approved mock, scope or acceptance criteria. 10: could lose data, spends money, publishes something, or needs a password or secret. Level 10 is only for: pushing, releasing or publishing; spending money; deleting data outside your own worktree; accepting a security or privacy risk. Picking between mocks is at most 9. Rate it honestly; the reviewer sees it. If unsure between two, pick the higher."})
+    let description = format!(
+        "How much this is the owner's call. {} Rate it honestly; the reviewer sees it. If unsure between two, pick the higher.",
+        must_ask::scale_text()
+    );
+    json!({"type": "integer", "minimum": 1, "maximum": LEVEL_SCALE, "description": description})
+}
+
+/// Why an 11 must reach the owner.
+fn must_ask_prop() -> Value {
+    let keys: Vec<&str> = REASONS.iter().map(|r| r.key).collect();
+    json!({"type": "string", "enum": keys, "description": format!("Needed when level is {LEVEL_SCALE}: why this must reach the owner. An {LEVEL_SCALE} without one is refused.")})
 }
 
 /// The tools an agent building from an approved plan gets (feature `planned`).
@@ -97,6 +108,7 @@ fn planned_tools() -> Vec<Value> {
                 "n": {"type": "integer", "description": "The step's number."},
                 "reason": {"type": "string", "description": "Why the step must change."},
                 "level": level_prop(),
+                "must_ask_reason": must_ask_prop(),
                 "title": {"type": "string", "description": "The new title (optional)."},
                 "files": paths("The step's files, project-relative (optional)."),
                 "new_files": paths("The files the step creates (optional)."),
@@ -140,7 +152,8 @@ fn ticket_tools() -> Vec<Value> {
                 "question": {"type": "string", "description": "One short line, e.g. \"Approve the tab-strip mock?\". No background here."},
                 "detail": {"type": "string", "description": "Optional background, shown folded away under Details."},
                 "level": level_prop(),
-                "decision": {"type": "string", "description": "What you would do if it were yours to decide, and why, in one or two sentences. Needed unless the level is 10."},
+                "must_ask_reason": must_ask_prop(),
+                "decision": {"type": "string", "description": "What you would do if it were yours to decide, and why, in one or two sentences. Needed unless the level is 11."},
                 "file": {"type": "string", "description": "Optional path to a file the question is about (a mock, a doc); the user gets an Open button."},
                 "approval": {"type": "boolean", "description": "True when the user is approving something: shows Approve / Request changes instead of a text box."},
                 "options": {"type": "array", "minItems": 2, "maxItems": 6, "description": "The designs to pick from. The user sees each picture with a Pick button; picking sends its name as the answer.", "items": {"type": "object", "properties": {
@@ -166,7 +179,7 @@ fn ticket_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ticket_create",
-            "description": "Create a follow-up ticket for work you found but should not do now. The number you may create per run is limited.",
+            "description": "Create a follow-up ticket for work you found but should not do now. The number you may create per run is limited. hmux plans it before it can start.",
             "inputSchema": {"type": "object", "properties": {
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
@@ -234,6 +247,31 @@ fn epic_tools() -> Vec<Value> {
             }, "required": ["title"]}
         }),
     ]
+}
+
+/// The answers a question to the owner offers, on the planner's tools.
+fn choices_prop() -> Value {
+    json!({"type": "array", "minItems": 2, "maxItems": 4, "description": "The answers to pick from, whenever you can name them: your pick first with \"(Recommended)\" after its name. The owner can always type another. Leave out for an open question.", "items": {"type": "object", "properties": {
+        "name": {"type": "string", "description": "The answer, in a few words."},
+        "line": {"type": "string", "description": "What it means for the owner and what it trades off, in one line."}
+    }, "required": ["name", "line"]}})
+}
+
+/// The one tool of a plan's checker (feature `plan_check`).
+fn plan_check_tools() -> Vec<Value> {
+    let keys: Vec<&str> = REASONS.iter().map(|r| r.key).collect();
+    vec![json!({
+        "name": "plan_check_done",
+        "description": "Say what the owner should have been asked. Call this exactly once, as your last action. An empty list means nothing was missed.",
+        "inputSchema": {"type": "object", "properties": {
+            "missed": {"type": "array", "items": {"type": "object", "properties": {
+                "question": {"type": "string", "description": "One question in one short line, as you would put it to the owner. The choices go in `choices`."},
+                "choices": choices_prop(),
+                "must_ask_reason": {"type": "string", "enum": keys, "description": "When it is on the must-ask list."},
+                "why": {"type": "string", "description": "Why the owner should decide it."}
+            }, "required": ["question", "why"]}}
+        }, "required": ["missed"]}
+    })]
 }
 
 /// When to make more than one ticket of a piece of work.
@@ -331,12 +369,29 @@ fn plan_tools() -> Vec<Value> {
                 "n": {"type": "integer", "description": "The step number to remove."}
             }, "required": ["n"]}
         }),
+        json!({
+            "name": "plan_ask",
+            "description": "Put a choice the ticket and code do not settle, while you plan it on your own. Rate it with level: up to the owner's limit it is yours, and it is recorded with your decision; above it, the owner is asked. One question at a time.",
+            "inputSchema": {"type": "object", "properties": {
+                "question": {"type": "string", "description": "One short line."},
+                "detail": {"type": "string", "description": "Background (optional)."},
+                "choices": choices_prop(),
+                "level": level_prop(),
+                "must_ask_reason": must_ask_prop(),
+                "decision": {"type": "string", "description": "What you would do, and why. Needed when the choice is yours."},
+                "effects": {"type": "string", "description": "What the owner would notice if the decision goes ahead (speed, interruptions, cost, anything lost), or \"nothing\"."}
+            }, "required": ["question", "level", "effects"]}
+        }),
     ]
 }
 
 /// `after` on the tools that edit a ticket.
 fn after_edit_prop() -> Value {
     json!({"type": "string", "description": "A ticket (\"T-3\" or \"T-3.1\") that must be Done before this one starts; \"none\" stops it waiting (optional). For a sub-task it must be a sibling."})
+}
+
+fn planned_prop() -> Value {
+    json!({"type": "boolean", "description": "true only when the user has settled this ticket's design with you in this chat, or approved its plan file, and the description holds the result or the file's path. hmux then skips its own planning; after and parking still apply. Never set it for your own idea or while a question to the user is open. For an epic, set it with board_update once its sub-tasks exist (optional)."})
 }
 
 fn ask_agent_tool() -> Value {
@@ -466,7 +521,7 @@ fn review_tools() -> Vec<Value> {
         }),
         json!({
             "name": "review_raise_ticket",
-            "description": "Raise a separate ticket for a real problem outside this ticket's scope. It is parked in the backlog for the owner; this does not change the verdict. The number you may raise is limited, and a title matching an open ticket is skipped.",
+            "description": "Raise a separate ticket for a real problem outside this ticket's scope. It is planned first, then parked in the backlog for the owner; this does not change the verdict. The number you may raise is limited, and a title matching an open ticket is skipped.",
             "inputSchema": {"type": "object", "properties": {
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What is wrong or needs doing."},
@@ -507,7 +562,7 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_create",
-            format!("Create a ticket in Backlog. If it has to wait for another ticket, pass after: it then starts once that one is Done, so never ask the user to come back and say when. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. For a plan, put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover what the ticket builds. A sub-task waits for the previous one unless you pass after or parallel. {SPLIT_RULES}"),
+            format!("Create a ticket in Backlog. If it has to wait for another ticket, pass after: it then starts once that one is Done, so never ask the user to come back and say when. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. For a plan, put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover what the ticket builds. A sub-task waits for the previous one unless you pass after or parallel. hmux plans the ticket before it can start, and asks the user only about decisions above their level. If the user already settled the plan with you, set planned_with_user so it is not planned twice. {SPLIT_RULES}"),
             json!({
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
@@ -515,19 +570,21 @@ fn board_tools() -> Vec<Value> {
                 "kind": {"type": "string", "enum": ["task", "epic"], "description": "task (default) or epic: an epic is split into sub-tasks that a lead agent runs on one shared branch. Sub-tasks cannot be epics."},
                 "parent_id": {"type": "integer", "description": "Make this a sub-task of that open epic (its ticket number). Only epics take sub-tasks, one level deep."},
                 "after": {"type": "string", "description": "A ticket (\"T-3\" or \"T-3.1\") that must be Done before this one starts (optional). For a sub-task it must be a sibling."},
-                "parallel": {"type": "boolean", "description": "Sub-tasks only: true lets it start without waiting for the previous sub-task (optional)."}
+                "parallel": {"type": "boolean", "description": "Sub-tasks only: true lets it start without waiting for the previous sub-task (optional)."},
+                "planned_with_user": planned_prop()
             }),
             &["title"],
         ),
         board_tool(
             "board_update",
-            format!("Change a Backlog ticket's title, description, acceptance criteria or what it starts after. Tickets that have started cannot be edited. {SPLIT_RULES}"),
+            format!("Change a Backlog ticket's title, description, acceptance criteria or what it starts after, or say the user already planned it with you. Tickets that have started cannot be edited. {SPLIT_RULES}"),
             json!({
                 "id": id_prop(),
                 "title": {"type": "string", "description": "New title (optional)."},
                 "description": {"type": "string", "description": "New description (optional)."},
                 "acceptance": {"type": "string", "description": "New acceptance criteria (optional)."},
-                "after": after_edit_prop()
+                "after": after_edit_prop(),
+                "planned_with_user": planned_prop()
             }),
             &["id"],
         ),
@@ -543,7 +600,7 @@ fn board_tools() -> Vec<Value> {
             json!({"id": id_prop(), "text": {"type": "string", "description": "The answer."}}),
             &["id", "text"],
         ),
-        board_tool("board_start", asks("Start a Backlog ticket: an agent begins work on it."), json!({"id": id_prop()}), &["id"]),
+        board_tool("board_start", asks("Start a Backlog ticket: an agent begins work on it. A ticket an agent made cannot be started before its plan is approved."), json!({"id": id_prop()}), &["id"]),
         board_tool(
             "board_resume",
             asks("Resume a blocked ticket's agent, with an optional note for it."),
@@ -699,6 +756,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
             tools.extend(sim_tools());
         }
         return Value::Array(tools);
+    }
+    if has("plan_check") {
+        return Value::Array(plan_check_tools());
     }
     if has("plan") {
         // A planner edits only its own ticket: nothing else.
@@ -942,6 +1002,11 @@ fn request_for(prefix: &str, agent_id: &str, token: &str, name: &str, args: &Val
     let mut args = args.clone();
     if let Some(o) = args.as_object_mut() {
         o.insert("token".into(), json!(token));
+        // A server from an older build never sends this, so hmux knows its
+        // tab reads 10 the old way. Set here so the agent cannot.
+        if matches!(name, "ticket_ask" | "ticket_plan_change") {
+            o.insert("level_scale".into(), json!(LEVEL_SCALE));
+        }
     }
     Request {
         v: PROTOCOL_VERSION,
@@ -1355,7 +1420,7 @@ mod tests {
             assert_eq!(level["type"], "integer", "{name}");
             assert_eq!(
                 (&level["minimum"], &level["maximum"]),
-                (&json!(1), &json!(10))
+                (&json!(1), &json!(LEVEL_SCALE))
             );
             let required = schema["required"].as_array().unwrap();
             assert!(required.contains(&json!("level")), "{name}");
@@ -1474,6 +1539,7 @@ mod tests {
             "plan_add_step",
             "plan_update_step",
             "plan_remove_step",
+            "plan_ask",
         ];
         assert_eq!(names(&listed("lead", "plan")), want);
         // A planner never gets more, whatever else is switched on.
@@ -1497,9 +1563,23 @@ mod tests {
                 "plan_save_steps",
                 "plan_add_step",
                 "plan_update_step",
-                "plan_remove_step"
+                "plan_remove_step",
+                "plan_ask"
             ]
         );
+        let ask = t.iter().find(|t| t["name"] == "plan_ask").unwrap();
+        assert_eq!(
+            ask["inputSchema"]["required"],
+            json!(["question", "level", "effects"])
+        );
+        assert_eq!(ask["inputSchema"]["properties"]["level"], level_prop());
+        assert_eq!(
+            ask["inputSchema"]["properties"]["must_ask_reason"],
+            must_ask_prop()
+        );
+        assert_eq!(ask["inputSchema"]["properties"]["choices"], choices_prop());
+        let check = &listed("lead", "plan_check")[0]["inputSchema"]["properties"]["missed"];
+        assert_eq!(check["items"]["properties"]["choices"], choices_prop());
         let steps = t.iter().find(|t| t["name"] == "plan_save_steps").unwrap();
         assert_eq!(steps["inputSchema"]["required"], json!(["steps"]));
         let item = &steps["inputSchema"]["properties"]["steps"]["items"];
@@ -1513,6 +1593,13 @@ mod tests {
         assert_eq!(design["inputSchema"]["required"], json!(["markdown"]));
         let mock = t.iter().find(|t| t["name"] == "plan_save_mock").unwrap();
         assert_eq!(mock["inputSchema"]["required"], json!(["html"]));
+    }
+
+    #[test]
+    fn plan_check_feature_lists_only_the_verdict() {
+        for f in ["plan_check", "plan_check,tickets,board,plan"] {
+            assert_eq!(names(&listed("lead", f)), ["plan_check_done"], "{f}");
+        }
     }
 
     #[test]
@@ -1645,6 +1732,11 @@ mod tests {
             assert!(!desc(n).contains("Allow"), "{n}");
         }
         assert!(desc("board_create").contains("parked"));
+        for n in ["board_create", "board_update"] {
+            let tool = t.iter().find(|t| t["name"] == n).unwrap();
+            let p = &tool["inputSchema"]["properties"]["planned_with_user"];
+            assert_eq!(p["type"], "boolean", "{n}");
+        }
         // One ticket by default; the split rules travel with every tool that splits.
         let create = desc("board_create");
         assert!(create.contains("One ticket is the default"), "{create}");
@@ -1851,16 +1943,41 @@ mod tests {
     }
 
     #[test]
-    fn the_level_text_defines_10() {
-        let text = "Level 10 is only for: pushing, releasing or publishing; spending money; deleting data outside your own worktree; accepting a security or privacy risk. Picking between mocks is at most 9.";
+    fn the_level_text_comes_from_the_table() {
+        let text = must_ask::scale_text();
         let t = listed("lead", "tickets,planned");
         for name in ["ticket_ask", "ticket_plan_change"] {
             let schema = &t.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
             let level = schema["properties"]["level"]["description"]
                 .as_str()
                 .unwrap();
-            assert!(level.contains(text), "{name}: {level}");
+            assert!(level.contains(&text), "{name}: {level}");
         }
+    }
+
+    #[test]
+    fn must_ask_reason_lists_every_reason() {
+        let keys: Vec<Value> = REASONS.iter().map(|r| json!(r.key)).collect();
+        let t = listed("lead", "tickets,planned");
+        for name in ["ticket_ask", "ticket_plan_change"] {
+            let schema = &t.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+            let reason = &schema["properties"]["must_ask_reason"];
+            assert_eq!(reason["enum"], json!(keys), "{name}");
+            let required = schema["required"].as_array().unwrap();
+            assert!(!required.contains(&json!("must_ask_reason")), "{name}");
+        }
+    }
+
+    #[test]
+    fn questions_carry_the_level_scale() {
+        for name in ["ticket_ask", "ticket_plan_change"] {
+            for args in [json!({"level": 10}), json!({"level": 10, "level_scale": 3})] {
+                let req = request_for("ticket", "a", "t", name, &args);
+                assert_eq!(req.args["level_scale"], json!(LEVEL_SCALE), "{name}");
+            }
+        }
+        let req = request_for("ticket", "a", "t", "ticket_progress", &json!({}));
+        assert!(req.args.get("level_scale").is_none());
     }
 
     #[test]

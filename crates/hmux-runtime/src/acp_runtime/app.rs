@@ -189,6 +189,9 @@ impl<H: Host> AcpSink for AppAcpSink<H> {
         // A turn the owner stopped is not the agent finishing: nothing to nudge.
         if cancelled {
             self.cancel_confirms(agent_id);
+            if let Some(engine) = self.0.ticket_engine() {
+                engine.on_planner_cancelled(agent_id);
+            }
         } else {
             self.ticket_event(agent_id, AgentEvent::TurnEnded);
         }
@@ -198,6 +201,9 @@ impl<H: Host> AcpSink for AppAcpSink<H> {
     }
     fn permission_closed(&self, agent_id: &str) {
         self.ticket_event(agent_id, AgentEvent::PermissionClosed);
+    }
+    fn work_lost(&self, agent_id: &str) {
+        self.ticket_event(agent_id, AgentEvent::WorkLost);
     }
     fn tab_exited(&self, agent_id: &str, error: Option<&str>) {
         self.cancel_confirms(agent_id);

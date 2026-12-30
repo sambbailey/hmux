@@ -139,10 +139,12 @@ mod tests {
     fn sample(ms: u64) -> Usage {
         Usage {
             five_hour: Some(UsageWindow {
+                poll_only: false,
                 pct: 26.0,
                 resets_at: Some(1_764_445_800),
             }),
             seven_day: Some(UsageWindow {
+                poll_only: false,
                 pct: 71.0,
                 resets_at: None,
             }),

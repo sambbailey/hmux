@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, ElementRef, input, output, signal, viewChild } from '@angular/core';
 import { AcpTabState, QuestionContent, QuestionField, QuestionOption } from './api.service';
 import { QuestionForm } from './question-form';
 
@@ -9,14 +9,6 @@ let nextId = 0;
 /** The adapter's optional free-text box under a question: shown as one compact input. */
 const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 'Other';
 
-/** One question, one choice: a pick is the whole answer. */
-const isOneChoice = (card: QuestionCard): boolean => card.fields[0]?.kind === 'single' && card.fields.slice(1).every(isOther);
-
-/** The field an answer typed in the message box fills, when the card is one choice that takes the owner's own words. */
-export function typedAnswerKey(card: QuestionCard): string | null {
-  return isOneChoice(card) ? (card.fields.find(isOther)?.key ?? null) : null;
-}
-
 /**
  * Claude's question (AskUserQuestion, or a simple MCP form) as a card in the
  * chat, one question at a time like Claude Code: tabs name the questions,
@@ -25,30 +17,13 @@ export function typedAnswerKey(card: QuestionCard): string | null {
  * the owner filled (nothing is required); Skip declines. ↑/↓ move between a
  * question's options, Enter goes to the next question (submits on the last).
  * The chevron in the header collapses the card to its header and expands it again.
- * `joined`: it sits in the top of the message box (a ticket's docked chat), and
- * one choice is plain rows that answer on a pick.
  * All text is interpolated, never rendered as HTML.
  */
 @Component({
   selector: 'hmx-question-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (joined() && oneChoice(); as f) {
-      <div class="q-rows" role="group" [attr.aria-label]="'Question from ' + from()" (keydown)="onRowKey($event)">
-        <div class="q-ask">
-          <span>{{ f.description || f.title || card().message }}</span>
-          <button type="button" class="hmx-tb" (click)="skip.emit()">Skip</button>
-        </div>
-        @for (o of options(f); track o.value; let i = $index) {
-          <button type="button" class="q-row" (focus)="focused.set({ key: f.key, value: o.value })" (mouseenter)="focused.set({ key: f.key, value: o.value })" (click)="pick(f, o.value)">
-            <span class="q-n">{{ i + 1 }}</span> <span>{{ o.title }}</span>
-            @if (o.description) { <span class="q-rd">{{ o.description }}</span> }
-          </button>
-        }
-        @if (preview(f); as p) { <pre class="q-preview">{{ p }}</pre> }
-      </div>
-    } @else {
-    <form class="q" [class.joined]="joined()" role="group" [attr.aria-label]="'Question from ' + from()" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
+    <form class="q" role="group" [attr.aria-label]="'Question from ' + from()" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
       <div class="q-head">
         <svg class="q-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>
         <span class="q-head-title">{{ from() }} has a question</span>
@@ -66,7 +41,9 @@ export function typedAnswerKey(card: QuestionCard): string | null {
         </button>
       </div>
       @if (!collapsed()) {
-      <div class="q-body">
+      <div #body class="q-body">
+        @if (error(); as e) { <div class="q-err" role="alert">{{ e }}</div> }
+        @if (mustAsk(); as m) { <div class="q-must">Must ask <span>{{ m }}</span></div> }
         <div class="q-msg">{{ groups().length > 1 ? 'Question ' + (step() + 1) + ' of ' + groups().length : card().message }}</div>
         @for (f of groups()[step()] ?? []; track f.key) {
           <fieldset class="q-field" [class.other]="form.isOther(f)" [attr.data-key]="f.key">
@@ -82,13 +59,13 @@ export function typedAnswerKey(card: QuestionCard): string | null {
                 class="q-text"
                 [value]="form.text(f.key)"
                 (input)="setText(f.key, $event)"
-                [attr.aria-label]="f.title || f.key"
+                [attr.aria-label]="f.title || f.description || card().message || f.key"
                 autocomplete="off"
                 autocorrect="off"
                 autocapitalize="off"
                 spellcheck="false"
                 writingsuggestions="false"
-                [placeholder]="form.isOther(f) ? '' : 'Optional'"
+                [placeholder]="form.isOther(f) ? '' : needsAnswer() ? 'Your answer' : 'Optional'"
               />
             } @else {
               @for (o of options(f); track o.value) {
@@ -119,15 +96,14 @@ export function typedAnswerKey(card: QuestionCard): string | null {
           <button type="button" class="act back" (click)="step.set(step() - 1)">Back</button>
         }
         @if (last()) {
-          <button type="submit" class="act ok">Submit</button>
+          <button type="submit" class="act ok" [disabled]="busy() || !canSend()">Submit</button>
         } @else {
           <button type="button" class="act ok" (click)="next()">Next</button>
         }
-        <button type="button" class="act skip" (click)="skip.emit()">Skip</button>
+        <button type="button" class="act skip" [disabled]="busy()" (click)="skip.emit()">Skip</button>
       </div>
       }
     </form>
-    }
   `,
   styles: `
     /* Sits just above the message box, with a small gap. */
@@ -162,6 +138,9 @@ export function typedAnswerKey(card: QuestionCard): string | null {
     .q-tab[aria-selected='true'] { color: var(--text); background: var(--selected); border-color: var(--border); }
     .q-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .q-body { padding: 10px 12px 12px; }
+    .q-must { margin-bottom: 4px; color: var(--st-needs-you); font-size: calc(11.5px * var(--text-scale, 1)); font-weight: 500; }
+    .q-must span { color: var(--text-3); font-weight: 400; }
+    .q-err { margin-bottom: 4px; color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); }
     .q-msg { color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); overflow-wrap: anywhere; }
     .q-field { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; }
     .q-title { padding: 0; color: var(--text); font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; }
@@ -202,7 +181,8 @@ export function typedAnswerKey(card: QuestionCard): string | null {
       display: inline-flex; align-items: center; gap: 5px; min-height: 24px; padding: 0 8px; border: none; border-radius: 5px;
       background: transparent; color: var(--text); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default;
     }
-    .act:hover { background: var(--hover); }
+    .act:hover:not(:disabled) { background: var(--hover); }
+    .act:disabled { opacity: 0.4; }
     .act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .act.ok::before { content: '✓'; color: var(--st-done); }
     .act.skip::before { content: '✕'; color: var(--st-stopped); font-size: .9em; }
@@ -212,8 +192,12 @@ export function typedAnswerKey(card: QuestionCard): string | null {
 })
 export class QuestionCardComponent {
   readonly card = input.required<QuestionCard>();
-  /** In the top of the message box, not a card of its own. */
-  readonly joined = input(false);
+  /** The label of why it must reach the owner. */
+  readonly mustAsk = input<string | null>(null);
+  /** Nothing to send until something is answered; Skip is there for that. */
+  readonly needsAnswer = input(false);
+  readonly busy = input(false);
+  readonly error = input('');
   /** Who asks: Claude, or one of its subagents by name. */
   readonly from = input('Claude');
   /** Submit: the filled fields only. */
@@ -230,6 +214,7 @@ export class QuestionCardComponent {
   protected readonly step = signal(0);
   /** Folded to just the header so the chat above can be read; answers are kept. */
   protected readonly collapsed = signal(false);
+  private readonly body = viewChild<ElementRef<HTMLElement>>('body');
   protected readonly last = computed(() => this.step() >= this.groups().length - 1);
 
   constructor() {
@@ -241,9 +226,13 @@ export class QuestionCardComponent {
       this.step.set(0);
       this.collapsed.set(false);
     });
+    // Each one is read from its top.
+    effect(() => {
+      this.step();
+      const el = this.body()?.nativeElement;
+      if (el) el.scrollTop = 0;
+    });
   }
-
-  protected readonly oneChoice = computed(() => (isOneChoice(this.card()) ? this.card().fields[0] : null));
 
   protected options(f: QuestionField): QuestionOption[] {
     return f.kind === 'text' ? [] : f.options;
@@ -266,21 +255,11 @@ export class QuestionCardComponent {
     this.step.update((i) => Math.min(i + 1, this.groups().length - 1));
   }
 
+  protected readonly canSend = computed(() => !this.needsAnswer() || this.groups().some((g) => this.form.answered(g)));
+
   protected send(): void {
+    if (this.busy() || !this.canSend()) return;
     this.answer.emit(this.form.content());
-  }
-
-  protected pick(f: QuestionField, value: string): void {
-    this.answer.emit({ [f.key]: value });
-  }
-
-  protected onRowKey(e: KeyboardEvent): void {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    const row = (e.target as HTMLElement).closest('.q-row');
-    if (!row) return;
-    e.preventDefault();
-    const rows = Array.from(row.parentElement!.querySelectorAll<HTMLElement>('.q-row'));
-    rows[rows.indexOf(row as HTMLElement) + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
   }
 
   protected onKey(e: KeyboardEvent): void {

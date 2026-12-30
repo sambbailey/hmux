@@ -1,57 +1,87 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, linkedSignal, output, signal, untracked, viewChild } from '@angular/core';
+import { chipAgent } from '../at-agents';
 import { AgentDto, HmuxApi, TicketDto } from '../api.service';
+import { ChatFooterComponent, openedWith } from '../chat-footer.component';
 import { ChatDrafts, ChatPaneComponent } from '../chat-pane.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
+import { MessageBoxComponent } from '../message-box.component';
 import { WorkspaceStore } from '../workspace-store';
-import { PlanBoxComponent } from './plan-box.component';
+import { BoardService } from './board.service';
 import { plannerOf } from './planning';
 import { TicketBarComponent } from './ticket-bar.component';
 import { TicketEditorService, TicketField } from './ticket-editor.service';
 import { TicketFieldsComponent } from './ticket-fields.component';
+import { labelFor, AUTO_PLAN_WORDS } from './ticket-card.component';
 import { TicketMenuComponent } from './ticket-menu.component';
 import { NEW_TICKET, TicketTabsService } from './ticket-tabs.service';
+import { TicketView, ViewFacts, followView } from './ticket-view';
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-import { labelFor } from './ticket-card.component';
 /**
- * A ticket until it starts, on one page (one-page ticket, frames A to A5): the
- * ticket itself, always editable, with Claude's box under it. Blank, saved,
- * being planned and ready to approve are the same page; only what is written
- * grows. Starting it swaps in the ticket view.
+ * A ticket until it starts, on one page with three views (`ticket-view`): the
+ * first message, the talk with Claude under one line of the ticket, and the
+ * ticket with Claude's box under it. The box and the chat are the same ones
+ * throughout, so changing view loses nothing. Starting it swaps in the ticket view.
  */
 @Component({
   selector: 'hmx-backlog-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ChatPaneComponent, ConfirmDialogComponent, PlanBoxComponent, TicketBarComponent, TicketFieldsComponent, TicketMenuComponent],
+  imports: [ChatFooterComponent, ChatPaneComponent, ConfirmDialogComponent, MessageBoxComponent, NgTemplateOutlet, TicketBarComponent, TicketFieldsComponent, TicketMenuComponent],
   host: { '(keydown)': 'onKey($event)' },
   template: `
     <hmx-ticket-bar [label]="label()" [state]="status()" (closed)="closed.emit()">
       @if (id() !== null) { <hmx-ticket-menu [canQueue]="canQueue()" (queue)="queueForLater()" (remove)="confirmDelete.set(true)" /> }
       <button type="button" class="hmx-gbtn primary" [disabled]="!canStart()" (click)="start()">{{ hasPlan() ? 'Approve and start' : 'Start' }}</button>
     </hmx-ticket-bar>
-    <div class="page">
-      <div class="scroll">
-        <hmx-ticket-fields class="doc" [text]="session().text()" [screenshots]="session().screenshots()" [naming]="naming()" [ticket]="ticket()" [subtasks]="subtasks()"
-          (changed)="edit($event.field, $event.value)" (focused)="onFocus($event)" (screenshotsChange)="session().setScreenshots($event)" (openMock)="openMock()" />
-      </div>
-      <div class="hmx-dock">
-        <div class="in">
-          @if (line(); as l) {
-            <div class="hmx-dockline" [attr.role]="l.kind === 'bad' ? 'alert' : 'status'">
-              @if (l.kind) { <span class="dot" [attr.data-kind]="l.kind"></span> }
-              <span class="t" [title]="l.text">{{ l.text }}</span>
-              @if (l.retry) { <button type="button" class="hmx-tb strong" (click)="tryAgain()">Try again</button> }
-            </div>
-          }
-          @if (agent(); as a) {
-            <hmx-chat-pane #chat layout="dock" [agent]="a" [active]="true" [embedded]="true" [placeholder]="hasPlan() ? 'Ask for a change' : 'Message Claude'" [readyLine]="readyLine()" [foldReply]="editing()"
-              (sent)="messaged()" (draftChange)="unsent.set($event)" />
-          } @else {
-            <hmx-plan-box [ownerKey]="boxKey()" [hasTitle]="hasTitle()" [busy]="opening()" (plan)="plan($event.message, $event.files)" (hasTextChange)="unsent.set($event)" />
+    <ng-template #note>
+      @if (line(); as l) {
+        <div class="hmx-dockline" [class.full]="l.full" [attr.role]="l.kind === 'bad' ? 'alert' : 'status'">
+          @if (l.kind) { <span class="dot" [attr.data-kind]="l.kind"></span> }
+          <span class="t" [title]="l.text">{{ l.text }}</span>
+          @if (l.retry) { <button type="button" class="hmx-tb strong" (click)="tryAgain()">Try again</button> }
+          @if (agent()) {
+            @if (view() === 'ticket') { <button type="button" class="hmx-tb" (click)="ask('planning')">Back to planning</button> }
+            @else if (l.kind === 'ready') { <button type="button" class="hmx-tb strong" (click)="ask('ticket')">Open ticket</button> }
           }
         </div>
-      </div>
+      }
+    </ng-template>
+    <div class="page" [attr.data-view]="view()">
+      @if (view() === 'start') { <h1>What needs to happen?</h1> }
+      @if (view() === 'planning') {
+        <div class="tline" [class.open]="unfolded()">
+          @if (!unfolded()) {
+            <span class="tt" [title]="lineTitle()">{{ lineTitle() }}</span>
+            <span class="checks">{{ checks() }}</span>
+          }
+          <button type="button" class="hmx-tb" [attr.aria-expanded]="unfolded()" (click)="toggleTicket()">{{ unfolded() ? 'Close ticket' : 'Open ticket' }}</button>
+        </div>
+      }
+      @if (view() === 'ticket' || (view() === 'planning' && unfolded())) {
+        <div class="scroll">
+          <hmx-ticket-fields class="doc" [text]="session().text()" [screenshots]="session().screenshots()" [naming]="naming()" [ticket]="ticket()" [subtasks]="subtasks()"
+            (changed)="edit($event.field, $event.value)" (focused)="onField($event)" (screenshotsChange)="session().setScreenshots($event)" (openMock)="openMock()" />
+        </div>
+      }
+      @if (agent(); as a) {
+        <hmx-chat-pane #chat class="talk" [agent]="a" [active]="true" [embedded]="true" [boxOnly]="view() === 'ticket'" [placeholder]="hasPlan() ? 'Ask for a change…' : null"
+          (sent)="messaged()" (draftChange)="onDraft($event)" (scrolledUp)="scrolledUp.set($event)">
+          <ng-container [ngTemplateOutlet]="note" />
+        </hmx-chat-pane>
+      } @else {
+        <div class="talk first">
+          <div class="in">
+            <ng-container [ngTemplateOutlet]="note" />
+            <hmx-message-box #box [ownerKey]="boxKey()" [workspaceId]="workspaceId()" [placeholder]="view() === 'start' ? 'Describe it, paste a screenshot, or type @ to add a file or agent' : 'Or plan it with Claude. Type @ to add a file or agent'"
+              [takesDrops]="takesDrops" [canSendEmpty]="hasTitle() && !opening()" [agentNeedsWords]="!hasText()" [leaveCmdEnter]="true" (sent)="plan($event.text, $event.files)" (draftChange)="onDraft($event)" />
+            <hmx-chat-footer [agent]="null" [voiceKey]="boxKey()" [modes]="false" [held]="held()" (picked)="pick($event.category, $event.value)" />
+            <div class="hint mono">⏎ plan with Claude · ⇧⏎ new line</div>
+            @if (view() === 'start') { <button type="button" class="hmx-tb byhand" (click)="writeMyself()">Write it myself</button> }
+          </div>
+        </div>
+      }
     </div>
     @if (confirmDelete()) {
       <hmx-confirm-dialog [title]="'Delete T-' + id() + '?'" body="It is removed from the board." confirmLabel="Delete" [danger]="true"
@@ -60,14 +90,38 @@ import { labelFor } from './ticket-card.component';
   `,
   styles: `
     :host { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container: ticket / inline-size; }
-    /* A size container: the reply and the chat take at most 40% of it. */
-    .page { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: size; }
+    /* A size container: what opens over the box is measured from the page. */
+    .page { --chat-column: 760px; flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: size; }
+    .page[data-view='start'] { justify-content: center; }
+    h1, .in { box-sizing: border-box; width: 100%; max-width: 800px; margin: 0 auto; padding: 0 20px; }
+    h1 { padding-bottom: 20px; color: var(--text); font-size: calc(22px * var(--text-scale, 1)); font-weight: 600; line-height: 1.3; }
+    .in { position: relative; }
+    /* The lists open over the box, not over the line above it. */
+    hmx-message-box { position: relative; }
+    /* The box is half way down here, so there is less room over it. */
+    [data-view='start'] hmx-message-box { --menu-room: max(120px, 50cqh - 165px); }
+    .tline { flex: none; display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--hairline); background: var(--surface); }
+    .tline.open { border-bottom: 0; }
+    .tline .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; }
+    .checks { flex: none; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .tline .hmx-tb { margin-left: auto; }
     .scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
-    .doc { box-sizing: border-box; width: 100%; max-width: 720px; margin: 0 auto; padding: 40px 20px 32px; }
-    .in { width: 100%; max-width: 720px; box-sizing: border-box; margin: 0 auto; padding: 0 6px; }
+    [data-view='planning'] > .scroll { flex: 0 1 auto; max-height: 50%; border-bottom: 1px solid var(--hairline); background: var(--surface); }
+    .doc { box-sizing: border-box; width: 100%; max-width: 800px; margin: 0 auto; padding: 32px 20px; }
+    [data-view='planning'] .doc { padding-top: 8px; padding-bottom: 24px; }
+    hmx-chat-pane.talk { padding: 0 20px 8px; }
+    .first { flex: none; padding-bottom: 8px; }
+    [data-view='planning'] > .first { margin-top: auto; }
+    .hint { margin-top: 6px; min-height: 26px; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); text-align: right; user-select: none; -webkit-user-select: none; }
+    .byhand { margin: 16px 0 0 -8px; }
+    h1, .tline, .scroll { animation: fade 160ms var(--ease); }
+    @keyframes fade { from { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { h1, .tline, .scroll { animation: none; } }
     @container ticket (max-width: 640px) {
+      h1, .in { padding-left: 12px; padding-right: 12px; }
+      hmx-chat-pane.talk { padding-left: 12px; padding-right: 12px; }
       .doc { padding: 20px 16px 24px; }
-      .in { padding: 0; }
+      .checks { display: none; }
     }
   `,
 })
@@ -77,6 +131,8 @@ export class BacklogPageComponent {
   private readonly tabs = inject(TicketTabsService);
   private readonly editor = inject(TicketEditorService);
   private readonly drafts = inject(ChatDrafts);
+  private readonly board = inject(BoardService);
+  private readonly injector = inject(Injector);
 
   readonly workspaceId = input.required<string>();
   /** 0 while there is no ticket yet. */
@@ -86,8 +142,8 @@ export class BacklogPageComponent {
   /** The bar's close. */
   readonly closed = output<void>();
 
-  private readonly fields = viewChild.required(TicketFieldsComponent);
-  private readonly box = viewChild(PlanBoxComponent);
+  private readonly fields = viewChild(TicketFieldsComponent);
+  private readonly box = viewChild<MessageBoxComponent>('box');
   private readonly chat = viewChild<ChatPaneComponent>('chat');
 
   protected readonly session = computed(() => {
@@ -108,8 +164,21 @@ export class BacklogPageComponent {
   protected readonly opening = signal(false);
   /** Claude's box, whichever is there, holds something unsent. */
   protected readonly unsent = signal(false);
-  /** The owner is in the middle of editing the ticket. */
-  protected readonly editing = signal(false);
+  protected readonly scrolledUp = signal(false);
+  private readonly editing = signal(false);
+  /** The owner chose to write the ticket themselves. */
+  private readonly byHand = signal(false);
+  /** The view the owner asked for; until a message goes out or a turn ends. */
+  private readonly asked = signal<'planning' | 'ticket' | null>(null);
+  /** The ticket's fields are open over the chat. */
+  protected readonly unfolded = signal(false);
+  /** A message is on its way: Claude doesn't show as working yet. */
+  private readonly sending = signal(false);
+  /** What the board's settings open a planner with, and what the owner picked instead. */
+  private readonly defaults = signal<{ model: string | null; effort: string | null }>({ model: null, effort: null });
+  private readonly picks = computed(() => (this.drafts.rev(), this.drafts.picks(this.boxKey())));
+  protected readonly held = computed(() => ({ ...this.defaults(), ...this.picks() }));
+  protected readonly takesDrops = (): boolean => !this.board.visible();
   private readonly acting = signal(false);
   /** The last action's failure. */
   private readonly error = signal('');
@@ -138,9 +207,10 @@ export class BacklogPageComponent {
   protected readonly status = computed(() => {
     if (this.id() === null) return 'New ticket';
     const t = this.ticket();
+    if (t?.autoPlan) return AUTO_PLAN_WORDS[t.autoPlan];
     return t && !t.proposed ? 'Queued' : 'Saved draft';
   });
-  protected readonly canQueue = computed(() => !!this.ticket()?.proposed && !this.hasPlan() && !['running', 'needs_you'].includes(this.agent()?.status ?? ''));
+  protected readonly canQueue = computed(() => !!this.ticket()?.proposed && !this.hasPlan() && !this.busy());
 
   private readonly agents = computed(() => this.store.workspaces().find((w) => w.id === this.workspaceId())?.agents ?? []);
   protected readonly agent = computed<AgentDto | null>(() => {
@@ -153,18 +223,52 @@ export class BacklogPageComponent {
   });
   /** The planning chat on this page, if there is one. */
   readonly chatAgentId = computed(() => this.agent()?.id ?? null);
+  /** Claude is on a turn, or waits for an answer in one. */
+  private readonly busy = computed(() => ['running', 'needs_you'].includes(this.agent()?.status ?? ''));
+  /** Words in the fields; screenshots alone don't make a ticket. */
+  protected readonly hasText = computed(() => Object.values(this.session().text()).some((v) => v.trim()));
+  private readonly facts = computed<ViewFacts>(() => ({
+    hasTicket: this.id() !== null,
+    hasWords: this.hasText() || this.session().screenshots().length > 0,
+    byHand: this.byHand(),
+    opening: this.opening(),
+    planner: this.agent() !== null,
+    working: this.busy() || this.sending(),
+    hasPlan: this.hasPlan(),
+    unsent: this.unsent(),
+    scrolledUp: this.scrolledUp(),
+    editing: this.editing(),
+    asked: this.asked(),
+  }));
+  protected readonly view = linkedSignal<ViewFacts, TicketView>({ source: this.facts, computation: (f, was) => followView(was, f) });
+  protected readonly lineTitle = computed(() => (this.naming() ? '' : this.session().text().title.trim()) || 'Naming…');
+  protected readonly checks = computed(() => {
+    const n = this.session().text().acceptance.split('\n').filter((l) => l.trim()).length;
+    return n === 0 ? 'No checks yet' : n === 1 ? '1 check' : `${n} checks`;
+  });
   protected readonly canStart = computed(() => this.hasTitle() && !this.acting() && !this.opening() && !this.queued() && this.agent()?.status !== 'running');
 
-  /** What went wrong or is under way; with a chat below, waiting for a slot reads on its own line. */
-  protected readonly line = computed<{ kind: 'run' | 'bad' | ''; text: string; retry: boolean } | null>(() => {
+  /** What went wrong or is under way, and how the plan stands. */
+  protected readonly line = computed<{ kind: 'run' | 'ask' | 'ready' | 'bad' | ''; text: string; retry: boolean; full?: boolean } | null>(() => {
     const s = this.session();
     if (s.state() === 'failed') return { kind: 'bad', text: s.error(), retry: true };
     if (this.opening()) return { kind: 'run', text: 'Starting Claude', retry: false };
     if (this.planFailed()) return { kind: 'bad', text: 'Claude couldn’t start. Your ticket is saved.', retry: true };
     if (this.error()) return { kind: 'bad', text: this.error(), retry: false };
-    return this.queued() && !this.agent() ? { kind: '', text: this.queued(), retry: false } : null;
+    if (this.queued()) return { kind: '', text: this.queued(), retry: false };
+    const t = this.ticket();
+    const a = this.agent();
+    const asking = t?.autoPlan === 'asking';
+    // The chat's card has the planner's question. Without the chat, only the page can say it.
+    if (!a) return asking && t.autoPlanQuestion ? { kind: 'ask', text: t.autoPlanQuestion, retry: false, full: true } : null;
+    if (asking && !this.sending()) return this.view() === 'ticket' ? { kind: 'ask', text: 'Claude has a question', retry: false } : null;
+    if (this.busy() || this.sending()) {
+      // The chat says so itself where it shows.
+      if (this.view() !== 'ticket') return null;
+      return a.status === 'needs_you' ? { kind: 'ask', text: 'Claude has a question', retry: false } : { kind: 'run', text: 'Claude is working', retry: false };
+    }
+    return this.hasPlan() ? { kind: 'ready', text: 'Plan ready', retry: false } : null;
   });
-  protected readonly readyLine = computed(() => this.queued() || (this.hasPlan() ? 'Plan ready' : ''));
 
   constructor() {
     effect(() => {
@@ -176,6 +280,23 @@ export class BacklogPageComponent {
       const ws = this.workspaceId();
       const id = this.id();
       untracked(() => void this.load(ws, id));
+    });
+    effect(() => {
+      const ws = this.workspaceId();
+      const text = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+      this.api.boardConfigGet(ws).then(({ effective: c }) => this.defaults.set({ model: text(c['planner_model']), effort: text(c['planner_effort']) }), () => {});
+    });
+    // Claude is at it, or done: what was asked for before that no longer holds.
+    let wasBusy = false;
+    effect(() => {
+      const busy = this.busy();
+      if (busy) this.sending.set(false);
+      else if (wasBusy) this.asked.set(null);
+      wasBusy = busy;
+    });
+    // WebKit sends no blur for a field that is taken away with the caret in it.
+    effect(() => {
+      if (!this.fields()) untracked(() => this.onField(null));
     });
     // Opened to plan (⌘K): plan, once it's known there is no planner yet.
     effect(() => {
@@ -190,10 +311,9 @@ export class BacklogPageComponent {
     const off = this.api.onBoardChanged((e) => {
       if (e.workspaceId === this.workspaceId()) void this.load(this.workspaceId(), this.id());
     });
-    const injector = inject(Injector);
     afterNextRender(() => {
-      if (this.ticketId() === NEW_TICKET && !this.opening()) this.fields().focusTitle();
-    }, { injector });
+      if (this.ticketId() === NEW_TICKET && !this.opening()) this.focusTitle();
+    });
     inject(DestroyRef).onDestroy(() => {
       void off.then((f) => f());
       // Off screen: nothing holds the caret, and what's typed is saved.
@@ -201,8 +321,50 @@ export class BacklogPageComponent {
     });
   }
 
+  /** The caret where writing starts: the title, or the message box while there is none. */
   focusTitle(): void {
-    this.fields().focusTitle();
+    const fields = this.fields();
+    if (fields) fields.focusTitle();
+    else this.focusTalk();
+  }
+
+  private focusTalk(): void {
+    (this.chat() ?? this.box())?.focus();
+  }
+
+  private afterRender(fn: () => void): void {
+    afterNextRender(fn, { injector: this.injector });
+  }
+
+  /** Open ticket, once there is a plan, or Back to planning. */
+  protected ask(view: 'planning' | 'ticket'): void {
+    this.asked.set(view);
+    this.unfolded.set(false);
+    this.afterRender(() => this.focusTalk());
+  }
+
+  /** The ticket line's button. Before there is a plan the ticket opens over the chat. */
+  protected toggleTicket(): void {
+    if (this.hasPlan() && !this.unfolded()) this.ask('ticket');
+    else this.unfolded.update((v) => !v);
+  }
+
+  /** From the first message to the fields, taking along what was said. */
+  protected writeMyself(): void {
+    const { text, files } = this.box()!.take();
+    this.byHand.set(true);
+    if (text || files.length) this.editor.keepMessage(this.workspaceId(), this.id() ?? NEW_TICKET, text, files);
+    this.afterRender(() => this.fields()?.focusTitle());
+  }
+
+  protected pick(category: 'model' | 'thought_level', value: string): void {
+    this.drafts.setPicks(this.boxKey(), { ...this.picks(), [category === 'model' ? 'model' : 'effort']: value });
+  }
+
+  protected onDraft(unsent: boolean): void {
+    this.unsent.set(unsent);
+    // Typed on, or it came back.
+    if (unsent) this.sending.set(false);
   }
 
   private async load(ws: string, id: number | null): Promise<void> {
@@ -221,16 +383,15 @@ export class BacklogPageComponent {
     }
   }
 
-  protected edit(field: TicketField, value: string): void {
-    this.session().set(field, value);
-    this.editing.set(true);
-    this.queued.set('');
-    this.error.set('');
+  protected onField(field: TicketField | null): void {
+    this.editing.set(field !== null);
+    this.session().focus(field);
   }
 
-  protected onFocus(field: TicketField | null): void {
-    this.session().focus(field);
-    if (field === null) this.editing.set(false);
+  protected edit(field: TicketField, value: string): void {
+    this.session().set(field, value);
+    this.queued.set('');
+    this.error.set('');
   }
 
   private planFromBox(): void {
@@ -241,39 +402,42 @@ export class BacklogPageComponent {
   /** Save the ticket, open Claude on it, then send the message, unless it became the ticket. */
   protected async plan(message: string, files: string[]): Promise<void> {
     const s = this.session();
-    const words = Object.values(s.text()).some((v) => v.trim());
-    if (this.opening() || (!words && !message)) return;
+    const words = this.hasText();
+    if (this.opening() || (!words && !message && files.every((f) => chipAgent(f)))) return;
     const ws = this.workspaceId();
     const key = this.boxKey();
     const wasBrief = s.id() === null && !words;
+    this.box()?.cutVoice();
     this.opening.set(true);
     this.planFailed.set(false);
     this.error.set('');
     this.queued.set('');
     // Only what went: the owner may be typing the next thing already.
-    const sent = (): void => {
+    const sent = (gone: string[]): void => {
       const now = this.drafts.get(key).trim();
       this.drafts.set(key, now.startsWith(message) ? now.slice(message.length).trimStart() : now);
-      this.drafts.setFiles(key, this.drafts.files(key).filter((f) => !files.includes(f)));
+      this.drafts.setFiles(key, this.drafts.files(key).filter((f) => !gone.includes(f)));
     };
     try {
       const id = await s.createForPlan(message, files);
       if (wasBrief) {
         this.stopgap.set(s.text().title);
-        sent();
+        // The agents stay until Claude is there to get them.
+        sent(files.filter((f) => !chipAgent(f)));
       }
-      const planner = await this.api.ticketPlanOpen(ws, id);
-      if (!wasBrief && (message || files.length)) {
-        await this.api.acpPrompt(planner, message, files).catch(() => {
-          // Claude is there but didn't take it: it waits in the chat box.
-          this.drafts.set(planner, message);
-          this.drafts.setFiles(planner, files);
-        });
-        sent();
-      }
+      // Nothing to say but files and agents: Claude gets them with the ticket, not after its first turn.
+      const text = wasBrief ? '' : message;
+      const rest = wasBrief ? files.filter((f) => chipAgent(f)) : files;
+      const first = text ? null : await this.copies({ workspaceId: ws }, rest).catch(() => null);
+      const extra = { ...this.picks(), ...(first?.files.length ? { files: first.files } : {}) };
+      const planner = await (Object.keys(extra).length ? this.api.ticketPlanOpen(ws, id, extra) : this.api.ticketPlanOpen(ws, id));
+      openedWith(planner, this.held());
+      if (text) {
+        await this.copies({ agentId: planner }, rest).then(({ files: real, mentions = [] }) => (mentions.length ? this.api.acpPrompt(planner, text, real, mentions) : this.api.acpPrompt(planner, text, real))).catch(() => this.leave(planner, text, rest));
+      } else if (!first) this.leave(planner, '', rest);
+      if (text || rest.length) sent(files);
       // What was typed while Claude started goes on in the chat box, which takes over now.
-      const rest = [this.drafts.get(planner), this.drafts.get(key)].filter(Boolean).join('\n\n');
-      this.drafts.set(planner, rest);
+      this.drafts.set(planner, [this.drafts.get(planner), this.drafts.get(key)].filter(Boolean).join('\n\n'));
       this.drafts.setFiles(planner, [...this.drafts.files(planner), ...this.drafts.files(key)]);
       this.drafts.set(key, '');
       this.drafts.setFiles(key, []);
@@ -285,6 +449,27 @@ export class BacklogPageComponent {
     }
   }
 
+  /** Claude is there but didn't take it: it waits in the chat box. */
+  private leave(planner: string, text: string, files: string[]): void {
+    this.drafts.set(planner, text);
+    this.drafts.setFiles(planner, files);
+  }
+
+  /** The files to send for these chips, each agent as a copy of its chat. */
+  private async copies(to: { agentId: string } | { workspaceId: string }, chips: string[]): Promise<{ files: string[]; mentions?: string[] }> {
+    const files: string[] = [];
+    const mentions: string[] = [];
+    for (const f of chips) {
+      const a = chipAgent(f);
+      if (a) mentions.push(a.id);
+      files.push(!a ? f : await this.api.chatCopy(to, a.id, a.name).catch((e: unknown) => {
+        this.error.set(`Couldn’t read ${a.name}’s chat`);
+        throw e;
+      }));
+    }
+    return { files, ...(mentions.length ? { mentions } : {}) };
+  }
+
   protected tryAgain(): void {
     if (this.planFailed()) this.planFromBox();
     else void this.session().flush();
@@ -294,7 +479,12 @@ export class BacklogPageComponent {
   protected messaged(): void {
     const id = this.id();
     this.queued.set('');
-    if (id !== null && this.ticket()?.proposed === false) void this.api.ticketPark(this.workspaceId(), id).catch(() => {});
+    this.error.set('');
+    this.asked.set(null);
+    if (!this.busy()) this.sending.set(true);
+    // An answer to the planner is not a takeover: the ticket stays queued.
+    const t = this.ticket();
+    if (id !== null && t?.proposed === false && t.autoPlan !== 'asking') void this.api.ticketPark(this.workspaceId(), id).catch(() => {});
   }
 
   private async act(fn: (ws: string, id: number) => Promise<string | null | void>): Promise<void> {
@@ -322,10 +512,7 @@ export class BacklogPageComponent {
   private keepUnsent(): void {
     const id = this.id() ?? NEW_TICKET;
     if (!this.unsent()) return;
-    const key = this.boxKey();
-    const { text, files } = this.agent() ? this.chat()!.takeDraft() : { text: this.drafts.get(key).trim(), files: this.drafts.files(key) };
-    this.drafts.set(key, '');
-    this.drafts.setFiles(key, []);
+    const { text, files } = (this.agent() ? this.chat()!.takeDraft() : this.box()?.take()) ?? { text: '', files: [] };
     this.editor.keepMessage(this.workspaceId(), id, text, files);
   }
 
@@ -352,6 +539,13 @@ export class BacklogPageComponent {
 
   /** ⌘↵ presses the primary button from anywhere on the page, but never over an unsent message. */
   protected onKey(e: KeyboardEvent): void {
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && this.view() === 'planning' && this.unfolded() && (e.target as Element).closest('.tline, .scroll')) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.unfolded.set(false);
+      this.afterRender(() => this.focusTalk());
+      return;
+    }
     if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || this.confirmDelete()) return;
     e.preventDefault();
     if (!this.unsent()) this.start();

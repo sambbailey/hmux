@@ -390,6 +390,7 @@ impl AcpRuntime {
             };
             let card_open = matches!(state, AcpTabState::Permission { .. });
             self.set_state(agent_id, tab, state);
+            self.pick_up_work(agent_id, tab);
             if card_open && tab.parent.is_none() {
                 // The replay stayed quiet about it: it is still open, and news now.
                 self.effect(Effect::Ticket(TicketNote::PermissionOpened(

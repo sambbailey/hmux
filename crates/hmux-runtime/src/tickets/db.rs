@@ -3,13 +3,16 @@
 //! also appends `ticket_events` rows.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde_json::Value;
 
+use super::autoplan::{AutoPlan, Phase};
+#[cfg(test)]
+use super::autoplan::{PlanChoice, PlanQuestion};
 use super::proof::{Criterion, ProofReport};
 use super::proof_replay::Submission;
 use super::trigger::{Fired, Trigger, TriggerInput};
@@ -206,6 +209,20 @@ CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
     );
     CREATE INDEX ticket_merges_ticket ON ticket_merges (project_id, ticket_id);",
     "ALTER TABLE ticket_runs ADD COLUMN recoveries TEXT NOT NULL DEFAULT '{}';",
+    "ALTER TABLE ticket_runs ADD COLUMN level_scale INTEGER NOT NULL DEFAULT 10;",
+    "CREATE TABLE ticket_autoplans (
+        project_id     TEXT NOT NULL,
+        ticket_id      INTEGER NOT NULL,
+        phase          TEXT NOT NULL,
+        attempts       INTEGER NOT NULL DEFAULT 0,
+        chat           TEXT,
+        question       TEXT,
+        checker        TEXT,
+        checks         INTEGER NOT NULL DEFAULT 0,
+        check_failures INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (project_id, ticket_id)
+    );",
+    "ALTER TABLE ticket_autoplans ADD COLUMN asks TEXT NOT NULL DEFAULT '[]';",
     "ALTER TABLE ticket_runs ADD COLUMN proof_agent_id TEXT;
     ALTER TABLE ticket_runs ADD COLUMN proof_rounds INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE ticket_runs ADD COLUMN proved_sha TEXT;
@@ -227,6 +244,44 @@ CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
     CREATE INDEX ticket_proofs_ticket ON ticket_proofs (project_id, ticket_id);",
 ];
 
+const AUTO_PLAN_COLS: &str =
+    "phase, attempts, chat, question, checker, checks, check_failures, asks";
+
+fn auto_plan_row(r: &rusqlite::Row) -> rusqlite::Result<AutoPlan> {
+    Ok(AutoPlan {
+        phase: Phase::parse(&r.get::<_, String>(0)?),
+        attempts: r.get(1)?,
+        chat: r.get(2)?,
+        question: r.get(3)?,
+        checker: r.get(4)?,
+        checks: r.get(5)?,
+        check_failures: r.get(6)?,
+        asks: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
+    })
+}
+
+fn write_auto_plan(conn: &Connection, project: &str, id: u32, a: &AutoPlan) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT OR REPLACE INTO ticket_autoplans (project_id, ticket_id, {AUTO_PLAN_COLS}) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+        ),
+        params![
+            project,
+            id,
+            a.phase.as_str(),
+            a.attempts,
+            a.chat,
+            a.question,
+            a.checker,
+            a.checks,
+            a.check_failures,
+            serde_json::to_string(&a.asks)?
+        ],
+    )?;
+    Ok(())
+}
+
 /// `board_config.project_id` value for the global defaults row.
 const GLOBAL_CONFIG_KEY: &str = "";
 
@@ -236,7 +291,7 @@ const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
-     reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts, submitted_sha, recoveries, \
+     reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts, submitted_sha, recoveries, level_scale, \
      proof_agent_id, proof_rounds, proved_sha";
 
 const TRIGGER_COLS: &str = "id, project_id, name, spec, description, acceptance, enabled, \
@@ -382,9 +437,10 @@ fn row_run(r: &Row) -> rusqlite::Result<Run> {
         conflict_attempts: r.get(18)?,
         submitted_sha: r.get(19)?,
         recoveries: serde_json::from_str(&r.get::<_, String>(20)?).unwrap_or_default(),
-        proof_agent_id: r.get(21)?,
-        proof_rounds: r.get(22)?,
-        proved_sha: r.get(23)?,
+        level_scale: r.get(21)?,
+        proof_agent_id: r.get(22)?,
+        proof_rounds: r.get(23)?,
+        proved_sha: r.get(24)?,
     })
 }
 
@@ -395,7 +451,7 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
          nudges = ?10, check_failures = ?11, created_count = ?12, reviewed_sha = ?13, \
          review_rounds = ?14, review_agent_id = ?15, review_raised = ?16, \
          conflict_attempts = ?17, submitted_sha = ?18, recoveries = ?19, \
-         proof_agent_id = ?20, proof_rounds = ?21, proved_sha = ?22 \
+         level_scale = ?20, proof_agent_id = ?21, proof_rounds = ?22, proved_sha = ?23 \
          WHERE id = ?1",
         params![
             run.id,
@@ -417,6 +473,7 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
             run.conflict_attempts,
             run.submitted_sha,
             serde_json::to_string(&run.recoveries)?,
+            run.level_scale,
             run.proof_agent_id,
             run.proof_rounds,
             run.proved_sha
@@ -933,6 +990,10 @@ impl Db {
             "DELETE FROM ticket_plans WHERE project_id = ?1 AND ticket_id = ?2",
             params![project, id],
         )?;
+        tx.execute(
+            "DELETE FROM ticket_autoplans WHERE project_id = ?1 AND ticket_id = ?2",
+            params![project, id],
+        )?;
         // Whatever waited for it now waits for what it waited for, so
         // deleting a link does not start the rest of a chain early.
         tx.execute(
@@ -955,8 +1016,8 @@ impl Db {
             "INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, worktree_path, \
              base_sha, config_json, started_ms, ended_ms, outcome, nudges, check_failures, \
              created_count, reviewed_sha, review_rounds, review_agent_id, review_raised, \
-             conflict_attempts, submitted_sha, recoveries) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+             conflict_attempts, submitted_sha, recoveries, level_scale) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 run.project_id,
                 run.ticket_id,
@@ -977,7 +1038,8 @@ impl Db {
                 run.review_raised,
                 run.conflict_attempts,
                 run.submitted_sha,
-                serde_json::to_string(&run.recoveries)?
+                serde_json::to_string(&run.recoveries)?,
+            run.level_scale,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -1196,6 +1258,57 @@ impl Db {
             params![project, ticket],
         )?;
         Ok(())
+    }
+
+    pub fn auto_plan(&self, project: &str, id: u32) -> Result<Option<AutoPlan>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {AUTO_PLAN_COLS} FROM ticket_autoplans \
+                     WHERE project_id = ?1 AND ticket_id = ?2"
+                ),
+                params![project, id],
+                auto_plan_row,
+            )
+            .optional()?)
+    }
+
+    pub fn auto_plans(&self, project: &str) -> Result<HashMap<u32, AutoPlan>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {AUTO_PLAN_COLS}, ticket_id FROM ticket_autoplans WHERE project_id = ?1"
+        ))?;
+        let rows = stmt.query_map([project], |r| Ok((r.get(8)?, auto_plan_row(r)?)))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    pub fn set_auto_plan(&mut self, project: &str, id: u32, a: &AutoPlan) -> Result<()> {
+        write_auto_plan(&self.conn, project, id, a)
+    }
+
+    /// The ticket `agent` is checking the plan of: `(project, ticket)`.
+    pub fn auto_plan_by_checker(&self, agent: &str) -> Result<Option<(String, u32)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT project_id, ticket_id FROM ticket_autoplans WHERE checker = ?1",
+                [agent],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// The chat that was making these epics is done: they can be planned.
+    /// Returns the projects touched.
+    pub fn release_auto_plan_chat(&mut self, chat: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "UPDATE ticket_autoplans SET chat = NULL WHERE chat = ?1 RETURNING project_id",
+        )?;
+        let rows = stmt.query_map([chat], |r| r.get::<_, String>(0))?;
+        let mut projects = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        projects.sort();
+        projects.dedup();
+        Ok(projects)
     }
 
     pub fn run_by_review_agent(&self, agent_id: &str) -> Result<Option<Run>> {
@@ -1642,6 +1755,7 @@ mod tests {
     use crate::tickets::proof::{CriterionResult, ProofOutcome};
     use crate::tickets::trigger::Schedule;
     use crate::tickets::StepStatus;
+    use hmux_core::must_ask::{LEVEL_SCALE, OLD_LEVEL_SCALE};
     use serde_json::json;
 
     fn nt(title: &str) -> NewTicket {
@@ -1771,6 +1885,90 @@ mod tests {
     }
 
     #[test]
+    fn auto_plan_round_trips_every_phase() {
+        let mut db = Db::open_in_memory().unwrap();
+        let t = db.create_ticket("A", nt("one"), 1).unwrap();
+        assert_eq!(db.auto_plan("A", t.id).unwrap(), None);
+        for phase in Phase::ALL {
+            let a = AutoPlan {
+                phase,
+                attempts: 1,
+                chat: Some("c".into()),
+                question: Some("q".into()),
+                checker: Some("k".into()),
+                checks: 2,
+                check_failures: 1,
+                asks: vec![PlanQuestion {
+                    question: "q".into(),
+                    detail: "d".into(),
+                    choices: vec![PlanChoice {
+                        name: "a".into(),
+                        line: "l".into(),
+                    }],
+                }],
+            };
+            db.set_auto_plan("A", t.id, &a).unwrap();
+            assert_eq!(db.auto_plan("A", t.id).unwrap(), Some(a.clone()));
+            assert_eq!(db.auto_plans("A").unwrap().get(&t.id), Some(&a));
+        }
+        db.exec("UPDATE ticket_autoplans SET phase = 'from_the_future'");
+        assert_eq!(
+            db.auto_plan("A", t.id).unwrap().unwrap().phase,
+            Phase::Manual
+        );
+    }
+
+    #[test]
+    fn auto_plan_row_goes_with_its_ticket() {
+        let mut db = Db::open_in_memory().unwrap();
+        let t = db.create_ticket("A", nt("one"), 1).unwrap();
+        db.set_auto_plan("A", t.id, &AutoPlan::new(Phase::Queued))
+            .unwrap();
+        db.delete_ticket("A", t.id, 2).unwrap();
+        assert_eq!(db.auto_plan("A", t.id).unwrap(), None);
+    }
+
+    #[test]
+    fn auto_plan_chat_release_clears_only_its_rows() {
+        let mut db = Db::open_in_memory().unwrap();
+        for (p, chat) in [("A", "c1"), ("A", "c2"), ("B", "c1")] {
+            let id = db.create_ticket(p, nt("e"), 1).unwrap().id;
+            let a = AutoPlan {
+                chat: Some(chat.into()),
+                ..AutoPlan::new(Phase::Queued)
+            };
+            db.set_auto_plan(p, id, &a).unwrap();
+        }
+        assert_eq!(db.release_auto_plan_chat("c1").unwrap(), ["A", "B"]);
+        assert_eq!(db.auto_plan("A", 1).unwrap().unwrap().chat, None);
+        assert_eq!(
+            db.auto_plan("A", 2).unwrap().unwrap().chat.as_deref(),
+            Some("c2")
+        );
+    }
+
+    #[test]
+    fn auto_plan_table_reaches_an_older_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            for m in &MIGRATIONS[..MIGRATIONS.len() - 2] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [(MIGRATIONS.len() - 2) as i64],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        assert!(db.auto_plans("A").unwrap().is_empty());
+    }
+
+    #[test]
     fn plan_agent_round_trips() {
         let mut db = Db::open_in_memory().unwrap();
         let t = db.create_ticket("A", nt("one"), 1).unwrap();
@@ -1875,6 +2073,7 @@ mod tests {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            level_scale: hmux_core::must_ask::LEVEL_SCALE,
             proof_agent_id: None,
             proof_rounds: 0,
             proved_sha: None,
@@ -2171,6 +2370,7 @@ mod tests {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            level_scale: hmux_core::must_ask::LEVEL_SCALE,
             proof_agent_id: None,
             proof_rounds: 0,
             proved_sha: None,
@@ -2479,6 +2679,7 @@ mod tests {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            level_scale: hmux_core::must_ask::LEVEL_SCALE,
             proof_agent_id: None,
             proof_rounds: 0,
             proved_sha: None,
@@ -2789,5 +2990,55 @@ mod tests {
         assert_eq!(ids(db.all_triggers().unwrap()), vec![good]);
         assert_eq!(ids(db.triggers("A").unwrap()), vec![good]);
         assert_eq!(*db.bad_triggers.borrow(), HashSet::from([bad]));
+    }
+
+    #[test]
+    fn level_scale_round_trips() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let mut run = run_for("A", 1, "tab1");
+        run.id = db.insert_run(&run).unwrap();
+        assert_eq!(
+            db.active_run("A", 1).unwrap().unwrap().level_scale,
+            LEVEL_SCALE
+        );
+        run.nudges = 1;
+        db.update_run(&run).unwrap();
+        assert_eq!(db.active_run("A", 1).unwrap().unwrap(), run);
+    }
+
+    #[test]
+    fn a_run_from_before_has_the_old_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            let added = MIGRATIONS
+                .iter()
+                .position(|m| m.contains("level_scale"))
+                .unwrap();
+            for m in &MIGRATIONS[..added] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [added as i64],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, \
+                 worktree_path, base_sha, config_json, started_ms, nudges, check_failures, created_count) \
+                 VALUES ('A', 1, 'tab1', 'b', '/tmp/w', 'abc', '{}', 5, 0, 0, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        assert_eq!(
+            db.active_run("A", 1).unwrap().unwrap().level_scale,
+            OLD_LEVEL_SCALE
+        );
     }
 }

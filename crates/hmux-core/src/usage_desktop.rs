@@ -50,6 +50,7 @@ pub fn read_desktop_usage(
     let window = |key: &str, prev: Option<&UsageWindow>| {
         let pct = number(u.get(key)?)?.clamp(0.0, 100.0);
         Some(UsageWindow {
+            poll_only: false,
             pct,
             resets_at: prev.and_then(|w| w.resets_at),
         })
@@ -89,10 +90,12 @@ mod tests {
     fn prev() -> Usage {
         Usage {
             five_hour: Some(UsageWindow {
+                poll_only: false,
                 pct: 1.0,
                 resets_at: Some(1_796_043_600),
             }),
             seven_day: Some(UsageWindow {
+                poll_only: false,
                 pct: 2.0,
                 resets_at: Some(1_796_151_599),
             }),
@@ -114,6 +117,7 @@ mod tests {
         assert_eq!(
             r.usage.five_hour,
             Some(UsageWindow {
+                poll_only: false,
                 pct: 17.0,
                 resets_at: None
             })
@@ -121,6 +125,7 @@ mod tests {
         assert_eq!(
             r.usage.seven_day,
             Some(UsageWindow {
+                poll_only: false,
                 pct: 71.0,
                 resets_at: None
             })
@@ -163,6 +168,7 @@ mod tests {
         assert_eq!(
             r.usage.five_hour,
             Some(UsageWindow {
+                poll_only: false,
                 pct: 17.0,
                 resets_at: Some(1_796_043_600)
             })
@@ -170,6 +176,7 @@ mod tests {
         assert_eq!(
             r.usage.seven_day,
             Some(UsageWindow {
+                poll_only: false,
                 pct: 71.0,
                 resets_at: Some(1_796_151_599)
             })

@@ -957,6 +957,8 @@ export interface PlanChangeDto {
   after: PlanStepDto;
 }
 export type PlanStage = 'talk' | 'design' | 'plan' | 'approve' | 'approved';
+export type AutoPlanState = 'queued' | 'planning' | 'asking' | 'ready' | 'failed';
+
 export interface TicketDto {
   id: number;
   title: string;
@@ -1035,6 +1037,10 @@ export interface TicketDto {
   planStage: PlanStage;
   /** Made by Plan it with Claude and not renamed yet: the title is a stopgap, shown as "Naming…". */
   naming?: boolean;
+  /** Backlog only: where hmux's own planning stands; null or absent otherwise. */
+  autoPlan?: AutoPlanState | null;
+  /** What the planner asked, while `autoPlan` is `asking`. */
+  autoPlanQuestion?: string | null;
 }
 export interface BoardDto {
   isGit: boolean;
@@ -1086,6 +1092,16 @@ export interface OpenAskDto {
   approval: boolean;
   /** Absent from a server that predates options. */
   options?: AskOptionDto[];
+  /** The label of why it must reach the owner. Absent from an older server. */
+  mustAsk?: string | null;
+  /** A planner's questions, for its card. Empty for a building agent's; absent from an older server. */
+  plan?: PlanQuestionDto[];
+}
+/** One question of a planner's, with the answers to pick from (none: in the owner's own words). */
+export interface PlanQuestionDto {
+  question: string;
+  detail: string;
+  choices: { name: string; line: string }[];
 }
 export type StopKind =
   | 'question'
@@ -1226,6 +1242,8 @@ export interface BoardConfigDto {
   effective: Record<string, unknown>;
   /** Keys set at this level (the rest are inherited). */
   overridden: string[];
+  /** Which questions always come to the owner. Absent from an older server. */
+  mustAskNote?: string;
 }
 /** Rejection payload of `board_config_set`. */
 export interface BoardConfigErrors {
@@ -1909,13 +1927,13 @@ export class HmuxApi {
   filesList(workspaceId: string, dir: string): Promise<FileEntryDto[]> {
     return this.t.call<FileEntryDto[]>('files_list', { workspaceId, dir });
   }
-  /** Folders and files under the folder the agent works in, best match first (what follows an `@`). */
-  filesSearch(agentId: string, query: string): Promise<FoundFileDto[]> {
-    return this.t.call<FoundFileDto[]>('files_search', { agentId, query });
+  /** Folders and files under the folder the agent works in, or the workspace's, best match first (what follows an `@`). */
+  filesSearch(from: { agentId: string } | { workspaceId: string }, query: string): Promise<FoundFileDto[]> {
+    return this.t.call<FoundFileDto[]>('files_search', { ...from, query });
   }
-  /** Save a copy of agent `of`'s chat as a file called `name`, for a message to `agentId`; its path. */
-  chatCopy(agentId: string, of: string, name: string): Promise<string> {
-    return this.t.call<string>('chat_copy', { agentId, of, name });
+  /** Save a copy of agent `of`'s chat as a file called `name`, for a message to an agent, or to one that isn't open yet in a workspace; its path. */
+  chatCopy(to: { agentId: string } | { workspaceId: string }, of: string, name: string): Promise<string> {
+    return this.t.call<string>('chat_copy', { ...to, of, name });
   }
   fileRead(workspaceId: string, path: string): Promise<FileTextDto> {
     return this.t.call<FileTextDto>('file_read', { workspaceId, path });
@@ -2118,9 +2136,9 @@ export class HmuxApi {
   ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string; screenshots?: string[] }): Promise<void> {
     return this.t.call<void>('ticket_update', { workspaceId, id, ...fields });
   }
-  /** Open (or reuse) a Backlog ticket's planning chat; resolves to its agent id. */
-  ticketPlanOpen(workspaceId: string, id: number): Promise<string> {
-    return this.t.call<string>('ticket_plan_open', { workspaceId, id });
+  /** Open (or reuse) a Backlog ticket's planning chat; resolves to its agent id. `first`: the model and effort of a planner this opens, and what its first turn gets besides the ticket. */
+  ticketPlanOpen(workspaceId: string, id: number, first: { model?: string; effort?: string; files?: string[] } = {}): Promise<string> {
+    return this.t.call<string>('ticket_plan_open', { workspaceId, id, ...first });
   }
   /** Undo one change the planning chat made (a `plan_edit` or `plan_subtask` event). */
   ticketPlanUndo(workspaceId: string, id: number, event: number): Promise<void> {

@@ -129,6 +129,8 @@ pub struct LocalTime {
 }
 
 /// `(title, body)`: "Claude usage 92%", "Session resets 21:50".
+/// The app knows a remote's usage alert by its title (`USAGE_ALERT` in
+/// `ui/src/app/transport-routing.ts`): change both.
 pub fn text(a: &RedAlert, now_secs: u64, local: impl Fn(u64) -> LocalTime) -> (String, String) {
     let name = match a.window {
         WindowKind::Session => "Session",
@@ -142,6 +144,7 @@ pub fn text(a: &RedAlert, now_secs: u64, local: impl Fn(u64) -> LocalTime) -> (S
 }
 
 /// `(title, body)`: "Claude session running out", "Runs out ~14:15, resets 15:30".
+/// The app knows these titles too, see [`text`].
 pub fn run_out_text(
     out: &RunOut,
     now_secs: u64,
@@ -190,7 +193,11 @@ mod tests {
     const NOW: u64 = 1_000_000;
 
     fn u(five: Option<(f64, Option<u64>)>, week: Option<(f64, Option<u64>)>) -> Usage {
-        let w = |(pct, resets_at)| UsageWindow { pct, resets_at };
+        let w = |(pct, resets_at)| UsageWindow {
+            poll_only: false,
+            pct,
+            resets_at,
+        };
         Usage {
             five_hour: five.map(w),
             seven_day: week.map(w),

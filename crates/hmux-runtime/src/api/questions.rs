@@ -56,6 +56,9 @@ pub enum Ask {
         /// Designs to pick from; an answer is one's name.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         options: Vec<AskOption>,
+        /// The label of why it must reach the owner.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        must_ask: Option<String>,
     },
     Question {
         message: String,
@@ -195,6 +198,7 @@ pub(crate) fn list(
                         ticket_id: a.ticket,
                         ticket_title: ticket.map(|t| t.title).unwrap_or_default(),
                         options: a.options,
+                        must_ask: a.must_ask,
                     },
                 });
             }

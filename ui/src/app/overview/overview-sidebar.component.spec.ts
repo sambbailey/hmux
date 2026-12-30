@@ -275,4 +275,30 @@ describe('OverviewSidebarComponent', () => {
     expect(el.querySelector('.find')!.closest('[data-tauri-drag-region]')).toBe(el.querySelector('.head'));
     expect(el.querySelector('.find input')!.hasAttribute('data-tauri-drag-region')).toBe(false);
   });
+
+  describe('a linked workspace', () => {
+    const far = ws('far', { connectionId: 'r1' });
+    const linked = (offline = false): SidebarModel => {
+      const g = group(HMUX, [row('Panes')]);
+      const rows = group(far, [row('Parser')]).rows;
+      return { needs: [], groups: [{ ...g, twin: { ws: far, name: 'devbox', offline, rows, needs: 0, counts: { quiet: 0, working: offline ? 0 : 1, done: 0 } } }] };
+    };
+
+    it('lists the remote’s tabs under the workspace’s own, and folds them by themselves', () => {
+      const { el, titles, click } = render(linked());
+      expect(titles('hmux')).toEqual(['Panes', 'Parser']);
+      expect(el.querySelectorAll('.gh').length).toBe(1);
+      click(el.querySelector<HTMLElement>('hmx-machine-head .head')!);
+      expect(titles('hmux')).toEqual(['Panes']);
+      // The same fold the workspace's sidebar uses.
+      expect(TestBed.inject(OverviewViewService).folds()).toEqual({ far: true });
+    });
+
+    it('says offline, dims its tabs and offers no new one', () => {
+      const { el } = render(linked(true));
+      expect(el.querySelector('hmx-machine-head .count')?.textContent).toBe('offline');
+      expect(el.querySelector('.far')!.classList.contains('off')).toBe(true);
+      expect(el.querySelector('hmx-machine-head hmx-new-agent-menu')).toBeNull();
+    });
+  });
 });

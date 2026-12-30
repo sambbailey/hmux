@@ -15,6 +15,10 @@ pub struct UsageWindow {
     /// Unix seconds when the window resets, if known.
     #[serde(default)]
     pub resets_at: Option<u64>,
+    /// Usage was reset inside this window: until it ends only `get_usage`
+    /// moves it, as idle sessions keep sending their reading from before.
+    #[serde(default)]
+    pub poll_only: bool,
 }
 
 /// Where an observation came from.
@@ -97,10 +101,16 @@ impl Usage {
     /// only move forward: a later reset time is a new window and is taken as
     /// is, an earlier one is a lagging reading and is dropped.
     ///
+    /// Anthropic can also reset usage inside a window (e.g. on a plan change),
+    /// keeping its reset time. Only a `get_usage` reading at least
+    /// [`RESET_DROP_PTS`] lower says so; a smaller drop is lag. From then on
+    /// other sources cannot move that window ([`UsageWindow::poll_only`]).
+    ///
     /// The exception is an account with no 5-hour limit
     /// ([`Usage::no_session`]): only a `get_usage` reading says whether that
     /// holds, and while it does no 5-hour window is carried over or taken.
     pub fn merged_onto(mut self, prev: Option<&Usage>) -> Usage {
+        let polled = self.source == UsageSource::ClaudeCode;
         if self.source != UsageSource::ClaudeCode {
             self.no_session = prev.is_some_and(|p| p.no_session);
         }
@@ -113,12 +123,14 @@ impl Usage {
                     self.five_hour.take(),
                     p.five_hour.as_ref(),
                     self.observed_ms,
+                    polled,
                 );
             }
             self.seven_day = merge_window(
                 self.seven_day.take(),
                 p.seven_day.as_ref(),
                 self.observed_ms,
+                polled,
             );
         }
         self
@@ -128,14 +140,29 @@ impl Usage {
 /// Reset times this close are the same window (sources round differently).
 pub const SAME_WINDOW_SECS: u64 = 60;
 
+/// A `get_usage` reading this many points lower in the same window is a reset
+/// of the usage, not a slightly older reading.
+const RESET_DROP_PTS: f64 = 5.0;
+
 fn merge_window(
     new: Option<UsageWindow>,
     prev: Option<&UsageWindow>,
     now_ms: u64,
+    polled: bool,
 ) -> Option<UsageWindow> {
     let (Some(mut n), Some(p)) = (new.clone(), prev) else {
         return new.or_else(|| prev.cloned());
     };
+    // Reset inside the known window, which is still live: other sources may
+    // hold a reading from before that.
+    if p.poll_only && p.resets_at.is_some_and(|r| r * 1000 > now_ms) {
+        let later =
+            matches!((n.resets_at, p.resets_at), (Some(a), Some(b)) if a > b + SAME_WINDOW_SECS);
+        if !polled && !later {
+            return Some(p.clone());
+        }
+        n.poll_only = !later;
+    }
     // No reset time while the known window is still live: a blank reading (`get_usage`
     // sometimes answers 0% with no reset time), not a new window.
     if n.resets_at.is_none() && n.pct < p.pct && p.resets_at.is_some_and(|r| r * 1000 > now_ms) {
@@ -145,6 +172,12 @@ fn merge_window(
         // Earlier than the known window: a lagging reading of the window
         // before it (windows only move forward), never a new window.
         (Some(a), Some(b)) if a + SAME_WINDOW_SECS < b => return Some(p.clone()),
+        // Same window, usage reset inside it.
+        (Some(a), Some(b))
+            if a <= b + SAME_WINDOW_SECS && polled && p.pct - n.pct >= RESET_DROP_PTS =>
+        {
+            n.poll_only = true;
+        }
         // Same window: usage never goes down.
         (Some(a), Some(b)) if a <= b + SAME_WINDOW_SECS => n.pct = n.pct.max(p.pct),
         // Later, or no reset time to compare: taken as is.
@@ -191,6 +224,7 @@ fn window(v: Option<&Value>) -> Option<UsageWindow> {
         Some(secs as u64)
     });
     Some(UsageWindow {
+        poll_only: false,
         pct: pct.clamp(0.0, 100.0),
         resets_at,
     })
@@ -231,6 +265,7 @@ pub fn save_if_newer(path: &Path, usage: &Usage) -> anyhow::Result<bool> {
 mod tests {
     fn w(pct: f64, resets_at: u64) -> Option<UsageWindow> {
         Some(UsageWindow {
+            poll_only: false,
             pct,
             resets_at: Some(resets_at),
         })
@@ -275,6 +310,7 @@ mod tests {
         let unknown = at(
             NOW,
             Some(UsageWindow {
+                poll_only: false,
                 pct: 100.0,
                 resets_at: None,
             }),
@@ -303,12 +339,69 @@ mod tests {
     }
 
     #[test]
+    fn get_usage_reports_a_reset_inside_the_same_window() {
+        // A plan change put the week back to 0% but kept its reset time.
+        let week = 1_799_175_600;
+        let prev = at(1, None, w(14.0, week));
+        let read = |source, pct| {
+            let next = Usage {
+                source,
+                ..at(2, None, w(pct, week))
+            };
+            next.merged_onto(Some(&prev)).seven_day.unwrap().pct
+        };
+        assert_eq!(read(UsageSource::ClaudeCode, 0.0), 0.0);
+        // A small drop is a slightly older reading.
+        assert_eq!(read(UsageSource::ClaudeCode, 13.0), 14.0);
+        for other in [
+            UsageSource::Statusline,
+            UsageSource::ClaudeTab,
+            UsageSource::Desktop,
+        ] {
+            assert_eq!(read(other, 0.0), 14.0);
+        }
+    }
+
+    #[test]
+    fn after_a_reset_inside_the_window_only_get_usage_moves_it() {
+        let week = 1_799_175_600;
+        let on = |prev: &Usage, source, pct, resets_at| {
+            let next = Usage {
+                source,
+                ..at(prev.observed_ms + 1, None, w(pct, resets_at))
+            };
+            next.merged_onto(Some(prev))
+        };
+        let pct = |u: &Usage| u.seven_day.as_ref().unwrap().pct;
+        let before = at(1, None, w(14.0, week));
+        let reset = on(&before, UsageSource::ClaudeCode, 0.0, week);
+        // An idle terminal and a chat tab still send what they knew before.
+        let mut now = reset;
+        for old in [UsageSource::Statusline, UsageSource::ClaudeTab] {
+            now = on(&now, old, 12.0, week);
+            assert_eq!(pct(&now), 0.0, "{old:?}");
+        }
+        // Survives a restart of hmux.
+        now = serde_json::from_slice(&serde_json::to_vec(&now).unwrap()).unwrap();
+        now = on(&now, UsageSource::ClaudeCode, 2.0, week);
+        assert_eq!(pct(&now), 2.0);
+        now = on(&now, UsageSource::Statusline, 12.0, week);
+        assert_eq!(pct(&now), 2.0);
+        // The next window takes every source again.
+        let next_week = week + 7 * 86_400;
+        now = on(&now, UsageSource::Statusline, 1.0, next_week);
+        now = on(&now, UsageSource::ClaudeTab, 3.0, next_week);
+        assert_eq!(pct(&now), 3.0);
+    }
+
+    #[test]
     fn a_window_with_no_reset_time_never_lowers_a_live_one() {
         // `get_usage` sometimes answers the 5 h window as 0% with no reset time.
         let reset = 1_796_306_400;
         let prev = at(1, w(9.0, reset), w(15.0, 1_796_756_400));
         let blank = Usage {
             five_hour: Some(UsageWindow {
+                poll_only: false,
                 pct: 0.0,
                 resets_at: None,
             }),
@@ -318,6 +411,7 @@ mod tests {
         assert_eq!(
             m.five_hour.unwrap(),
             UsageWindow {
+                poll_only: false,
                 pct: 9.0,
                 resets_at: Some(reset)
             }
@@ -325,6 +419,7 @@ mod tests {
         // Once that window's reset time has passed, a 0% with no reset time is real.
         let after = Usage {
             five_hour: Some(UsageWindow {
+                poll_only: false,
                 pct: 0.0,
                 resets_at: None,
             }),
@@ -345,6 +440,7 @@ mod tests {
         assert_eq!(
             m.five_hour.unwrap(),
             UsageWindow {
+                poll_only: false,
                 pct: 3.0,
                 resets_at: Some(live_reset)
             }
@@ -402,6 +498,7 @@ mod tests {
     #[test]
     fn a_poll_with_a_session_window_brings_it_back() {
         let idle = Some(UsageWindow {
+            poll_only: false,
             pct: 0.0,
             resets_at: None,
         });
@@ -434,10 +531,12 @@ mod tests {
     fn missing_window_is_carried_over_from_previous() {
         let prev = Usage {
             five_hour: Some(UsageWindow {
+                poll_only: false,
                 pct: 26.0,
                 resets_at: Some(100),
             }),
             seven_day: Some(UsageWindow {
+                poll_only: false,
                 pct: 70.0,
                 resets_at: Some(200),
             }),
@@ -448,6 +547,7 @@ mod tests {
         let next = Usage {
             five_hour: None,
             seven_day: Some(UsageWindow {
+                poll_only: false,
                 pct: 74.0,
                 resets_at: Some(200),
             }),
@@ -478,10 +578,12 @@ mod tests {
             u,
             Usage {
                 five_hour: Some(UsageWindow {
+                    poll_only: false,
                     pct: 26.4,
                     resets_at: Some(1764445800)
                 }),
                 seven_day: Some(UsageWindow {
+                    poll_only: false,
                     pct: 71.0,
                     resets_at: Some(1764576000)
                 }),
@@ -499,6 +601,7 @@ mod tests {
         assert_eq!(
             u.five_hour,
             Some(UsageWindow {
+                poll_only: false,
                 pct: 5.0,
                 resets_at: None
             })
@@ -514,6 +617,7 @@ mod tests {
         assert_eq!(
             u.seven_day,
             Some(UsageWindow {
+                poll_only: false,
                 pct: 12.5,
                 resets_at: Some(1764576000)
             })
@@ -530,6 +634,7 @@ mod tests {
         assert_eq!(
             u.five_hour,
             Some(UsageWindow {
+                poll_only: false,
                 pct: 100.0,
                 resets_at: Some(1764445800)
             })
@@ -537,6 +642,7 @@ mod tests {
         assert_eq!(
             u.seven_day,
             Some(UsageWindow {
+                poll_only: false,
                 pct: 0.0,
                 resets_at: None
             })

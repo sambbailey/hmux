@@ -36,6 +36,16 @@ describe('NeedCardComponent', () => {
     expect(out).toEqual([{ type: 'text', text: 'List' }]);
   });
 
+  it('says why a question is a must ask', () => {
+    const { el } = render(question(ticketQ({ mustAsk: 'Interrupts you' })));
+    expect(el.querySelector('.must')!.textContent!.trim()).toBe('Must ask · Interrupts you');
+  });
+
+  it('says nothing of must ask without a reason', () => {
+    const { el } = render(question(ticketQ()));
+    expect(el.textContent).not.toContain('Must ask');
+  });
+
   function render(c: NeedCard, over: Record<string, unknown> = {}) {
     const f = TestBed.createComponent(NeedCardComponent);
     f.componentRef.setInput('card', c);

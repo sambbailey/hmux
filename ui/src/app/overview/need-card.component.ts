@@ -26,6 +26,7 @@ import type { NeedCard } from './sidebar-model';
       <span class="time mono">{{ time() }}</span>
       <span class="where">{{ where() }}</span>
     </button>
+    @if (mustAsk(); as m) { <p class="must">Must ask · {{ m }}</p> }
     <p class="q">@if (who(); as w) {<span class="who">{{ w }}: </span>}{{ text() }}</p>
     @if (designs(); as d) {
       <hmx-ask-designs layout="rows" [options]="d.options" [source]="d.source" [question]="text()" [busy]="busy()" (pick)="reply.emit({ type: 'text', text: $event })" />
@@ -74,6 +75,7 @@ import type { NeedCard } from './sidebar-model';
     p { margin: 0; overflow-wrap: anywhere; font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.4; }
     .q { max-height: 160px; overflow-y: auto; white-space: pre-line; }
     .who, .note { color: var(--text-2); }
+    .must { color: var(--text-3); }
     .diff { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-2); }
     .add { color: var(--st-done); }
     .del { color: var(--danger); }
@@ -110,6 +112,10 @@ export class NeedCardComponent {
     if (q?.kind !== 'ticket' || !q.options?.length || q.ticketId === undefined) return null;
     return { options: q.options, source: { workspaceId: q.workspaceId, id: q.ticketId } };
   });
+  protected readonly mustAsk = computed(() => {
+    const q = this.question();
+    return q?.kind === 'ticket' ? q.mustAsk : null;
+  });
   protected readonly merge = computed(() => (this.card().ask.kind === 'merge' ? (this.card().ticket?.t ?? null) : null));
   protected readonly more = computed(() => {
     const { ask } = this.card();
@@ -123,7 +129,9 @@ export class NeedCardComponent {
     const { ws, ticket } = this.card();
     const q = this.question();
     const label = ticket?.t.label ?? (q?.kind === 'ticket' ? q.from : null);
-    return label ? `${label} · ${ws.name}` : ws.name;
+    const { machine } = this.card();
+    const at = machine ? `${ws.name} · ${machine}` : ws.name;
+    return label ? `${label} · ${at}` : at;
   });
   /** The subagent that asks, on its lead's card. */
   protected readonly who = computed(() => {
