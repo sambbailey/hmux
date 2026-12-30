@@ -44,6 +44,9 @@ pub fn too_many() -> String {
 }
 /// How long a process group has to leave after being asked to.
 const GRACE: Duration = Duration::from_millis(500);
+/// How long a dead adapter's link has to be seen to go as well: then the link
+/// is why the run ended, and it is no crash.
+const LINK_GRACE: Duration = Duration::from_secs(2);
 /// The end of the adapter's stderr that is kept.
 const STDERR_KEEP: usize = 4096;
 const TOOLS_HEADER: &str = "tools.header.json";
@@ -777,6 +780,26 @@ fn supervise(
         Some(Broken::Adapter(what)) => what,
         None => "the adapter exited",
     };
+    // A dropped network also ends the adapter's links to its MCP servers, and
+    // it may die of that before this link is seen to go.
+    let deadline = Instant::now() + LINK_GRACE;
+    loop {
+        let broke = broken.recv_timeout(POLL);
+        if matches!(broke, Err(mpsc::RecvTimeoutError::Disconnected)) {
+            std::thread::sleep(POLL);
+        }
+        let state = lock(&run.state);
+        if state.ended {
+            return None;
+        }
+        // The remote is still read from: it is not this side that ended the link.
+        if matches!(broke, Ok(Broken::Link)) || state.ssh.as_ref().is_none_or(exited) {
+            return Some(End::Closed);
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
     // All it left behind must go before its stderr can end. It is reaped with
     // the rest of the run.
     {
@@ -812,12 +835,9 @@ fn remote_to_adapter(
             let Some(line) = line else { break };
             let out = lock(&guard).to_adapter(&line);
             match out {
-                ToAdapter::Pass(line) => {
-                    // The adapter's end is the other thread's to report.
-                    if to_adapter.send(line).is_err() {
-                        return;
-                    }
-                }
+                // The adapter's end is the other thread's to report. The remote
+                // is still read: its end tells a lost link from a crash.
+                ToAdapter::Pass(line) => drop(to_adapter.send(line)),
                 ToAdapter::Refuse(line) => {
                     if to_remote.send(line).is_err() {
                         break;

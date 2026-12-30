@@ -9552,7 +9552,7 @@ fn a_hosted_tab_runs_detaches_reconnects_and_stops_through_a_real_relay() {
     let ws = store.add_workspace("p", dir.path()).unwrap().0;
     let id = store.add_acp_agent(&ws, None, "claude").unwrap().0;
     let banners = Arc::new(Banners::default());
-    let tmux = Tmux::new(
+    let tmux = Tmux::for_tests(
         &format!("hmux-test-acprt-{}", std::process::id()),
         paths.tmux_conf.clone(),
     )

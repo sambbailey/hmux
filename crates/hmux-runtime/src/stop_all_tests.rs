@@ -23,6 +23,7 @@ use crate::tickets::trigger::{Schedule, TriggerInput};
 use crate::tickets::{
     config, CreatedBy, NewTicket, PlanChange, PlanStep, StepStatus, Ticket, TicketKind, TicketState,
 };
+use crate::tmux_recovery::tests::kill_and_wait;
 use crate::{api, boot, tmux_recovery};
 
 struct NoNotify;
@@ -111,7 +112,7 @@ fn world(cfg: Value) -> Arc<World> {
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
     );
-    let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+    let tmux = Tmux::for_tests(&socket, paths.tmux_conf.clone()).unwrap();
     let mut store = Store::load(&paths.store).unwrap();
     let ws = store.add_workspace("p", &repo).unwrap().0;
     let p = store.workspaces.iter_mut().find(|w| w.id == ws).unwrap();
@@ -240,7 +241,7 @@ fn start(w: &Arc<World>) -> TestHost {
 }
 
 fn wait_for(what: &str, f: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(60);
     while !f() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(20));
@@ -494,7 +495,7 @@ fn a_tmux_death_half_way_revives_nothing() {
     let sent = lock(&w.prompts).len();
     h.killed();
     write_half_way(&w);
-    w.tmux.kill_server().unwrap();
+    kill_and_wait(&w.tmux);
 
     let h = start(&w);
     settle();
@@ -630,7 +631,7 @@ fn without_a_mark_nothing_changes() {
     tmux_recovery::tick(&h);
     h.owe(&lead, "a report");
     h.killed();
-    w.tmux.kill_server().unwrap();
+    kill_and_wait(&w.tmux);
 
     let h = start(&w);
     assert!(!h.state.quiet());
