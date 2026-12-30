@@ -20,7 +20,8 @@ use super::machine::{
 use super::plan::{ground_steps, StepInput};
 use super::stops::{EndedBy, StopKind};
 use super::{
-    CreatedBy, NewTicket, PlanChange, PlanStep, Run, StepStatus, Ticket, TicketKind, TicketState,
+    CreatedBy, ModelPick, ModelTier, NewTicket, PickedBy, PlanChange, PlanStep, Run, StepStatus,
+    Ticket, TicketKind, TicketState,
 };
 use crate::acp_runtime::TicketTools;
 use crate::api::misc::preview_data_url;
@@ -1495,9 +1496,9 @@ impl TicketTools for TicketEngine {
 
     fn plan_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
         use super::plan::{
-            plan_add_step, plan_add_subtask, plan_remove_step, plan_save_design, plan_save_mock,
-            plan_save_steps, plan_ticket_edit, plan_update_step, StepInput, StepPatch, TicketText,
-            Unread,
+            plan_add_step, plan_add_subtask, plan_pick_model, plan_remove_step, plan_save_design,
+            plan_save_mock, plan_save_steps, plan_ticket_edit, plan_update_step, StepInput,
+            StepPatch, TicketText, Unread,
         };
         // The ticket always comes from the store: any id in `args` is ignored.
         let (project, id) = match self.with_db(|db| db.plan_by_agent(agent_id)) {
@@ -1540,8 +1541,20 @@ impl TicketTools for TicketEngine {
                 }
                 if !kids.is_empty() {
                     out.push_str("\nSub-tasks:\n");
-                    for k in kids {
+                    for k in &kids {
                         out.push_str(&format!("- {} {}\n", k.label(), k.title));
+                    }
+                }
+                if let Some(p) = &t.model_pick {
+                    out.push_str(&format!("\nModel pick: {}\n", pick_line(p)));
+                }
+                for k in &kids {
+                    if let Some(p) = &k.model_pick {
+                        out.push_str(&format!(
+                            "\nModel pick for {}: {}\n",
+                            k.label(),
+                            pick_line(p)
+                        ));
                     }
                 }
                 if !t.design.is_empty() {
@@ -1664,9 +1677,42 @@ impl TicketTools for TicketEngine {
                             format!("steps must be a list of {{title, files, change, check}}: {e}")
                         })?;
                 let n = steps.len();
-                plan_save_steps(self, &project, id, steps)
-                    .map(|ev| format!("Saved {n} plan steps for T-{id}.{}", undo(ev)))
-                    .map_err(|e| e.to_string())
+                let subs: Vec<u32> = steps.iter().filter_map(|s| s.sub).collect();
+                let ev = plan_save_steps(self, &project, id, steps).map_err(|e| e.to_string())?;
+                let remind = self.pick_reminder(&project, id, &subs);
+                Ok(format!(
+                    "Saved {n} plan steps for T-{id}.{}{remind}",
+                    undo(ev)
+                ))
+            }
+            "plan_pick_model" => {
+                let tier = match s("tier").as_deref() {
+                    Some("base") => ModelTier::Base,
+                    Some("stronger") => ModelTier::Stronger,
+                    _ => return Err("plan_pick_model needs tier: base or stronger".into()),
+                };
+                let sub = match args.get("sub").filter(|v| !v.is_null()) {
+                    Some(v) => {
+                        Some(v.as_u64().ok_or("plan_pick_model needs sub as a number")? as u32)
+                    }
+                    None => None,
+                };
+                let reason = s("reason").unwrap_or_default();
+                let saved = plan_pick_model(self, &project, id, tier, &reason, sub)
+                    .map_err(|e| e.to_string())?;
+                if !saved {
+                    return Ok("The owner picked this ticket's model; it stays.".into());
+                }
+                let target = sub.unwrap_or(id);
+                let label = self
+                    .with_db(|db| db.ticket(&project, target))
+                    .map_err(|e| e.to_string())?
+                    .map_or_else(|| format!("T-{target}"), |t| t.label());
+                let model = match tier {
+                    ModelTier::Base => "base",
+                    ModelTier::Stronger => "stronger",
+                };
+                Ok(format!("Saved: {label} starts on the {model} model."))
             }
             "plan_add_step" => {
                 let after = args
@@ -1912,6 +1958,51 @@ impl TicketEngine {
             .map_err(|e| e.to_string())?
             .map(|t| t.plan.len() as u32)
             .ok_or_else(|| format!("T-{id} no longer exists."))
+    }
+
+    /// What `plan_save_steps` adds while a model pick the board asks for is
+    /// missing. Empty when there is nothing to remind of.
+    fn pick_reminder(&self, project: &str, id: u32, subs: &[u32]) -> String {
+        let missing = self.with_db(|db| {
+            let cfg = config::load(db, project)?;
+            if !(cfg.advisor_enabled && cfg.advisor_planner_picks) {
+                return Ok(Vec::new());
+            }
+            let epic = db
+                .ticket(project, id)?
+                .is_some_and(|t| t.kind == TicketKind::Epic);
+            let mut targets = if epic { subs.to_vec() } else { vec![id] };
+            targets.sort_unstable();
+            targets.dedup();
+            let mut missing = Vec::new();
+            for target in targets {
+                if let Some(t) = db.ticket(project, target)? {
+                    if t.model_pick.is_none() {
+                        missing.push(t.label());
+                    }
+                }
+            }
+            anyhow::Ok(missing)
+        });
+        match missing {
+            Ok(m) if !m.is_empty() => format!(
+                " No model picked yet for {}: call plan_pick_model{}.",
+                m.join(", "),
+                if subs.is_empty() { "" } else { " with sub" }
+            ),
+            _ => String::new(),
+        }
+    }
+}
+
+fn pick_line(p: &ModelPick) -> String {
+    let tier = match p.tier {
+        ModelTier::Base => "base",
+        ModelTier::Stronger => "stronger",
+    };
+    match p.by {
+        PickedBy::Owner => format!("{tier} (the owner's pick; it stays)"),
+        PickedBy::Planner => format!("{tier}: {}", p.reason),
     }
 }
 

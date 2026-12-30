@@ -1582,10 +1582,10 @@ mod plan_edits {
 mod plan_steps {
     use super::*;
     use crate::tickets::plan::{
-        plan_add_step, plan_remove_step, plan_save_design, plan_save_steps, plan_update_step,
-        ticket_plan_undo, StepInput, StepPatch,
+        plan_add_step, plan_add_subtask, plan_remove_step, plan_save_design, plan_save_steps,
+        plan_update_step, reset_plan, ticket_pick_model, ticket_plan_undo, StepInput, StepPatch,
     };
-    use crate::tickets::{StepStatus, TicketState};
+    use crate::tickets::{ModelPick, ModelTier, PickedBy, StepStatus, TicketState};
 
     /// A project folder that is a git repo holding `src/a.rs`. A repo, so the
     /// worker a start spawns succeeds: in a plain folder it blocks the ticket at
@@ -1629,6 +1629,203 @@ mod plan_steps {
             .into_iter()
             .find(|e| e.id == ev)
             .unwrap()
+    }
+
+    fn planner(eng: &TicketEngine, id: u32) {
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+    }
+
+    fn pick_call(eng: &TicketEngine, args: serde_json::Value) -> Result<String, String> {
+        use crate::acp_runtime::TicketTools;
+        eng.plan_call("planner", "plan_pick_model", &args)
+    }
+
+    fn pick_events(eng: &TicketEngine, id: u32) -> usize {
+        eng.with_db(|db| db.events(P, id))
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "model_picked")
+            .count()
+    }
+
+    fn set_state(eng: &TicketEngine, id: u32, state: TicketState, approved: Option<u64>) {
+        eng.with_db(|db| {
+            db.transition(P, id, |t| {
+                t.state = state;
+                t.plan_approved_ms = approved;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    }
+
+    fn pick(tier: ModelTier, reason: &str, by: PickedBy) -> Option<ModelPick> {
+        Some(ModelPick {
+            tier,
+            reason: reason.into(),
+            by,
+        })
+    }
+
+    #[test]
+    fn planner_pick_is_saved() {
+        let (eng, _wt, _d, id) = setup();
+        planner(&eng, id);
+        let out = pick_call(
+            &eng,
+            json!({"tier": "stronger", "reason": "Changes merging."}),
+        )
+        .unwrap();
+        assert!(out.contains("starts on the stronger model"), "{out}");
+        assert_eq!(
+            get(&eng, id).model_pick,
+            pick(ModelTier::Stronger, "Changes merging.", PickedBy::Planner)
+        );
+        assert_eq!(pick_events(&eng, id), 1);
+        use crate::acp_runtime::TicketTools;
+        let got = eng
+            .plan_call("planner", "plan_ticket_get", &json!({}))
+            .unwrap();
+        assert!(got.contains("Model pick: stronger"), "{got}");
+        let err = pick_call(&eng, json!({"tier": "opus", "reason": "r"})).unwrap_err();
+        assert!(err.contains("base") && err.contains("stronger"), "{err}");
+    }
+
+    #[test]
+    fn owner_pick_beats_a_later_plan() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, id) = setup();
+        planner(&eng, id);
+        ticket_pick_model(&eng, P, id, ModelTier::Stronger).unwrap();
+        let out = pick_call(&eng, json!({"tier": "base", "reason": "Small."})).unwrap();
+        assert!(out.contains("The owner picked"), "{out}");
+        let steps = json!([{"title": "a", "files": ["src/a.rs"], "change": "c", "check": "k"}]);
+        eng.plan_call("planner", "plan_save_steps", &json!({"steps": steps}))
+            .unwrap();
+        assert_eq!(
+            get(&eng, id).model_pick,
+            pick(ModelTier::Stronger, "", PickedBy::Owner)
+        );
+        assert_eq!(pick_events(&eng, id), 1);
+    }
+
+    #[test]
+    fn owner_pick_survives_a_reset() {
+        let (eng, _wt, _d, id) = setup();
+        ticket_pick_model(&eng, P, id, ModelTier::Stronger).unwrap();
+        eng.with_db(|db| reset_plan(db, P, id)).unwrap();
+        assert_eq!(
+            get(&eng, id).model_pick,
+            pick(ModelTier::Stronger, "", PickedBy::Owner)
+        );
+    }
+
+    #[test]
+    fn owner_pick_is_refused_after_the_start() {
+        let (eng, _wt, _d, id) = setup();
+        set_state(&eng, id, TicketState::InProgress, None);
+        assert!(ticket_pick_model(&eng, P, id, ModelTier::Stronger).is_err());
+        assert_eq!(get(&eng, id).model_pick, None);
+    }
+
+    #[test]
+    fn owner_pick_works_on_an_approved_waiting_ticket() {
+        let (eng, _wt, _d, id) = setup();
+        planner(&eng, id);
+        set_state(&eng, id, TicketState::Backlog, Some(1));
+        ticket_pick_model(&eng, P, id, ModelTier::Base).unwrap();
+        assert_eq!(
+            get(&eng, id).model_pick,
+            pick(ModelTier::Base, "", PickedBy::Owner)
+        );
+        // The planner's edits have stopped there.
+        assert!(pick_call(&eng, json!({"tier": "base", "reason": "r"})).is_err());
+    }
+
+    #[test]
+    fn pick_for_a_sub_task() {
+        let (eng, _wt, _d, id) = setup();
+        planner(&eng, id);
+        let other = eng.create(P, new_ticket("Other")).unwrap().id;
+        let (sub, _) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "Part".into(),
+            String::new(),
+            String::new(),
+            &Default::default(),
+        )
+        .unwrap();
+        pick_call(
+            &eng,
+            json!({"tier": "stronger", "reason": "Restarts.", "sub": sub}),
+        )
+        .unwrap();
+        assert_eq!(
+            get(&eng, sub).model_pick,
+            pick(ModelTier::Stronger, "Restarts.", PickedBy::Planner)
+        );
+        assert_eq!(get(&eng, id).model_pick, None);
+        let not_a_child = json!({"tier": "base", "reason": "r", "sub": other});
+        assert!(pick_call(&eng, not_a_child).is_err());
+        assert!(pick_call(&eng, json!({"tier": "base", "reason": "r"})).is_err());
+        assert!(ticket_pick_model(&eng, P, id, ModelTier::Base).is_err());
+        assert_eq!(get(&eng, id).model_pick, None);
+    }
+
+    #[test]
+    fn pick_needs_a_one_line_reason() {
+        let (eng, _wt, _d, id) = setup();
+        planner(&eng, id);
+        assert!(pick_call(&eng, json!({"tier": "base", "reason": " \n "})).is_err());
+        assert!(pick_call(&eng, json!({"tier": "base"})).is_err());
+        assert_eq!(get(&eng, id).model_pick, None);
+        pick_call(&eng, json!({"tier": "base", "reason": "One\r\ntwo\n"})).unwrap();
+        assert_eq!(get(&eng, id).model_pick.unwrap().reason, "One two");
+    }
+
+    #[test]
+    fn save_steps_reminds_when_a_pick_is_missing() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, id) = setup();
+        planner(&eng, id);
+        let save = |sub: Option<u32>| {
+            let steps = json!([{
+                "title": "a", "files": ["src/a.rs"], "change": "c", "check": "k", "sub": sub
+            }]);
+            eng.plan_call("planner", "plan_save_steps", &json!({"steps": steps}))
+                .unwrap()
+        };
+        let set = |v: serde_json::Value| {
+            eng.with_db(|db| config::save_override(db, Some(P), &v))
+                .unwrap()
+        };
+        assert!(!save(None).contains("plan_pick_model"), "advisor off");
+        set(json!({"advisor_enabled": true, "advisor_planner_picks": false}));
+        assert!(!save(None).contains("plan_pick_model"), "picks off");
+        set(json!({"advisor_planner_picks": true}));
+        assert!(save(None).contains("plan_pick_model"));
+        pick_call(&eng, json!({"tier": "base", "reason": "Small."})).unwrap();
+        assert!(!save(None).contains("plan_pick_model"), "picked");
+        let (sub, _) = plan_add_subtask(
+            &eng,
+            P,
+            id,
+            "Part".into(),
+            String::new(),
+            String::new(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(save(Some(sub)).contains("plan_pick_model"));
+        pick_call(
+            &eng,
+            json!({"tier": "base", "reason": "Small.", "sub": sub}),
+        )
+        .unwrap();
+        assert!(!save(Some(sub)).contains("plan_pick_model"));
     }
 
     #[test]

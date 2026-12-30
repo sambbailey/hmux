@@ -9,7 +9,10 @@ use serde_json::{json, Value};
 
 use super::board_tools::{refuse_loop, Order};
 use super::engine::{StartOutcome, TicketEngine};
-use super::{CreatedBy, NewTicket, PlanStep, StepStatus, Ticket, TicketKind, TicketState};
+use super::{
+    CreatedBy, ModelPick, ModelTier, NewTicket, PickedBy, PlanStep, StepStatus, Ticket, TicketKind,
+    TicketState,
+};
 use crate::acp_runtime::subagents::StartPicks;
 
 /// The planner's edits stop once the ticket leaves Backlog.
@@ -400,6 +403,101 @@ pub fn plan_save_design(
     })?;
     eng.after(project);
     last_event(eng, project, id, "plan_design")
+}
+
+fn log_pick(
+    db: &mut super::db::Db,
+    project: &str,
+    id: u32,
+    pick: &ModelPick,
+    now: u64,
+) -> Result<()> {
+    db.set_model_pick(project, id, Some(pick))?;
+    db.add_event(
+        project,
+        id,
+        "model_picked",
+        &json!({"tier": pick.tier, "by": pick.by, "reason": pick.reason}),
+        now,
+    )
+}
+
+/// The planner's choice of model for this ticket, or for its sub-task `sub`.
+/// `false`: the owner has picked, so theirs stays.
+pub fn plan_pick_model(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    tier: ModelTier,
+    reason: &str,
+    sub: Option<u32>,
+) -> Result<bool> {
+    let reason = reason
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if reason.is_empty() {
+        bail!("plan_pick_model needs a one-line reason");
+    }
+    let target = sub.unwrap_or(id);
+    let now = eng.host().now_ms();
+    let saved = eng.with_db(|db| {
+        let t = db
+            .ticket(project, target)?
+            .ok_or_else(|| anyhow!("no ticket T-{target}"))?;
+        if sub.is_some() && t.parent_id != Some(id) {
+            bail!("T-{target} is not a sub-task of T-{id}");
+        }
+        if t.kind == TicketKind::Epic {
+            bail!("{} is split: pick for each sub-task, with sub", t.label());
+        }
+        require_backlog(&t)?;
+        if t.model_pick.is_some_and(|p| p.by == PickedBy::Owner) {
+            return Ok(false);
+        }
+        let pick = ModelPick {
+            tier,
+            reason,
+            by: PickedBy::Planner,
+        };
+        log_pick(db, project, target, &pick, now)?;
+        Ok(true)
+    })?;
+    eng.after(project);
+    Ok(saved)
+}
+
+/// The owner's choice of model, until the ticket starts. No later plan
+/// overwrites it.
+pub fn ticket_pick_model(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    tier: ModelTier,
+) -> Result<()> {
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        require_backlog_state(&t)?;
+        if super::machine::busy(&t) {
+            bail!("{} is busy; try again in a moment", t.label());
+        }
+        if t.kind == TicketKind::Epic {
+            bail!("{} is split: pick on each sub-task", t.label());
+        }
+        let pick = ModelPick {
+            tier,
+            reason: String::new(),
+            by: PickedBy::Owner,
+        };
+        log_pick(db, project, id, &pick, now)
+    })?;
+    eng.after(project);
+    Ok(())
 }
 
 /// Where a ticket's mock lives: `root/<safe project>/T-<id>.html`.
