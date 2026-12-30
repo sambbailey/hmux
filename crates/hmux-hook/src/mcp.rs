@@ -267,7 +267,8 @@ fn plan_tools() -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": {
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "The whole new description (markdown)."},
-                "acceptance": {"type": "string", "description": "The whole new acceptance criteria, one '- ' line each."}
+                "acceptance": {"type": "string", "description": "The whole new acceptance criteria, one '- ' line each."},
+                "after": after_edit_prop()
             }}
         }),
         json!({
@@ -331,6 +332,11 @@ fn plan_tools() -> Vec<Value> {
             }, "required": ["n"]}
         }),
     ]
+}
+
+/// `after` on the tools that edit a ticket.
+fn after_edit_prop() -> Value {
+    json!({"type": "string", "description": "A ticket (\"T-3\" or \"T-3.1\") that must be Done before this one starts; \"none\" stops it waiting (optional). For a sub-task it must be a sibling."})
 }
 
 fn ask_agent_tool() -> Value {
@@ -453,18 +459,19 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_update",
-            format!("Change a Backlog ticket's title, description or acceptance criteria. Tickets that have started cannot be edited. {SPLIT_RULES}"),
+            format!("Change a Backlog ticket's title, description, acceptance criteria or what it starts after. Tickets that have started cannot be edited. {SPLIT_RULES}"),
             json!({
                 "id": id_prop(),
                 "title": {"type": "string", "description": "New title (optional)."},
                 "description": {"type": "string", "description": "New description (optional)."},
-                "acceptance": {"type": "string", "description": "New acceptance criteria (optional)."}
+                "acceptance": {"type": "string", "description": "New acceptance criteria (optional)."},
+                "after": after_edit_prop()
             }),
             &["id"],
         ),
         board_tool(
             "board_reorder",
-            "Set the Backlog order, top first. Tickets not listed keep their relative order after the listed ones. Order alone does not make one ticket wait for another: board_create's after does.".into(),
+            "Set the Backlog order, top first. Tickets not listed keep their relative order after the listed ones. Order alone does not make one ticket wait for another: after on board_create or board_update does.".into(),
             json!({"ids": {"type": "array", "items": id_prop(), "description": "Backlog tickets, top first."}}),
             &["ids"],
         ),

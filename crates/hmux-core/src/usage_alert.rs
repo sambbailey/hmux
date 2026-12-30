@@ -196,6 +196,7 @@ mod tests {
             seven_day: week.map(w),
             observed_ms: NOW * 1000,
             source: Default::default(),
+            no_session: false,
         }
     }
 

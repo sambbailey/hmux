@@ -7,7 +7,7 @@ use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::board_tools::Order;
+use super::board_tools::{refuse_loop, Order};
 use super::engine::{StartOutcome, TicketEngine};
 use super::{CreatedBy, NewTicket, PlanStep, StepStatus, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::subagents::StartPicks;
@@ -100,7 +100,7 @@ impl std::error::Error for Unread {}
 /// `plan_ticket_update` for a live planner: refused (as `Unread`) when a field
 /// it sets is not what it last read. `seen` is that last read.
 #[allow(clippy::too_many_arguments)]
-pub fn plan_ticket_edit(
+pub(crate) fn plan_ticket_edit(
     eng: &TicketEngine,
     project: &str,
     id: u32,
@@ -108,34 +108,44 @@ pub fn plan_ticket_edit(
     title: Option<String>,
     description: Option<String>,
     acceptance: Option<String>,
+    order: Option<&Order>,
 ) -> Result<i64> {
     let sets = (title.is_some(), description.is_some(), acceptance.is_some());
-    edit_text(eng, project, id, title, description, acceptance, |t| {
-        let now = TicketText::of(t);
-        let Some(seen) = seen else {
-            return Err(Unread {
-                changed: vec![],
-                now,
+    edit_text(
+        eng,
+        project,
+        id,
+        title,
+        description,
+        acceptance,
+        order,
+        |t| {
+            let now = TicketText::of(t);
+            let Some(seen) = seen else {
+                return Err(Unread {
+                    changed: vec![],
+                    now,
+                }
+                .into());
+            };
+            let changed: Vec<&'static str> = [
+                ("title", sets.0 && seen.title != now.title),
+                ("description", sets.1 && seen.description != now.description),
+                (
+                    "acceptance criteria",
+                    sets.2 && seen.acceptance != now.acceptance,
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(name, differs)| differs.then_some(name))
+            .collect();
+            if changed.is_empty() {
+                Ok(())
+            } else {
+                Err(Unread { changed, now }.into())
             }
-            .into());
-        };
-        let changed: Vec<&'static str> = [
-            ("title", sets.0 && seen.title != now.title),
-            ("description", sets.1 && seen.description != now.description),
-            (
-                "acceptance criteria",
-                sets.2 && seen.acceptance != now.acceptance,
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(name, differs)| differs.then_some(name))
-        .collect();
-        if changed.is_empty() {
-            Ok(())
-        } else {
-            Err(Unread { changed, now }.into())
-        }
-    })
+        },
+    )
 }
 
 /// Edit a Backlog ticket's text for its planner. Returns the `plan_edit` event id.
@@ -147,9 +157,19 @@ pub fn plan_ticket_update(
     description: Option<String>,
     acceptance: Option<String>,
 ) -> Result<i64> {
-    edit_text(eng, project, id, title, description, acceptance, |_| Ok(()))
+    edit_text(
+        eng,
+        project,
+        id,
+        title,
+        description,
+        acceptance,
+        None,
+        |_| Ok(()),
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn edit_text(
     eng: &TicketEngine,
     project: &str,
@@ -157,6 +177,7 @@ fn edit_text(
     title: Option<String>,
     description: Option<String>,
     acceptance: Option<String>,
+    order: Option<&Order>,
     check: impl FnOnce(&Ticket) -> Result<()>,
 ) -> Result<i64> {
     if title.as_deref().is_some_and(|t| t.trim().is_empty()) {
@@ -164,10 +185,15 @@ fn edit_text(
     }
     let now = eng.host().now_ms();
     eng.with_db(|db| {
+        let order = order.map(|o| o.resolve_edit(db, project, id)).transpose()?;
         db.transition(project, id, |t| {
             require_backlog(t)?;
             check(t)?;
-            let before = text_of(t);
+            let mut before = text_of(t);
+            before["starts_after"] = json!(t.starts_after);
+            if let Some(v) = order {
+                t.starts_after = v;
+            }
             if let Some(v) = title {
                 t.title = v.trim().to_string();
             }
@@ -178,9 +204,11 @@ fn edit_text(
                 t.acceptance = v;
             }
             t.updated_ms = now;
+            let mut after = text_of(t);
+            after["starts_after"] = json!(t.starts_after);
             Ok(vec![(
                 "plan_edit".to_string(),
-                json!({"before": before, "after": text_of(t)}),
+                json!({"before": before, "after": after}),
             )])
         })
     })?;
@@ -637,7 +665,16 @@ pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) 
     match ev.kind.as_str() {
         "plan_edit" => {
             let (before, after) = (ev.payload["before"].clone(), ev.payload["after"].clone());
+            // Absent (an edit from before order was recorded) reads as unchanged.
+            let waited = |v: &Value| v["starts_after"].as_u64().map(|n| n as u32);
+            let reordered = waited(&before) != waited(&after);
             eng.with_db(|db| {
+                if let Some(old) = waited(&before).filter(|_| reordered) {
+                    let t = db
+                        .ticket(project, id)?
+                        .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+                    refuse_loop(db, project, &t, old)?;
+                }
                 db.transition(project, id, |t| {
                     require_backlog(t)?;
                     let field = |t: &Ticket, k: &str| -> String {
@@ -653,8 +690,13 @@ pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) 
                         .into_iter()
                         .filter(|k| s(&before, k) != s(&after, k))
                         .collect();
-                    if keys.iter().any(|k| s(&after, k) != field(t, k)) {
+                    if keys.iter().any(|k| s(&after, k) != field(t, k))
+                        || (reordered && t.starts_after != waited(&after))
+                    {
                         bail!("{} changed since; undo it by hand", t.label());
+                    }
+                    if reordered {
+                        t.starts_after = waited(&before);
                     }
                     for k in keys {
                         let v = s(&before, k);
@@ -831,16 +873,41 @@ pub(super) fn reset_plan(db: &mut super::db::Db, project: &str, id: u32) -> Resu
 pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<StartOutcome> {
     eng.needs_agent()?;
     let now = eng.host().now_ms();
-    let planner = eng.with_db(|db| {
+    let (planner, waits_for) = eng.with_db(|db| {
         let t = db
             .ticket(project, id)?
             .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
         require_backlog_state(&t)?;
         approve_plan(db, project, &t, now)?;
-        db.plan_agent(project, id)
+        // The first approval keeps the ticket's order. Approving again is the
+        // owner starting it now, as Start does.
+        let waits = t.plan_approved_ms.is_none() && super::is_waiting(&t, &db.tickets(project)?);
+        if waits {
+            db.transition(project, id, |t| {
+                t.proposed = false;
+                t.updated_ms = now;
+                Ok(vec![])
+            })?;
+        }
+        Ok::<_, anyhow::Error>((
+            db.plan_agent(project, id)?,
+            t.starts_after.filter(|_| waits),
+        ))
     })?;
     if let Some(p) = planner {
         eng.host().stop_agent(&p);
+    }
+    if let Some(after) = waits_for {
+        eng.after(project);
+        let after = eng.label_of(project, after);
+        let auto = eng
+            .with_db(|db| super::config::load(db, project))?
+            .auto_start;
+        return Ok(StartOutcome::Queued(if auto {
+            format!("Approved. Starts after {after} is done")
+        } else {
+            format!("Approved. Waits for {after}; auto-start is off, so start it yourself")
+        }));
     }
     // No scheduling pass between the approval and the start: the scheduler
     // would start it first and the start below would then be refused.

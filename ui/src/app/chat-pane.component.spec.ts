@@ -469,6 +469,14 @@ describe('ChatPaneComponent', () => {
     expect(t.api.setFocusedAgent).toHaveBeenCalledWith('a1');
   });
 
+  it('a ticket’s embedded chat leaves the pane focus alone: the app reports it', async () => {
+    const t = setup({ type: 'ready' });
+    t.f.componentInstance.embedded.set(true);
+    await flush(t.f);
+    t.f.destroy();
+    expect(t.api.setFocusedAgent).not.toHaveBeenCalled();
+  });
+
   it('an inactive chat pane does not report itself as focused until it becomes active', async () => {
     const t = setup({ type: 'ready' });
     const claims = () => t.api.setFocusedAgent.mock.calls.filter((c: unknown[]) => c[0] !== null).length;

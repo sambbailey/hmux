@@ -1453,6 +1453,29 @@ mod plan_edits {
     }
 
     #[test]
+    fn planner_sets_the_order_and_undo_restores_it() {
+        let (eng, _wt) = engine(None);
+        let first = backlog(&eng, "First");
+        let id = planned(&eng, "Second");
+        call(&eng, "plan_ticket_get", json!({})).unwrap();
+        let after = json!({"after": format!("T-{first}")});
+        let out = call(&eng, "plan_ticket_update", after).unwrap();
+        assert!(out.contains(&format!("starts after T-{first}.")), "{out}");
+        assert_eq!(get(&eng, id).starts_after, Some(first));
+        let got = call(&eng, "plan_ticket_get", json!({})).unwrap();
+        assert!(got.contains(&format!("starts after T-{first}.")), "{got}");
+        let ev = eng
+            .with_db(|db| db.events(P, id))
+            .unwrap()
+            .into_iter()
+            .rfind(|e| e.kind == "plan_edit")
+            .unwrap()
+            .id;
+        ticket_plan_undo(&eng, P, id, ev).unwrap();
+        assert_eq!(get(&eng, id).starts_after, None);
+    }
+
+    #[test]
     fn planner_edit_of_other_field_allowed() {
         let (eng, _wt) = engine(None);
         let id = planned(&eng, "Snooze");
@@ -2499,6 +2522,53 @@ mod plan_steps {
         assert_eq!(get(&eng, id).state, TicketState::Backlog);
         ticket_plan_approve(&eng, P, id).unwrap();
         assert_eq!(get(&eng, id).state, TicketState::InProgress);
+    }
+
+    #[test]
+    fn approving_a_ticket_that_waits_queues_it_until_the_other_is_done() {
+        use crate::tickets::engine::StartOutcome;
+        use crate::tickets::plan::ticket_plan_approve;
+        for again in [false, true] {
+            let (eng, _wt, _d, id) = setup();
+            ready(&eng, id);
+            let first = ticket_create(&eng, P, "First", "", "", &[], true, "task", None)
+                .unwrap()
+                .id;
+            eng.with_db(|db| {
+                db.transition(P, id, |t| {
+                    t.starts_after = Some(first);
+                    t.proposed = true;
+                    Ok(vec![])
+                })
+            })
+            .unwrap();
+            auto_start(&eng);
+            let out = ticket_plan_approve(&eng, P, id).unwrap();
+            assert!(
+                matches!(&out, StartOutcome::Queued(m) if m.contains(&format!("after T-{first}"))),
+                "{out:?}"
+            );
+            eng.schedule(P);
+            let t = get(&eng, id);
+            assert_eq!(
+                (t.state, t.starts_after),
+                (TicketState::Backlog, Some(first))
+            );
+            if again {
+                // Approving again starts it without waiting.
+                ticket_plan_approve(&eng, P, id).unwrap();
+            } else {
+                eng.with_db(|db| {
+                    db.transition(P, first, |t| {
+                        t.state = TicketState::Done;
+                        Ok(vec![])
+                    })
+                })
+                .unwrap();
+                eng.schedule(P);
+            }
+            assert_eq!(get(&eng, id).state, TicketState::InProgress);
+        }
     }
 
     #[test]

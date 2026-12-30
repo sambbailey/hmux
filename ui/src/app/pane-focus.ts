@@ -7,7 +7,7 @@ interface FocusApi {
 let owner: string | null = null;
 /** The last agent whose pane had it, also once that pane is gone. */
 let last: string | null = null;
-/** The agent Overview's panel shows, which has the focus instead of `owner` for as long as it is open. */
+/** The agent shown over the panes (Overview's panel, a ticket's planning chat), which has the focus instead of `owner` for as long as it is open. */
 let borrower: string | null = null;
 
 /** Tell the backend this agent's pane is the one being looked at. */
@@ -57,7 +57,7 @@ export function repeatPaneFocus(api: FocusApi): void {
 }
 
 /**
- * Give the panel's agent the focus. Resolves once the backend knows; call the
+ * Give the agent shown over the panes the focus. Resolves once the backend knows; call the
  * result to give it back to the pane underneath, if one is still there.
  *
  * Uncovering the tabs marks whichever agent has the focus as seen, so claim

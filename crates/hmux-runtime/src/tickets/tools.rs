@@ -1484,6 +1484,9 @@ impl TicketTools for TicketEngine {
                     t.description,
                     t.acceptance
                 );
+                if let Some(note) = self.waits_note(&project, &t) {
+                    out.push_str(&format!("\n{note}\n"));
+                }
                 if !kids.is_empty() {
                     out.push_str("\nSub-tasks:\n");
                     for k in kids {
@@ -1521,6 +1524,7 @@ impl TicketTools for TicketEngine {
                 let seen = lock(&self.inner.plan_seen).get(&key).cloned();
                 let (title, description, acceptance) =
                     (s("title"), s("description"), s("acceptance"));
+                let order = Order::from_edit(args)?;
                 let edit = plan_ticket_edit(
                     self,
                     &project,
@@ -1529,6 +1533,7 @@ impl TicketTools for TicketEngine {
                     title.clone(),
                     description.clone(),
                     acceptance.clone(),
+                    order.as_ref(),
                 );
                 match edit {
                     Ok(ev) => {
@@ -1544,7 +1549,8 @@ impl TicketTools for TicketEngine {
                                 seen.acceptance = v;
                             }
                         }
-                        Ok(format!("Updated T-{id}.{}", undo(ev)))
+                        let note = self.order_note(&project, id, order.as_ref());
+                        Ok(format!("Updated T-{id}.{note}{}", undo(ev)))
                     }
                     Err(e) => {
                         // The refusal shows it the text, so it has read it now.

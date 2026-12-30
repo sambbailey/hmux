@@ -352,6 +352,7 @@ mod tests {
             seven_day: None,
             observed_ms,
             source,
+            no_session: false,
         }
     }
 

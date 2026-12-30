@@ -151,6 +151,8 @@ export class BacklogPageComponent {
     // Just opened, and not in the workspace's list yet.
     return this.agents().find((a) => a.id === id) ?? ({ id, name: 'Planning', status: 'running', kind: 'acp', planOf: `T-${ticket}` } as AgentDto);
   });
+  /** The planning chat on this page, if there is one. */
+  readonly chatAgentId = computed(() => this.agent()?.id ?? null);
   protected readonly canStart = computed(() => this.hasTitle() && !this.acting() && !this.opening() && !this.queued() && this.agent()?.status !== 'running');
 
   /** What went wrong or is under way; with a chat below, waiting for a slot reads on its own line. */

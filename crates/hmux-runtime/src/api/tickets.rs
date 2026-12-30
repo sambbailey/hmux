@@ -136,6 +136,7 @@ pub fn ticket_update<H: Host>(host: &H, a: TicketUpdateArgs) -> Result<(), Strin
         a.description,
         a.acceptance,
         a.screenshots.as_deref(),
+        None,
     )
     .map_err(msg)
 }
