@@ -47,9 +47,9 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, afte
     @media (prefers-reduced-motion: reduce) { .dot[data-status='checks'] { animation: none; } }
     .tid { flex: none; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .tt { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: calc(13px * var(--text-scale, 1)); color: var(--text); }
-    .st { flex: 0 99 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
+    .st { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
     .sp { flex: 1 0 0; }
-    .acts { position: relative; flex: 0 1 auto; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+    .acts { position: relative; flex: none; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
     .more, .items { display: contents; }
     .more > .hmx-ib { display: none; }
     .x { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); cursor: default; }
@@ -66,6 +66,9 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, afte
     }
     @container ticketbar (max-width: 720px) {
       .tt, .tt + .st { display: none; }
+      /* No title to give way now: the actions shrink, and wrap when they don't fit. */
+      .acts { flex: 0 1 auto; }
+      .st { flex: 0 99 auto; }
     }
   `,
 })
