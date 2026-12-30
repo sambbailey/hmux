@@ -1732,6 +1732,7 @@ dependencies = [
  "hmux-daemon",
  "hmux-remotes",
  "hmux-runtime",
+ "hmux-test-util",
  "libc",
  "notify-rust",
  "objc2",
@@ -1761,6 +1762,7 @@ dependencies = [
  "anyhow",
  "dirs 6.0.0",
  "getrandom 0.3.4",
+ "hmux-test-util",
  "libc",
  "portable-pty",
  "regex",
@@ -1780,6 +1782,7 @@ dependencies = [
  "hmux-core",
  "hmux-remotes",
  "hmux-runtime",
+ "hmux-test-util",
  "libc",
  "reqwest",
  "ring",
@@ -1807,6 +1810,7 @@ name = "hmux-remotes"
 version = "0.5.0"
 dependencies = [
  "getrandom 0.3.4",
+ "hmux-test-util",
  "keyring",
  "libc",
  "serde",
@@ -1822,6 +1826,7 @@ dependencies = [
  "base64 0.21.7",
  "dirs 6.0.0",
  "hmux-core",
+ "hmux-test-util",
  "jiff 1.0.3",
  "json5",
  "libc",
@@ -1831,6 +1836,13 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "hmux-test-util"
+version = "0.5.0"
+dependencies = [
  "tempfile",
 ]
 
