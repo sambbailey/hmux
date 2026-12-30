@@ -164,7 +164,7 @@ Covered by cargo and UI tests only; not run in the app (ticket agents must not l
 
 Spends a little of each account's usage. From a Claude tab, in one workspace with a Codex, a Grok and a second Claude tab. 1 passed on 2026-12-29 through the daemon (all three replied); the rest is not run.
 
-Run 2026-12-30 (T-45): 8, 9, 11 PASS; 10 PASS in dark, light not checked.
+Run 2026-12-30 (T-45): 8, 9, 10, 11 PASS (10 in dark and light, at 1200 and 700px).
 
 1. `@` the Codex tab, "ask it to reply with the word ready": the Claude tab shows "Messaged Codex", the Codex tab "Message from" the Claude tab, and the reply wakes Claude once under "Message from Codex". A click on a line opens its text. Same for Grok and the other Claude tab.
 2. No `@`: Claude says it can't message the agent and why.
@@ -174,9 +174,9 @@ Run 2026-12-30 (T-45): 8, 9, 11 PASS; 10 PASS in dark, light not checked.
 6. Quit and reopen hmux while the target works: Claude hears the reply once.
 7. The target's account is at 90% or more of a limit: refused, nothing reaches the target.
 8. Both chats at desktop width and in a narrow window: the lines stay on one line, long names cut.
-9. T-25, not run. Give a second Claude tab a long job (for example "run `sleep 20` six times, one call each, then say done"), then `@` it from another and ask a question. It takes the question at its next step, calls `reply_agent`, carries on and finishes its job; the asker gets only the reply, not "done".
-10. T-25, not run. Ask a busy Codex tab: the queue row reads "Sends when <name> finishes this turn", cut with an ellipsis in a narrow window, the question text still visible. Check dark and light.
-11. T-25, not run. Ask a busy Claude tab, then quit and reopen hmux before it replies: it replies once, and the asker hears it once.
+9. T-25. Give a second Claude tab a long job (for example "run `sleep 20` six times, one call each, then say done"), then `@` it from another and ask a question. It takes the question at its next step, calls `reply_agent`, carries on and finishes its job; the asker gets only the reply, not "done".
+10. T-25. Ask a busy Codex tab: the queue row reads "Sends when <name> finishes this turn", cut with an ellipsis in a narrow window, the question text still visible. Check dark and light.
+11. T-25. Ask a busy Claude tab, then quit and reopen hmux before it replies: it replies once, and the asker hears it once.
 
 ## Fixed (re-verify on the next run)
 | ID | Fix |
@@ -239,11 +239,11 @@ Another Mac (B) as the remote, both with this build:
 ## Open checks of T-14 to T-32 (T-45), 2026-12-30
 | Case | Result |
 |---|---|
-| 25.1 Unattended: merger Apply/Undo, level 7/10, tab restart, stale permission, Stops wide/narrow (T-14) | PASS but level 7 not under Stops (O-38), merger drawer narrow (B-15); remote UNTESTED |
-| 25.2 Designs in questions: tab, Overview, typed and picked answers (T-15, T-16) | PASS; plan change, remote, iPhone UNTESTED |
-| 25.3 Sub-task chain and labels (T-18, T-20, T-26) | PASS; drawer wait line, toasts UNTESTED; B-16, B-17 |
-| 25.4 Locked merge, nudge status, full-run queue, queue after restart (T-19, T-21, T-22, T-24) | PASS |
-| 25.5 Send-back waits for a slot (T-27) | PARTIAL: narrow Start now cut (B-15) |
+| 25.1 Unattended: merger Apply/Send back/Undo, lock, re-review, level 7/10, tab restart, stale permission, Stops, Copy report (T-14) | PARTIAL: actions PASS; level 7 not under Stops (O-38), macOS alert not observed, merger drawer narrow fails (B-15), remote UNTESTED |
+| 25.2 Designs in questions: ticket view, tab, Overview, typed and picked answers (T-15, T-16) | PARTIAL: those PASS; "Open file" not clicked (opens another app); plan change, remote, iPhone UNTESTED |
+| 25.3 Sub-task chain and labels, wide and narrow (T-18, T-20, T-26) | PARTIAL: chain, card and labels PASS; drawer wait line UNTESTED (O-39); B-16, B-17 |
+| 25.4 Locked merge, nudge status, full-run queue, queue after restart (T-19, T-21, T-22, T-24) | PASS (two-chat queue run used a private lock file) |
+| 25.5 Send-back by owner and reviewer waits for a slot (T-27) | PARTIAL: behaviour PASS; narrow Start now cut with sidebar open (B-15) |
 
 ## Run history
 | Date | Target | Scope | Result | Report |
@@ -253,4 +253,4 @@ Another Mac (B) as the remote, both with this build:
 | 2026-11-30 | hmux QA (master 5bbf7eb) | Subagent chips with a real 2-background-subagent run | 0 Blocker, 0 Critical, 1 Major (B-6), 1 Minor (B-7), 6 observations | `docs/qa/2026-11-30-subagent-chips-qa-report.md` |
 | 2026-12-02 | hmux QA (test/all 7dfefa3, 0.3.14; QA build plus a CSP overlay so the driver works) | Combined build: Claude tabs in tmux (14.x), subagent auto-close, toasts, terminal Stopped fix, no Workflow for leads; CLI/protocol regression | 0 Blocker, 1 Critical (B-8), 3 Major (B-9, B-10, B-12 tooling), 1 Minor unconfirmed (B-11), 7 observations; B-1 to B-4 re-verified fixed | `docs/qa/2026-12-02-combined-build-qa-report.md` |
 | 2026-12-02 | hmux QA (test/all ff4baed, CSP overlay again) | Re-run of B-8 to B-11, sound burst, identical-text reports, 14.x and auto-close smoke | B-8, B-9, B-10, B-11, O-31, O-32 verified fixed; B-12 still open; 2 new observations (O-36, O-37) | same report, re-run section |
-| 2026-12-30 | hmux QA (master 7cd012b2, reused build, throwaway data) | Real-app checks left open by T-14 to T-32 | 0 Blocker, 0 Critical, 2 Major (B-15, B-16), 3 Minor, 3 observations; B-12 fixed | `docs/qa/2026-12-30-t45-open-checks-qa-report.md` |
+| 2026-12-30 | hmux QA (master 7cd012b2, reused build; follow-up built from 336d4021; throwaway data) | Real-app checks left open by T-14 to T-32 | 0 Blocker, 0 Critical, 2 Major (B-15, B-16), 3 Minor, 3 observations; B-12 fixed | `docs/qa/2026-12-30-t45-open-checks-qa-report.md` |

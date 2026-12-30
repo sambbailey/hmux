@@ -1,10 +1,14 @@
 # T-45: real-app checks left open by T-14 to T-32 (2026-12-30)
 
 ## Environment
+Two rounds. Round 2 is the follow-up to the reviewer's notes.
+
 - hmux QA (`com.hmux.app.qa`), opened after the owner approved it through `ticket_ask`.
-- **Not rebuilt.** The disk had 1.9 GB free, too little for a fresh build. I copied the QA bundle
+- Round 1: **not rebuilt.** The disk had 1.9 GB free, too little for a fresh build. I copied the QA bundle
   built at 11:12 the same day in `.worktrees/planning-page` (tree of master `7cd012b2`, which holds
-  every T-14 to T-32 commit). Not covered: the later T-41 and ticket-diff commits.
+  every T-14 to T-32 commit).
+- Round 2: built with `scripts/build-qa.sh` from `336d4021` (code is master `5fd3ac3b`, includes T-41),
+  one low-priority build, then opened with `open -n` and the throwaway data dir and socket.
 - Throwaway data dir `/tmp/t45-qa/data`, tmux socket `hmux-qa-t45`, repo `/tmp/t45-qa/repo`.
   The owner's `hmux-qa` data dir was not used.
 - Driven with `hmux qa` (`eval`, `click`, `key`) and the app's own commands. No CSP overlay was needed.
@@ -12,7 +16,7 @@
 - **No screenshots** (screen capture is not allowed from an agent's shell). "Looked at" below means
   text and element geometry, not pixels. Colours, truncation styling and overlap were not seen.
 - Widths: 1200x800 and 700x800 (set in `window-state.json`, then relaunch).
-- Claude tabs ran on Haiku 5.5; two short Codex turns.
+- Claude tabs ran on Haiku 5.5; a few short Codex turns.
 
 ## Results
 
@@ -22,12 +26,12 @@
 | T-14 | 2 true clash: merger, report, Apply, Undo | PASS on screen: held at level 8, report and diff shown, checkout unchanged until Apply; Undo (with an in-app confirm) brought the uncommitted edit back |
 | T-14 | 3 Unattended: level 7 decided, level 10 blocks | PARTIAL: level 7 answered "yours to decide" and logged as `decided`; level 10 blocked. The level 7 one is not in the Stops view (O-38). macOS alert not observed |
 | T-14 | 4 killed agent tab comes back | PASS (2/2): tab restarted, told "Your tab exited and was started again", `tab_exited` stop "hmux · retried". Reason text is wrong (B-18) |
-| T-14 | 5 Stops view, wide and narrow | PASS. Copy report not clicked (it overwrites the owner's clipboard) |
-| T-14 | 5 merger result in the drawer, wide and narrow | PARTIAL: wide PASS; at 700px it is 156px wide (B-15). Send back not tried |
+| T-14 | 5 Stops view, wide and narrow, Copy report | PASS: the button (shown for a deleted ticket's stops) said "Copied" and the clipboard held the plain-text report. **This overwrote the owner's clipboard** (see Clean up) |
+| T-14 | 5 merger result in the drawer, wide and narrow; Apply, Send back, Undo | PARTIAL: all three buttons PASS (Send back needs a note; the merger ran again with it, held, then applied). Wide PASS; narrow fails: 156px wide at 700px (B-15) |
 | T-14 | 6 Stops view on `hmux-daemon` | UNTESTED: needs a remote |
 | T-14 | stale permission refused when Unattended | PASS: rejected, with "Nobody is here to allow this..." |
-| T-14 | review round 1 changes (changed branch re-reviewed, lock during a combine) | UNTESTED: not set up |
-| T-15 | 1-3 pictures and Pick in ticket view and tab, full size, arrows, Esc | PASS in the tab and Overview (same component); ticket view not opened with pictures |
+| T-14 | review round 1: changed branch goes back to the reviewer; lock during a combine waits; held merger result is a stop ended by the owner | PASS: a commit made during review gave `branch_changed`, a second review, then a merge with both commits. With `index.lock` held the ticket stayed "merging", merged after the unlock, and kept the uncommitted edit |
+| T-15 | 1 pictures and Pick in the ticket view, full size, arrows, Esc | PASS at 1200px (also in the tab and Overview). Once, on a first read, the picture was still listed after Esc; four repeats closed it |
 | T-15 | 2 narrow cards | PASS: at a 412px pane the cards wrap 2+1, no horizontal scroll |
 | T-15 | 3 typed non-answer keeps the question; "B" picks | PASS |
 | T-15 | 4 free answer closed with `ticket_answer` | PASS |
@@ -42,17 +46,17 @@
 | T-20 | "After T-n.1" on the card, wide and narrow | PASS |
 | T-20 | "Starts after T-n.1" in the drawer | UNTESTED: an unplanned ticket opens the planning page, which has no wait line (O-39) |
 | T-21 | tab stays Running through a board nudge | PASS |
-| T-22 | 1 `command -v hmux` in Claude and Codex chats; `--supported` | PASS |
-| T-22 | 2 a second full run waits; a stopped holder frees the queue | PASS (run from my shell with the app's `hmux`) |
+| T-22 | 1 `command -v hmux` in a ticket agent's tab and a Codex chat; `--supported` | PASS |
+| T-22 | 2 a second chat's full run waits; a stopped holder frees the queue | PASS. Two chat tabs: the second waited and started when the first ended, using a private lock file (`HMUX_FULL_RUN_LOCK`), because other tickets held the real one. Stopped holder: run from my shell with the app's `hmux` |
 | T-22 | 3 card shows checks queued | PASS: "Waiting to run checks" (O-40) |
 | T-24 | queued owner message and another agent's question survive a restart | PASS: each delivered once, one reply |
 | T-24 | queued, then Stop, then restart | PASS: still queued, held, not sent again |
-| T-25 | 8 lines at both widths, long names | PASS |
+| T-25 | 8 lines at 1200 and 700px, long names | PASS |
 | T-25 | 9 question joins a busy Claude turn | PASS: `reply_agent`, then the job finished; asker got only the reply |
-| T-25 | 10 busy Codex queue row | PARTIAL: PASS in dark at 700px ("Sends when … finishes this turn", both lines cut with an ellipsis); light not checked |
+| T-25 | 10 busy Codex queue row, dark and light | PASS at 1200 and 700px: "Sends when … finishes this turn", one line each, cut with an ellipsis (by geometry and computed colours, not pixels) |
 | T-25 | 11 ask a busy Claude tab, restart before it replies | PASS: heard once |
-| T-26 | sub-task labels: tab title, close label, review header, sidebar, Git view | PASS at 1200px; narrow not checked beyond cards. Toasts and confirms: UNTESTED, covered by tests |
-| T-27 | sent back on a full board waits; card, Start now; starts first; notes once | PARTIAL: behaviour PASS (owner send-back; reviewer send-back not run). At 700px Start now is cut off (B-15) |
+| T-26 | sub-task labels: tab title, close label, review header, sidebar, Git view; wide and narrow | PASS at 1200 and 700px: `T-9.1` everywhere, no internal id, nothing cut. Toasts and confirms are not in the step; tests cover them |
+| T-27 | sent back on a full board waits (by the owner and by the reviewer); card, Start now; starts first; notes once | PARTIAL: behaviour PASS both ways, also across a restart. Narrow layout fails: with the sidebar open Start now is cut off (B-15) |
 | T-28 | 1 long turn compacts mid-turn | UNTESTED: needs about 180k tokens; a real adapter run is recorded in `QA.md` |
 | T-28 | 2 Auto: ring is a share of 400k | PASS (34k shows 9%) |
 | T-28 | 3 settings notes, both widths | PASS |
@@ -71,6 +75,10 @@
 
 Frequency: every time (two ticket states, measured repeatedly). No minimum window width is set.
 Suspected: ticket bar and page layout in `ui/src/app/board/`.
+
+Round 2 (`336d4021`): still there. Waiting for a slot at 700px with the sidebar open, Start now spans
+650-747 and close ends at 783. With the sidebar collapsed (the default on a narrow launch) Start now
+fits; the Approve & merge case was not measured again.
 
 ### B-16 Major: a refused Start clears a sub-task's "starts after" (ticket T-51)
 1. Epic in Backlog, sub-tasks `.1` and `.2` (`.2` starts after `.1`).
@@ -106,7 +114,7 @@ Suspected: the last adapter stderr line is used as the error.
   Not by this ticket: it ran no install, build or quit against it.
 
 ## For the owner: checks that need a remote, a second Mac or the iPhone
-Use builds that include `7cd012b2`; the remote needs the new `hmux-daemon`.
+Use builds that include `336d4021`; the remote needs the new `hmux-daemon`.
 1. Remote workspace, Unattended on: open Stops after a question and a killed tab; wide and narrow (T-14 6).
 2. Remote workspace: a ticket asking with three `options` pictures shows them, and Pick answers, in
    the tab and in Overview (T-15 8, T-16 3).
@@ -123,8 +131,13 @@ Use builds that include `7cd012b2`; the remote needs the new `hmux-daemon`.
    (T-31 5-7).
 
 ## Clean up
-- Quit the test app, ended the `hmux-qa-t45` tmux server, deleted `/tmp/t45-qa` (app copy, data, repo,
-  worktrees) and its 19 `~/.claude/projects/-private-tmp-t45-qa-*` transcript folders.
-- Left: the two short Codex sessions in Codex's own history.
-- Only files under `docs/qa/` changed. I did not quit, install over or type into hmux or hmux Dev.
+- **Clipboard overwritten.** The Copy report check (T-14 5) put a test ticket's debug report on the
+  owner's system clipboard. What was there before is lost.
+- Both rounds: quit the test app, ended the `hmux-qa-t45` tmux server, deleted `/tmp/t45-qa` (app copy,
+  data, repo, worktrees, private lock file) and its `~/.claude/projects/-private-tmp-t45-qa-*`
+  transcript folders (19, then 11).
+- Round 2: also deleted the build output in this worktree (`target`, `node_modules`, sidecars, `ui/dist`).
+- Left: the short Codex sessions in Codex's own history.
+- Only files under `docs/qa/` changed. I did not quit, install over or type into hmux, hmux Dev or the
+  owner's installed hmux QA.
   I read (read-only) the installed hmux's `hmux.db` for the ticket summaries, and its `app.log` tail.
