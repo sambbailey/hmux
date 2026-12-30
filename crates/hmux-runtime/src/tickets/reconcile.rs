@@ -349,6 +349,12 @@ impl TicketEngine {
 
     fn restart_dead_tab(&self, project: &str, id: u32, run: &Run, cfg: &BoardConfig) {
         if cfg.on_restart == OnRestart::AutoResume && self.host().resume(&run.agent_id) {
+            // Resuming only loads the conversation: what was cut off needs a word.
+            if self.host().has_lost(&run.agent_id) {
+                if let Err(e) = self.apply(project, id, Input::WorkLost) {
+                    self.fail(project, id, &e);
+                }
+            }
             return;
         }
         self.block_directly(

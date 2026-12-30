@@ -673,6 +673,9 @@ impl AcpSink for RecSink {
     fn permission_closed(&self, agent_id: &str) {
         lock(&self.ticket_events).push(format!("permission_closed {agent_id}"));
     }
+    fn work_lost(&self, agent_id: &str) {
+        lock(&self.ticket_events).push(format!("work_lost {agent_id}"));
+    }
     fn tab_exited(&self, agent_id: &str, error: Option<&str>) {
         lock(&self.ticket_events).push(format!("tab_exited {agent_id} {}", error.unwrap_or("")));
     }
@@ -11329,6 +11332,207 @@ fn restarting_mid_turn_leaves_the_tab_idle() {
         f.rt.state(&f.id) == AcpTabState::Ready && live_gen(&f) != gen
     });
     assert_eq!(status(&f), Status::Idle);
+}
+
+// ---- restarts and lost work ----
+
+/// T-39: a background command runs, the turn has ended, the account changes.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_account_change_waits_for_a_background_command() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    let (file, dir) = bg_task(&f, "ac1");
+    own_turn_ends(&f);
+    f.rt.reload_all();
+    assert_eq!(live_gen(&f), gen, "the command still runs");
+    assert!(f.rt.restart_waits(&f.id), "and the owner is told");
+    drop(file);
+    f.rt.bg_poll();
+    f.rt.settle_after_bg(Duration::ZERO);
+    f.rt.restart_due();
+    wait_for("restarted on the new account", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && live_gen(&f) != gen
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The reload asked for mid-turn still waits for the command that turn left behind.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_account_change_mid_turn_waits_for_the_command_it_leaves() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    says(&f, "starting the checks");
+    f.rt.reload_all();
+    let (file, dir) = bg_task(&f, "ac2");
+    own_turn_ends(&f);
+    f.rt.restart_due();
+    assert_eq!(live_gen(&f), gen, "the command still runs");
+    assert!(f.rt.restart_waits(&f.id));
+    drop(file);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn board_events(f: &Fx, kind: &str) -> usize {
+    ticket_events(f)
+        .iter()
+        .filter(|e| e.starts_with(kind))
+        .count()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_background_command_that_ends_without_a_follow_up_is_a_turn_end_for_the_board() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let (file, dir) = bg_task(&f, "te1");
+    own_turn_ends(&f);
+    let before = board_events(&f, "turn_ended");
+    f.rt.settle_after_bg(Duration::ZERO);
+    assert_eq!(board_events(&f, "turn_ended"), before, "it still runs");
+    drop(file);
+    f.rt.bg_poll();
+    f.rt.settle_after_bg(Duration::ZERO);
+    assert_eq!(board_events(&f, "turn_ended"), before + 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_restart_over_work_says_what_was_lost_once() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    let (file, dir) = bg_task(&f, "lw1");
+    own_turn_ends(&f);
+    f.rt.reload(&f.id);
+    assert_eq!(board_events(&f, "work_lost"), 1);
+    assert!(f.rt.has_lost(&f.id));
+    let lost = f.rt.take_lost(&f.id).expect("something was lost");
+    assert!(lost.contains("`make`"), "{lost}");
+    assert_eq!(f.rt.take_lost(&f.id), None, "told once");
+    wait_for("restarted", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && live_gen(&f) != gen
+    });
+    drop(file);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_stop_by_the_owner_leaves_nothing_to_tell() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let (file, dir) = bg_task(&f, "os1");
+    own_turn_ends(&f);
+    f.rt.stop(&f.id);
+    f.rt.reload(&f.id);
+    assert_eq!(board_events(&f, "work_lost"), 0);
+    assert!(!f.rt.has_lost(&f.id));
+    drop(file);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_restart_mid_turn_loses_the_turn_and_an_idle_one_nothing() {
+    let f = fx(cfg_script());
+    ready(&f);
+    f.rt.reload(&f.id);
+    assert_eq!(board_events(&f, "work_lost"), 0, "it was idle");
+    wait_for("restarted", || f.rt.state(&f.id) == AcpTabState::Ready);
+    says(&f, "looking");
+    f.rt.reload(&f.id);
+    assert_eq!(board_events(&f, "work_lost"), 1);
+    assert!(f.rt.take_lost(&f.id).unwrap().contains("turn"));
+}
+
+/// What the store holds for a tab whose adapter outlived, or did not outlive, hmux.
+fn left_unfinished(f: &Fx, commands: &[&str], account_due: bool) {
+    let mut store = lock(&f.core.store);
+    let info = store
+        .agent_mut(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap();
+    info.session_id = Some("sess-1".into());
+    info.work.commands = commands.iter().map(|c| c.to_string()).collect();
+    info.account_due = account_due;
+}
+
+/// hmux restarted and the adapter is gone: its command is lost with it.
+#[test]
+fn work_of_an_adapter_gone_over_an_hmux_restart_is_lost() {
+    let f = fx(cfg_script());
+    left_unfinished(&f, &["make"], false);
+    assert!(f.rt.has_lost(&f.id));
+    assert!(f.rt.take_lost(&f.id).unwrap().contains("`make`"));
+    assert!(!f.rt.has_lost(&f.id));
+}
+
+/// The adapter lived on, but its command ended while hmux was closed and no
+/// turn followed.
+#[test]
+fn a_command_that_ended_while_hmux_was_closed_is_still_a_turn_end() {
+    let f = fx(Script::default());
+    left_unfinished(&f, &["make"], false);
+    let _h = attach(&f, vec![(f.id.clone(), vec![LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("waiting again", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && lock(&f.rt.0.tabs)[&f.id].after.waiting()
+    });
+    f.rt.settle_after_bg(Duration::ZERO);
+    assert_eq!(board_events(&f, "turn_ended"), 1);
+    assert!(!f.rt.has_lost(&f.id), "nothing was cut off");
+}
+
+#[test]
+fn an_account_change_still_waits_after_an_hmux_restart() {
+    let f = fx(Script::default());
+    left_unfinished(&f, &["make"], true);
+    let _h = attach(&f, vec![(f.id.clone(), vec![LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("waiting to restart", || f.rt.restart_waits(&f.id));
+}
+
+#[test]
+fn a_crash_mid_turn_leaves_the_turn_to_be_told() {
+    let f = fx(Script {
+        crash_with: Some("boom".into()),
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("crashed", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. })
+    });
+    assert!(f.rt.take_lost(&f.id).unwrap().contains("turn"));
+}
+
+/// A message held back for the reload is not stuck behind a command that may
+/// never end.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_queued_message_still_goes_when_the_reload_waits_for_a_command() {
+    let f = fx(Script::default());
+    left_unfinished(&f, &[], false);
+    let mut h = attach(
+        &f,
+        vec![(f.id.clone(), vec![sent(prompt_req(3, "work")), LIVE.into()])],
+    );
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "and then this").unwrap();
+    f.rt.reload_all();
+    let (file, dir) = bg_task(&f, "qm1");
+    let h = h.get_mut(&f.id).unwrap();
+    h.send(&end_turn(3).to_string());
+    wait_for("sent", || h.written().contains("and then this"));
+    assert!(f.rt.restart_waits(&f.id));
+    drop(file);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---- rule suggestions ----

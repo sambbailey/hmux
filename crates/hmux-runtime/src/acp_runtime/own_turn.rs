@@ -46,6 +46,20 @@ impl After {
 }
 
 impl After {
+    pub(super) fn own_turn(&self) -> bool {
+        self.own_turn
+    }
+
+    pub(super) fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// Background commands of before are still to be waited for.
+    pub(super) fn wait(&mut self) {
+        self.waiting = true;
+        self.quiet_since = None;
+    }
+
     /// More is due although the last prompt was answered.
     pub(super) fn pending(&self) -> bool {
         self.waiting || self.own_turn
@@ -220,10 +234,22 @@ impl AcpRuntime {
 
     /// Nothing is left to wait for: the one Finished.
     fn finished(&self, agent_id: &str, tab: &mut Tab) {
+        // The board hears of this end too: the one it heard of (a turn that left
+        // a command running) was dropped, and a turn of Claude's own has no other.
+        let tell_board = tab.parent.is_none() && !tab.owner_stopped && !tab.after.stopped;
         tab.after.reset();
         let last_message = last_text(tab);
+        let turn_over = |rt: &Self| {
+            if tell_board {
+                rt.effect(Effect::Ticket(TicketNote::TurnEnded {
+                    agent_id: agent_id.to_string(),
+                    cancelled: false,
+                }));
+            }
+        };
         if self.defer_stop(agent_id, last_message.clone()) {
             self.reeval_roll(agent_id);
+            turn_over(self);
             return;
         }
         if !tab.owner_stopped && self.wake_owed(agent_id) {
@@ -231,6 +257,7 @@ impl AcpRuntime {
             return;
         }
         self.hook(agent_id, HookEvent::Stopped { last_message });
+        turn_over(self);
     }
 
     /// After a check of the background commands: a tab at rest with one going is

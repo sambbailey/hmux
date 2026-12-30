@@ -113,6 +113,14 @@ pub trait TicketHost: Send + Sync {
     fn archive_tab(&self, agent_id: &str);
     fn tab_alive(&self, agent_id: &str) -> bool;
     fn resume(&self, agent_id: &str) -> bool;
+    /// A restart cut off work the agent has not been told about.
+    fn has_lost(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// What to tell the agent it lost, once.
+    fn take_lost(&self, _agent_id: &str) -> Option<String> {
+        None
+    }
     /// Unix seconds when the plan's usage limit lifts, while it is hit.
     fn limited_until(&self) -> Option<u64> {
         None
@@ -590,6 +598,14 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
 
     fn resume(&self, agent_id: &str) -> bool {
         self.rt().is_ok_and(|rt| rt.resume(agent_id))
+    }
+
+    fn has_lost(&self, agent_id: &str) -> bool {
+        self.rt().is_ok_and(|rt| rt.has_lost(agent_id))
+    }
+
+    fn take_lost(&self, agent_id: &str) -> Option<String> {
+        self.rt().ok()?.take_lost(agent_id)
     }
 
     fn limited_until(&self) -> Option<u64> {

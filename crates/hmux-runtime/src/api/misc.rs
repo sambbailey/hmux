@@ -314,7 +314,10 @@ fn acp_runtime<H: Host>(host: &H) -> Result<&crate::acp_runtime::AcpRuntime, Str
 /// Another account from here on: its limits are its own, and every Claude tab
 /// reloads to use it. `claude-account-changed` tells the app, which passes it on
 /// for the tabs it runs for remotes.
-fn account_changed<H: Host>(host: &H) -> Result<(), String> {
+///
+/// `why` goes to events.log, which otherwise shows only the tabs restarting.
+fn account_changed<H: Host>(host: &H, why: &str) -> Result<(), String> {
+    crate::eventlog::log(format!("reloading all Claude tabs: {why}"));
     host.state().core.forget_account(crate::app_state::now_ms());
     host.poller().account_changed();
     host.emit("claude-account-changed", serde_json::Value::Null);
@@ -331,9 +334,8 @@ pub fn account_seen<H: Host>(host: &H, who: &auth::Who) -> bool {
     }
     let known = lock(&LAST_ACCOUNT).replace(who.clone());
     if known.as_ref() != Some(who) {
-        crate::eventlog::log("Claude account changed; checking its usage");
         // Fails only when no Claude tab can be open yet.
-        let _ = account_changed(host);
+        let _ = account_changed(host, "Claude Code's config names another account");
     }
     true
 }
@@ -344,12 +346,12 @@ pub fn acp_auth_status<H: Host>(host: &H, _: NoArgs) -> Result<auth::AuthStatus,
     let s = fetch_auth_status()?;
     let changed = {
         let mut last = lock(&LAST_ACCOUNT);
-        let c = auth::account_changed(&last, &s);
+        let c = auth::account_changed(&last, &s).then(|| auth::change(&last, &s));
         *last = Some(auth::who(&s));
         c
     };
-    if changed {
-        account_changed(host)?;
+    if let Some(what) = changed {
+        account_changed(host, &format!("the login status check saw {what}"))?;
     }
     Ok(s)
 }
@@ -360,7 +362,7 @@ pub fn acp_auth_login<H: Host>(host: &H, _: NoArgs) -> Result<auth::LoginOutcome
     let out = run_claude_auth(&["auth", "login"], std::time::Duration::from_secs(300))?;
     let outcome = auth::login_outcome(&out)?;
     if outcome == auth::LoginOutcome::Done {
-        account_changed(host)?;
+        account_changed(host, "logged in from hmux")?;
         remember_account();
     }
     Ok(outcome)
@@ -378,7 +380,7 @@ pub fn acp_auth_logout<H: Host>(host: &H, _: NoArgs) -> Result<(), String> {
             e
         });
     }
-    account_changed(host)?;
+    account_changed(host, "logged out from hmux")?;
     remember_account();
     Ok(())
 }

@@ -590,6 +590,92 @@ fn exit_event_blocks_and_unknown_agent_is_ignored() {
     assert_eq!(t.blocked_reason.as_deref(), Some("error: kaput"));
 }
 
+/// A restart took the agent's work: it is told what, and carries on.
+fn lose(e: &Env, agent: &str) {
+    e.host
+        .lost
+        .lock()
+        .unwrap()
+        .insert(agent.to_string(), "LOST `make`".to_string());
+    e.eng.on_agent_event(agent, AgentEvent::WorkLost);
+    e.eng.idle();
+}
+
+fn nudges(e: &Env) -> u32 {
+    e.eng.detail(P, 1).unwrap().run.unwrap().nudges
+}
+
+fn told(e: &Env, agent: &str) -> usize {
+    agent_prompts(e, agent)
+        .iter()
+        .filter(|p| p.contains("LOST `make`"))
+        .count()
+}
+
+#[test]
+fn lost_work_wakes_the_agent_without_a_nudge() {
+    let Some(e) = started(json!({"max_nudges": 1})) else {
+        return;
+    };
+    lose(&e, "agent-1");
+    assert_eq!(told(&e, "agent-1"), 1);
+    assert_eq!(nudges(&e), 0);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn lost_work_does_not_wake_for_ever() {
+    let Some(e) = started(json!({"max_nudges": 1})) else {
+        return;
+    };
+    for _ in 0..3 {
+        lose(&e, "agent-1");
+    }
+    assert_eq!(nudges(&e), 0);
+    lose(&e, "agent-1");
+    assert_eq!(nudges(&e), 1, "from here it counts as a stop");
+    lose(&e, "agent-1");
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+}
+
+#[test]
+fn an_agent_the_owner_stopped_is_not_woken_by_lost_work() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng.on_agent_event("agent-1", AgentEvent::OwnerStopped);
+    let before = agent_prompts(&e, "agent-1").len();
+    lose(&e, "agent-1");
+    assert_eq!(agent_prompts(&e, "agent-1").len(), before);
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+}
+
+#[test]
+fn a_reviewer_that_lost_work_is_told_and_keeps_reviewing() {
+    let Some((e, reviewer)) = reviewing(reviewer_cfg()) else {
+        return;
+    };
+    lose(&e, &reviewer);
+    assert_eq!(told(&e, &reviewer), 1);
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    assert_eq!(e.eng.agents_at_work(), vec![reviewer]);
+}
+
+#[test]
+fn an_agent_resumed_after_an_hmux_restart_is_told_what_it_lost() {
+    let Some(e) = started(json!({"on_restart": "auto_resume"})) else {
+        return;
+    };
+    e.host.mark_dead("agent-1");
+    e.host
+        .lost
+        .lock()
+        .unwrap()
+        .insert("agent-1".into(), "LOST `make`".into());
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(told(&e, "agent-1"), 1);
+    assert_eq!(nudges(&e), 0);
+}
+
 #[test]
 fn reset_ends_run_and_removes_worktree() {
     let Some(e) = env(json!({"auto_start": false})) else {

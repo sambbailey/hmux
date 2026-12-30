@@ -103,6 +103,8 @@ pub struct FakeHost {
     /// When everything was stopped, while the project is held.
     pub held_since: Mutex<Option<u64>>,
     busy: Mutex<HashSet<String>>,
+    /// What each agent's tab lost to a restart, not yet told.
+    pub lost: Mutex<std::collections::HashMap<String, String>>,
     pub fail_prompts: AtomicBool,
     pub fail_set_model: AtomicBool,
     pub panic_on_create_tab: AtomicBool,
@@ -137,6 +139,7 @@ impl FakeHost {
             limited_until: Mutex::new(None),
             held_since: Mutex::new(None),
             busy: Mutex::new(HashSet::new()),
+            lost: Default::default(),
             fail_prompts: AtomicBool::new(false),
             fail_set_model: AtomicBool::new(false),
             panic_on_create_tab: AtomicBool::new(false),
@@ -378,6 +381,14 @@ impl TicketHost for FakeHost {
 
     fn resume(&self, agent_id: &str) -> bool {
         self.dead.lock().unwrap().remove(agent_id)
+    }
+
+    fn has_lost(&self, agent_id: &str) -> bool {
+        self.lost.lock().unwrap().contains_key(agent_id)
+    }
+
+    fn take_lost(&self, agent_id: &str) -> Option<String> {
+        self.lost.lock().unwrap().remove(agent_id)
     }
 
     fn holds_project(&self, _project: &str) -> Option<u64> {

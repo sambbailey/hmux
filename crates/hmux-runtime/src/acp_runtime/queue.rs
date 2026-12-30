@@ -707,6 +707,8 @@ impl AcpRuntime {
         if tab.conn.is_none() {
             return;
         }
+        // Whatever this asks for, the agent goes on from here.
+        self.forget_lost(agent_id);
         if self.is_local(agent_id) && self.hold_for_model(agent_id, tab, &text, &files) {
             return;
         }

@@ -65,6 +65,7 @@ impl AcpRuntime {
         // What was in flight to the old adapter may never have reached it: owed again.
         self.restore_in_flight(agent_id);
         tab.owner_stopped = false;
+        self.lose_work(agent_id, tab);
         // A new adapter: the old one's request ids mean nothing to it.
         self.drop_asked(agent_id, tab, "it stopped before it answered");
         self.with_info(agent_id, |i| i.asked.clear());
@@ -203,6 +204,15 @@ impl AcpRuntime {
                     self.stop_tab(agent_id, tab);
                     // A stopped lead stays stopped: only the owner starts it again.
                     tab.owner_stopped = tab.parent.is_none();
+                    // A quit stops plain adapters too: that is not the owner's Stop.
+                    if !self
+                        .0
+                        .subs
+                        .detached
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        self.drop_work(agent_id, tab);
+                    }
                 }
                 // Never opened since hmux started: a host may still run for it.
                 None => self.kill_unconnected(agent_id),
@@ -242,6 +252,17 @@ impl AcpRuntime {
     /// prompt that slipped in since the caller decided isn't killed.
     pub(super) fn reload_if_idle(&self, agent_id: &str) {
         self.reload_when(agent_id, |tab| {
+            // The turn may have left a background command: that is waited for too.
+            if restart_wait::at_work(tab) {
+                tab.reload_after_turn = false;
+                self.wait_to_restart(agent_id, tab);
+                // What was held back for this reload must not wait for a command
+                // that may never end.
+                if tab.state() == AcpTabState::Ready && !tab.after.stopped {
+                    self.send_next(agent_id, tab);
+                }
+                return false;
+            }
             matches!(
                 tab.state(),
                 AcpTabState::Ready | AcpTabState::NotStarted | AcpTabState::NotLoggedIn
@@ -280,11 +301,14 @@ impl AcpRuntime {
         self.0.sink.blocks_changed(agent_id, 0);
         // `resume` takes the tabs lock itself.
         self.resume(agent_id);
+        if self.record_has_lost(agent_id) {
+            self.effect(Effect::Ticket(TicketNote::WorkLost(agent_id.to_string())));
+        }
     }
 
     /// After an account change here: reload every live tab that uses this
-    /// machine's account. A tab mid-turn is reloaded when its turn ends, not
-    /// killed under the user.
+    /// machine's account. A tab at work is reloaded when its turn and its
+    /// background commands are over, not killed under the user.
     pub fn reload_all(&self) {
         self.reload_account_tabs(None);
     }
@@ -293,6 +317,7 @@ impl AcpRuntime {
     /// tabs whose Claude runs there. Every window of the app asks, so asking
     /// again changes nothing.
     pub fn claude_here_reload(&self, app_id: &str) {
+        crate::eventlog::log("reloading an app's Claude tabs: its account changed");
         // Held until the new bridges are up, so two requests cannot both reload a tab.
         let _one_at_a_time = self.held(&self.0.here_reload);
         self.reload_account_tabs(Some(app_id));
@@ -326,6 +351,13 @@ impl AcpRuntime {
         if app_id.is_some() && (tab.launching.is_some() || self.awaiting_join(id, tab).is_some()) {
             return false;
         }
+        let live = tab.conn.is_some() || tab.launching.is_some();
+        if live && restart_wait::at_work(tab) && tab.state() == AcpTabState::Ready {
+            // Only background commands (or what follows them), which may never
+            // end: the tab says it waits, and the owner can restart it now.
+            self.wait_for_new_account(id, tab);
+            return false;
+        }
         let busy = matches!(
             tab.state(),
             AcpTabState::Starting
@@ -333,11 +365,23 @@ impl AcpRuntime {
                 | AcpTabState::Permission { .. }
                 | AcpTabState::Question { .. }
         );
-        if (tab.conn.is_some() || tab.launching.is_some()) && busy {
+        if live && busy {
             tab.reload_after_turn = true;
+            self.set_account_due(id, true);
             return false;
         }
         tab.conn.is_some() || tab.state() == AcpTabState::NotLoggedIn
+    }
+
+    fn wait_for_new_account(&self, agent_id: &str, tab: &mut Tab) {
+        if !tab.restart_waiting {
+            self.0.sink.notice(
+                agent_id,
+                "The Claude account changed. This tab stays on the old one until its work ends.",
+            );
+        }
+        self.set_account_due(agent_id, true);
+        self.wait_to_restart(agent_id, tab);
     }
 
     /// End every adapter (tmux hosts too).
