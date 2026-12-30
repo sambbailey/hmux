@@ -676,6 +676,42 @@ fn an_agent_resumed_after_an_hmux_restart_is_told_what_it_lost() {
     assert_eq!(nudges(&e), 0);
 }
 
+/// After the tmux server died the revival tells each agent; the board must not too.
+#[test]
+fn after_tmux_died_the_board_leaves_the_telling_to_the_revival() {
+    let Some(e) = started(json!({})) else { return };
+    e.host.tmux_died.store(true, Ordering::SeqCst);
+    e.host.mark_dead("agent-1");
+    e.host
+        .lost
+        .lock()
+        .unwrap()
+        .insert("agent-1".into(), "LOST `make`".into());
+    let before = agent_prompts(&e, "agent-1").len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(agent_prompts(&e, "agent-1").len(), before);
+    use crate::tickets::host::TicketHost;
+    assert!(e.host.tab_alive("agent-1"), "still resumed");
+    assert!(e.host.has_lost("agent-1"), "left for the revival to say");
+}
+
+/// Without `unattended` a crash blocks the ticket for the owner to decide, and
+/// restarting the tab does not get round that. Resume says what was lost.
+#[test]
+fn a_crash_block_holds_until_resumed_and_resume_says_what_was_lost() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::Exited { error: None });
+    let before = agent_prompts(&e, "agent-1").len();
+    lose(&e, "agent-1");
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    assert_eq!(agent_prompts(&e, "agent-1").len(), before);
+    e.eng.input(P, 1, Input::Resume { note: None }).unwrap();
+    e.eng.idle();
+    assert_eq!(told(&e, "agent-1"), 1);
+}
+
 #[test]
 fn reset_ends_run_and_removes_worktree() {
     let Some(e) = env(json!({"auto_start": false})) else {

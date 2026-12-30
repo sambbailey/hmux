@@ -10981,7 +10981,8 @@ fn a_tab_lost_with_the_tmux_server_is_no_crash_and_goes_on_when_revived() {
 
     f.rt.revive(&f.id, Some(("go on", Origin::Owner))).unwrap();
     wait_for("told to go on", || {
-        lock(&f.fake.seen).prompt_texts == ["build it", "go on"]
+        let texts = &lock(&f.fake.seen).prompt_texts;
+        texts.len() == 2 && texts[1].contains("cut off the turn you were in")
     });
     assert!(lock(&f.fake.seen)
         .methods
@@ -11592,6 +11593,32 @@ fn a_prompt_after_a_chat_stop_records_work_again() {
     assert!(f.rt.take_lost(&f.id).unwrap().contains("`make`"));
     drop(file);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T-39 over a tmux death: the agent only waited on a command, and hears which.
+#[test]
+fn a_tab_revived_after_the_tmux_server_died_is_told_what_it_lost() {
+    let f = fx(Script {
+        load: true,
+        ..Script::default()
+    });
+    left_unfinished(&f, &["make"], false);
+    f.rt.revive(&f.id, Some(("go on", Origin::Owner))).unwrap();
+    wait_for("told", || lock(&f.fake.seen).prompt_texts.len() == 1);
+    let text = lock(&f.fake.seen).prompt_texts[0].clone();
+    assert!(text.contains("background command `make`"), "{text}");
+    assert!(!f.rt.has_lost(&f.id), "once");
+}
+
+#[test]
+fn a_tab_revived_with_nothing_on_record_gets_the_plain_message() {
+    let f = fx(Script {
+        load: true,
+        ..Script::default()
+    });
+    left_unfinished(&f, &[], false);
+    f.rt.revive(&f.id, Some(("go on", Origin::Owner))).unwrap();
+    wait_for("told", || lock(&f.fake.seen).prompt_texts == ["go on"]);
 }
 
 // ---- rule suggestions ----

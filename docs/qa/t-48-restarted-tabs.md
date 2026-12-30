@@ -9,6 +9,14 @@ came from the login status check or hmux's login/logout, right after the window
 got focus. Which field differed was not logged; `events.log` now says
 (`reloading all Claude tabs: …`).
 
+## A crash without unattended mode
+
+If the adapter crashes and unattended mode is off, the ticket is blocked with an
+error and stays blocked when its tab is restarted. This is on purpose: that
+setting says hmux does not retry by itself, the block alerts the owner, and only
+Resume checks for a free running slot. Resume's prompt says what was lost. With
+unattended mode on, hmux restarts the agent itself and says the same.
+
 ## Checks in the real app: not run
 
 1. **Account change waits.** In a Claude tab, ask for `sleep 120` as a background
