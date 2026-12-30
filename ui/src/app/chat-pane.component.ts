@@ -28,6 +28,7 @@ import { claimPaneFocus, isRemount, releasePaneFocus, typingOutsidePanes } from 
 import { ClaudeHere } from './claude-here.service';
 import { ChatJump } from './chat-jump.service';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, OpenAskDto, PermissionOption, QuestionContent } from './api.service';
+import { YOUR_PICK, planAnswer, planCard } from './plan-ask';
 import { QuestionCardComponent } from './question-card.component';
 import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
 import { BoardConfirmService } from './board/board-confirm.service';
@@ -173,7 +174,9 @@ function cannotRun(type: AcpTabState['type']): boolean {
         <hmx-board-confirm-card [confirm]="c" [error]="confirmErrors()[c.id] ?? null" (decide)="decideConfirm(c.id, $event)" />
       }
       <hmx-rule-suggestions [agentId]="agent().id" />
-      @if (ticketAsk(); as a) {
+      @if (planAsk(); as c) {
+        <hmx-question-card [card]="c" [from]="who()" [mustAsk]="ticketAsk()?.mustAsk ?? null" [needsAnswer]="true" [busy]="askBusy()" [error]="askError()" (answer)="answerPlan($event)" (skip)="answerPlan(null)" />
+      } @else if (ticketAsk(); as a) {
         <hmx-needs-you class="ticket-ask" [question]="a.question" [mustAsk]="a.mustAsk ?? null" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [options]="a.options ?? []" [source]="a" [busy]="askBusy()" [error]="askError()"
           (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
       }
@@ -627,6 +630,11 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly ticketAsk = computed(() => this.askSvc.forAgent(this.agent().id)());
   protected readonly askBusy = signal(false);
   /** Why answering or opening failed; tied to the ask it happened on. */
+  /** What its planner asks the owner, on the card any of its questions is on. */
+  protected readonly planAsk = computed(() => {
+    const a = this.ticketAsk();
+    return a?.plan?.length ? planCard(a) : null;
+  });
   private readonly askFailure = signal<{ ask: OpenAskDto; text: string } | null>(null);
   protected readonly askError = computed(() => {
     const f = this.askFailure();
@@ -1387,6 +1395,22 @@ export class ChatPaneComponent implements OnInit, Findable {
     this.askFailure.set(null);
     this.api
       .ticketAnswer(a.workspaceId, a.id, text)
+      .then(
+        () => this.askSvc.clear(this.agent().id),
+        (e: unknown) => this.askFailure.set({ ask: a, text: errText(e) }),
+      )
+      .finally(() => this.askBusy.set(false));
+  }
+
+  /** To the planner as the owner's message, which is how an answer typed in the box reaches it too. `null`: skipped. */
+  protected answerPlan(content: QuestionContent | null): void {
+    const a = this.ticketAsk();
+    if (!a || this.askBusy()) return;
+    this.askBusy.set(true);
+    this.askFailure.set(null);
+    this.sent.emit();
+    this.api
+      .acpPrompt(this.agent().id, content ? planAnswer(a.plan ?? [], content) : YOUR_PICK, [])
       .then(
         () => this.askSvc.clear(this.agent().id),
         (e: unknown) => this.askFailure.set({ ask: a, text: errText(e) }),

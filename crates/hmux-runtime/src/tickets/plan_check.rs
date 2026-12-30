@@ -6,7 +6,9 @@ use anyhow::{anyhow, Result};
 use hmux_core::must_ask::{self, MustAsk};
 use serde_json::{json, Value};
 
-use super::autoplan::{unplanned, Phase, ANSWER_EVENT, DECIDED_EVENT, QUESTION_EVENT};
+use super::autoplan::{
+    choices_arg, unplanned, Phase, PlanQuestion, ANSWER_EVENT, DECIDED_EVENT, QUESTION_EVENT,
+};
 use super::engine::{AgentEvent, TicketEngine};
 use super::Ticket;
 use crate::eventlog;
@@ -231,16 +233,18 @@ impl TicketEngine {
                 a.checker = None;
                 a.checks += 1;
                 a.check_failures = 0;
-                let questions: Vec<&str> = missed.iter().map(|m| m.0.as_str()).collect();
+                let asked = |m: &Missed| m.0.question.clone();
+                let questions: Vec<String> = missed.iter().map(asked).collect();
                 if !missed.is_empty() {
-                    for (question, reason, why) in &missed {
-                        let payload = json!({"question": question, "detail": why,
+                    for (q, reason) in &missed {
+                        let payload = json!({"question": q.question, "detail": q.detail,
                                              "must_ask_reason": reason});
                         db.add_event(&project, id, QUESTION_EVENT, &payload, now)?;
                     }
                     if a.checks < MAX_PLAN_CHECKS {
                         a.phase = Phase::Asking;
                         a.question = Some(questions.join("\n"));
+                        a.asks = missed.iter().map(|m| m.0.clone()).collect();
                     } else {
                         a.phase = Phase::Ready;
                     }
@@ -254,7 +258,7 @@ impl TicketEngine {
         };
         let found = missed
             .iter()
-            .map(|m| m.0.as_str())
+            .map(|m| m.0.question.as_str())
             .collect::<Vec<_>>()
             .join(" ");
         // Off the checker's own tool call: what follows closes its tab.
@@ -291,10 +295,9 @@ impl TicketEngine {
 }
 
 /// One thing the check says the owner should have been asked: the question,
-/// its must-ask reason if any, and why.
-type Missed = (String, Option<&'static str>, String);
+/// why in its detail, and its must-ask reason if any.
+type Missed = (PlanQuestion, Option<&'static str>);
 
-/// `(question, must_ask_reason, why)` of each thing the check found.
 fn missed_arg(args: &Value) -> Result<Vec<Missed>, String> {
     let list = args
         .get("missed")
@@ -311,7 +314,12 @@ fn missed_arg(args: &Value) -> Result<Vec<Missed>, String> {
                 "" => None,
                 r => Some(MustAsk::parse(r).ok_or_else(must_ask::refusal)?.key()),
             };
-            Ok((question.to_string(), reason, text("why").to_string()))
+            let q = PlanQuestion {
+                question: question.to_string(),
+                detail: text("why").to_string(),
+                choices: choices_arg(m)?,
+            };
+            Ok((q, reason))
         })
         .collect()
 }

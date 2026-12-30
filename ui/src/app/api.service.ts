@@ -1090,6 +1090,14 @@ export interface OpenAskDto {
   options?: AskOptionDto[];
   /** The label of why it must reach the owner. Absent from an older server. */
   mustAsk?: string | null;
+  /** A planner's questions, for its card. Empty for a building agent's; absent from an older server. */
+  plan?: PlanQuestionDto[];
+}
+/** One question of a planner's, with the answers to pick from (none: in the owner's own words). */
+export interface PlanQuestionDto {
+  question: string;
+  detail: string;
+  choices: { name: string; line: string }[];
 }
 export type StopKind =
   | 'question'
