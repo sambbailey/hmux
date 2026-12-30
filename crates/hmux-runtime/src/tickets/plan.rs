@@ -971,7 +971,11 @@ pub(super) fn open_planner(
     )?;
     // Recorded before the first prompt: the session's tools follow it.
     eng.with_db(|db| db.set_plan_agent(project, id, &agent))?;
-    let v = super::effects::vars(&t, None, &cfg, "", "");
+    let mut v = super::effects::vars(&t, None, &cfg, "", "");
+    if cfg.advisor_enabled && cfg.advisor_planner_picks {
+        v.extra
+            .push(("model_pick".into(), super::prompt::MODEL_PICK_RULES.into()));
+    }
     let text = super::prompt::render(brief, &v);
     let files = [t.screenshots, files.to_vec()].concat();
     eng.host().prompt(&agent, &text, &files)?;
