@@ -863,6 +863,7 @@ impl TicketEngine {
         let started_ms = self.host().now_ms();
         let out = checks::run_in(
             Some(&turn),
+            cfg.base_branch.as_deref(),
             &cfg.check_command,
             &cwd,
             Duration::from_secs(cfg.check_timeout_secs),

@@ -5921,3 +5921,12 @@ fn the_merger_is_told_what_is_checked_after_it() {
     let Some(local) = told(false) else { return };
     assert!(local.contains("don't cover the combined files"), "{local}");
 }
+
+#[test]
+fn checks_get_the_boards_base_branch() {
+    let cfg = json!({"check_command": "test \"$HMUX_BASE_BRANCH\" = main"});
+    let Some(e) = env(cfg) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+}
