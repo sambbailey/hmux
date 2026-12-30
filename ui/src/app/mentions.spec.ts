@@ -1,6 +1,6 @@
 import {
   agentLinks, forTicket, isChatCopy, mentionLink, mentionParts, mentionsIn, plainMentions,
-  restoreMentions, sendable, shownPrompt, shownText, withoutAgents,
+  editableMentions, restoreMentions, sendable, shownPrompt, shownText, withoutAgents,
 } from './mentions';
 
 const file = mentionLink('/p/My File (1).txt');
@@ -86,6 +86,21 @@ describe('restoreMentions', () => {
   });
   it('drops a name no longer there', () => {
     expect(restoreMentions('ask about @board/ and @a.tsx', original)).toBe(`ask about ${dir} and @a.tsx`);
+  });
+  it('gives back the message as it was when nothing changed', () => {
+    for (const t of [`${board}-style`, `${board}は今`, `tell @Board: read ${board}`]) expect(restoreMentions(editableMentions(t), t)).toBe(t);
+  });
+  it('keeps a link where it was when the edit is elsewhere', () => {
+    const t = `tell @Board: read ${board}`;
+    expect(restoreMentions(editableMentions(t) + ' now', t)).toBe(`${t} now`);
+    expect(restoreMentions('please ' + editableMentions(t), t)).toBe(`please ${t}`);
+  });
+  it('tells two files of one name apart by their folders', () => {
+    const a = mentionLink('/p/a/index.ts');
+    const b = mentionLink('/p/b/index.ts');
+    const t = `compare ${a} with ${b}`;
+    expect(editableMentions(t)).toBe('compare @a/index.ts with @b/index.ts');
+    expect(restoreMentions('look at @b/index.ts', t)).toBe(`look at ${b}`);
   });
 });
 

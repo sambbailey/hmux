@@ -129,19 +129,55 @@ export function shownPrompt(text: string, files: string[]): string {
   return [plainMentions(text), names.join(' ')].filter(Boolean).join('\n\n');
 }
 
-/** `edited`, a message shown with `@name`s, with `original`'s links back over those left intact. */
+/** A message as an edit field shows it: each link as `@` and its chip's name, so two of one name read apart; with where each one went. */
+function editable(text: string): { shown: string; spans: { start: number; end: number; link: string }[] } {
+  const mentions = mentionsIn(text);
+  const names = chipNames([...new Set(mentions.map((m) => m.ref))]);
+  const spans: { start: number; end: number; link: string }[] = [];
+  let shown = '';
+  let from = 0;
+  for (const m of mentions) {
+    shown += text.slice(from, m.start);
+    const name = `@${names[m.ref]}`;
+    spans.push({ start: shown.length, end: shown.length + name.length, link: text.slice(m.start, m.end) });
+    shown += name;
+    from = m.end;
+  }
+  return { shown: shown + text.slice(from), spans };
+}
+
+export const editableMentions = (text: string) => editable(text).shown;
+
+/**
+ * `edited`, a message shown by `editableMentions(original)`, with original's
+ * links back: those outside the changed part stay where they were, those in it
+ * go over their `@name` if it is still there, and a name no longer there is dropped.
+ */
 export function restoreMentions(edited: string, original: string): string {
+  const { shown, spans } = editable(original);
+  if (edited === shown) return original;
+  let head = 0;
+  while (head < shown.length && head < edited.length && shown[head] === edited[head]) head++;
+  let tail = 0;
+  while (tail < shown.length - head && tail < edited.length - head && shown[shown.length - 1 - tail] === edited[edited.length - 1 - tail]) tail++;
+  const shift = edited.length - shown.length;
   let out = '';
   let from = 0;
-  for (const m of mentionsIn(original)) {
-    const name = `@${baseName(m.ref)}`;
-    let at = edited.indexOf(name, from);
-    // `@a.ts` is not in `@a.tsx`.
-    while (at >= 0 && !name.endsWith('/') && /^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(edited.slice(at + name.length))) {
-      at = edited.indexOf(name, at + 1);
+  for (const span of spans) {
+    const name = shown.slice(span.start, span.end);
+    let at: number;
+    if (span.end <= head) at = span.start;
+    else if (span.start >= shown.length - tail) at = span.start + shift;
+    else {
+      // In the changed part: the next whole `@name` there (`@a.ts` is not in `@a.tsx`).
+      at = edited.indexOf(name, Math.max(from, head));
+      while (at >= 0 && at < edited.length - tail && !name.endsWith('/') && /^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(edited.slice(at + name.length))) {
+        at = edited.indexOf(name, at + 1);
+      }
+      if (at >= edited.length - tail) at = -1;
     }
-    if (at < 0) continue;
-    out += edited.slice(from, at) + original.slice(m.start, m.end);
+    if (at < from || edited.slice(at, at + name.length) !== name) continue;
+    out += edited.slice(from, at) + span.link;
     from = at + name.length;
   }
   return out + edited.slice(from);

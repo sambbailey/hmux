@@ -39,7 +39,7 @@ import { WorkspaceStore } from './workspace-store';
 import { limitWaitMs } from './status';
 import { baseName } from './at-mention';
 import { MentionTextComponent } from './mention.component';
-import { agentLinks, mentionedImages, plainMentions, restoreMentions, sendable, shownPrompt, unlinked } from './mentions';
+import { agentLinks, editableMentions, mentionedImages, plainMentions, restoreMentions, sendable, shownPrompt, unlinked } from './mentions';
 import { ClaudeActionId, lockAccountRows, lockSignIn, slashMenu } from './claude-actions';
 import { ChatDrafts } from './chat-drafts';
 import { BoxMessage, MessageBoxComponent } from './message-box.component';
@@ -1224,7 +1224,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     if (!held) return;
     // The field shows `@name`s; saving puts the links back.
     this.editOriginal = m.text.replace(/<\/?hmux-note>/g, '').trim();
-    this.editText.set(plainMentions(this.editOriginal));
+    this.editText.set(editableMentions(this.editOriginal));
     this.editingId.set(m.id);
     afterNextRender(() => {
       const el = this.qField()?.nativeElement;
