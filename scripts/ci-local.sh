@@ -12,8 +12,8 @@
 # First run builds the image (several minutes: system libraries, Rust,
 # cargo-audit). Build output and registry downloads are kept in named volumes
 # (hmux-ci-target, hmux-ci-cargo-registry, hmux-ci-cargo-git), so later runs
-# (a second full run at the same time gets its own target volume, -2 and so on)
-# are incremental. 
+# are incremental. A second full run at the same time gets its own target
+# volume (-2 and so on).
 #
 # Cargo runs HMUX_CI_JOBS (default 3) jobs at once: a default Docker Desktop VM
 # (~4 GiB) is OOM-killed by rustc at full parallelism, and debug info is off
