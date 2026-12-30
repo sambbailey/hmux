@@ -418,6 +418,9 @@ impl CoreState {
                 let mut view = build(&samples, first, day_bounds_ms, now_ms);
                 if let Some(u) = self.usage() {
                     view.drop_stale_session(u.observed_ms, now_ms);
+                    if u.no_session {
+                        view.drop_session();
+                    }
                 }
                 view
             }
@@ -4193,6 +4196,38 @@ mod tests {
             core.forget_account(T + 5_000);
             core.set_usage_account(Some("old"));
             assert_eq!(rows(&core)[0].five_hour_pct, Some(100.0));
+        }
+
+        #[test]
+        fn no_session_limit_drops_its_forecast() {
+            use crate::usage_history::analysis::VerdictDto;
+            const H: u64 = 3600;
+            let win = |pct: f64, hours: u64| {
+                Some(UsageWindow {
+                    pct,
+                    resets_at: Some(T / 1000 + hours * H),
+                })
+            };
+            let at = |t: u64, five: Option<UsageWindow>| Usage {
+                no_session: five.is_none(),
+                five_hour: five,
+                seven_day: win(32.0, 100),
+                observed_ms: t,
+                source: UsageSource::ClaudeCode,
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let core = core_at(dir.path());
+            core.start_usage_history();
+            core.apply_usage(at(T, win(100.0, 2)));
+            let v = core.usage_history_view(&[], T);
+            assert!(matches!(v.session_verdict, VerdictDto::Reached { .. }));
+            assert_eq!(v.five_hour_pct, Some(100.0));
+
+            core.apply_usage(at(T + 60_000, None));
+            let v = core.usage_history_view(&[], T + 60_000);
+            assert_eq!(v.session_verdict, VerdictDto::NotEnoughData);
+            assert_eq!(v.five_hour_pct, None);
+            assert!(v.this_week.is_some());
         }
 
         #[test]

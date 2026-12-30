@@ -2661,6 +2661,30 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_session_window_is_emitted_as_none() {
+        let f = fixture();
+        let mut sink = UsageSink::default();
+        let w = |pct| {
+            Some(hmux_core::usage::UsageWindow {
+                pct,
+                resets_at: Some(4_000_000_000),
+            })
+        };
+        let at = |observed_ms, five_hour: Option<hmux_core::usage::UsageWindow>, week| Usage {
+            no_session: five_hour.is_none(),
+            five_hour,
+            seven_day: w(week),
+            observed_ms,
+            source: hmux_core::usage::UsageSource::ClaudeCode,
+        };
+        handle_usage(&f.state, at(1, w(8.0), 75.0), &mut sink);
+        handle_usage(&f.state, at(2, None, 76.0), &mut sink);
+        let last = sink.0.last().unwrap();
+        assert!(last.five_hour.is_none(), "{last:?}");
+        assert_eq!(last.seven_day.as_ref().map(|x| x.pct), Some(76.0));
+    }
+
+    #[test]
     fn usage_applied_persisted_emitted_and_stale_ignored() {
         let f = fixture();
         assert_eq!(f.state.usage(), None);
