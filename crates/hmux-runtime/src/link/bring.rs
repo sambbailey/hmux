@@ -234,6 +234,7 @@ fn combine<H: Host>(
             &cwd,
             Duration::from_secs(cfg.check_timeout_secs),
             TAIL_BYTES,
+            &[],
         );
         if out.timed_out || out.exit_code != Some(0) {
             let output_tail = out.output_tail;

@@ -21,6 +21,7 @@ pub mod plan;
 pub mod prompt;
 pub mod proof;
 pub mod proof_diff;
+pub mod proof_env;
 pub mod reconcile;
 pub mod recover;
 pub mod review;

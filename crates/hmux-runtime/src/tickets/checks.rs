@@ -50,17 +50,18 @@ const DRAIN_GRACE: Duration = Duration::from_millis(500);
 /// child runs in its own process group, which is SIGKILLed on timeout and
 /// again after a normal exit so background jobs cannot hold the pipe open.
 pub fn run(cmd: &str, cwd: &Path, timeout: Duration, tail_bytes: usize) -> CheckOutcome {
-    run_in(None, cmd, cwd, timeout, tail_bytes)
+    run_in(None, cmd, cwd, timeout, tail_bytes, &[])
 }
 
 /// [`run`] in a turn taken with [`slot`]: a full run the command starts
-/// itself does not wait for this one.
+/// itself does not wait for this one. `envs` are added to the command's own.
 pub fn run_in(
     turn: Option<&Slot>,
     cmd: &str,
     cwd: &Path,
     timeout: Duration,
     tail_bytes: usize,
+    envs: &[(&str, &str)],
 ) -> CheckOutcome {
     let started = Instant::now();
     // `exec 2>&1` merges stderr into the stdout pipe for the whole command
@@ -75,6 +76,7 @@ pub fn run_in(
         .arg(&script)
         .current_dir(cwd)
         .env("PATH", hmux_core::paths::login_path())
+        .envs(envs.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -206,6 +208,7 @@ mod tests {
             &dir(),
             Duration::from_secs(10),
             16_384,
+            &[],
         );
         assert!(out.output_tail.ends_with(turn.holder_pid().unwrap()));
     }
