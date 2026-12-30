@@ -40,7 +40,7 @@ impl Guard {
             std::process::id(),
             u32::from_ne_bytes(b)
         );
-        let mut tmux = Tmux::new(&socket, conf).unwrap();
+        let mut tmux = Tmux::for_tests(&socket, conf).unwrap();
         tmux.set_timeout(HANG);
         tmux.new_session(&SessionSpec {
             name: S.into(),

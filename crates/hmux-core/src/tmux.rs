@@ -291,6 +291,16 @@ impl Tmux {
         Ok(Tmux::with_bin(socket_name, conf, bin))
     }
 
+    /// For tests that run a real server: a command may take 60 s, not the
+    /// app's 10. The Mac may be busy with other test runs, and only a hang
+    /// should run out.
+    #[doc(hidden)]
+    pub fn for_tests(socket_name: &str, conf: PathBuf) -> anyhow::Result<Tmux> {
+        let mut t = Tmux::new(socket_name, conf)?;
+        t.set_timeout(Duration::from_secs(60));
+        Ok(t)
+    }
+
     /// A manager using a specific tmux binary (tests use stand-ins).
     pub fn with_bin(socket_name: &str, conf: PathBuf, bin: PathBuf) -> Tmux {
         Tmux {
