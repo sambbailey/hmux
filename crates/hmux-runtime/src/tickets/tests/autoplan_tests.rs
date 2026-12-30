@@ -1110,3 +1110,88 @@ fn autoplan_restart_leaves_answered_edited_or_approved_plans() {
         assert_ne!(e.phase(t), Phase::Asking, "{how}");
     }
 }
+
+#[test]
+fn autoplan_ready_says_why_it_waits() {
+    use crate::acp_runtime::TicketTools;
+    let whys = |e: &Env, t: u32| {
+        let board = commands::board_state(&e.eng, P).unwrap();
+        let row = board.tickets.into_iter().find(|x| x.id == t).unwrap();
+        let detail = commands::ticket_detail(&e.eng, P, t).unwrap();
+        assert_eq!(row.auto_plan_why, detail.ticket.auto_plan_why);
+        row.auto_plan_why
+    };
+    let says = |e: &Env, t: u32, why: &str| {
+        assert_eq!(e.phase(t), Phase::Ready, "{why}");
+        assert_eq!(whys(e, t).as_deref(), Some(why));
+    };
+    // The planner's turn ends with a plan that may not approve itself.
+    let planned = |cfg: Value, by: CreatedBy, parked: bool| {
+        let e = env(cfg);
+        let t = e.add(by, |n| n.proposed = by != CreatedBy::Chat);
+        if parked {
+            log(&e, t, "parked", json!({}));
+        }
+        e.save_plan(t, &[None]);
+        e.end_turn(t);
+        (e, t)
+    };
+
+    let e = env(json!({}));
+    let t = stuck(&e, &[asked("One?"), asked("Two?")]);
+    says(
+        &e,
+        t,
+        "The last check asked: One? Two? Read the plan before you approve.",
+    );
+
+    let e = env(json!({}));
+    let t = e.chat();
+    e.save_plan(t, &[None]);
+    e.end_turn(t);
+    for _ in 0..2 {
+        e.event(&e.plan(t).checker.unwrap(), AgentEvent::TurnEnded);
+    }
+    says(
+        &e,
+        t,
+        "hmux could not check this plan: the check failed twice. Read it before you approve.",
+    );
+
+    let (e, t) = planned(json!({}), CreatedBy::Reviewer(9), false);
+    says(&e, t, "A reviewer raised this ticket, so it waits for you.");
+
+    let (e, t) = planned(json!({}), CreatedBy::Chat, true);
+    says(
+        &e,
+        t,
+        "You took this ticket out of the queue, so it waits for you.",
+    );
+
+    let hold = json!({"agent_ticket_mode": "hold"});
+    let (e, t) = planned(hold, CreatedBy::Chat, false);
+    says(&e, t, "Agents' tickets are set to wait for you.");
+
+    let e = env(json!({}));
+    let t = stuck(&e, &[]);
+    says(&e, t, "This plan waits for you.");
+
+    crate::tickets::plan::ticket_plan_approve(&e.eng, P, t).unwrap();
+    e.eng.idle();
+    assert_eq!(whys(&e, t), None);
+
+    let e = env(json!({}));
+    let t = e.chat();
+    e.save_plan(t, &[None]);
+    e.end_turn(t);
+    let checker = e.plan(t).checker.unwrap();
+    e.eng
+        .plan_check_call(
+            &checker,
+            "plan_check_done",
+            &json!({"missed": [{"question": "q?"}]}),
+        )
+        .unwrap();
+    e.eng.idle();
+    assert_eq!((e.phase(t), whys(&e, t)), (Phase::Asking, None));
+}

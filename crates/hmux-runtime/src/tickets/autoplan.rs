@@ -260,6 +260,40 @@ pub(super) fn shown(t: &Ticket, a: Option<&AutoPlan>) -> Option<&'static str> {
     }
 }
 
+/// Why a plan shown as `ready` waits for the owner. Worked out from what is
+/// stored, so it needs nothing of its own.
+pub(super) fn ready_why(
+    t: &Ticket,
+    a: Option<&AutoPlan>,
+    events: &[EventRow],
+    mode: AgentTicketMode,
+) -> Option<String> {
+    if shown(t, a) != Some("ready") {
+        return None;
+    }
+    let asked: Vec<String> = unanswered(events).into_iter().map(|q| q.question).collect();
+    let why = if !asked.is_empty() {
+        return Some(format!(
+            "The last check asked: {} Read the plan before you approve.",
+            asked.join(" ")
+        ));
+    } else if a.is_some_and(|a| a.check_failures > 1) {
+        "hmux could not check this plan: the check failed twice. Read it before you approve."
+    } else if matches!(t.created_by, CreatedBy::Reviewer(_)) {
+        "A reviewer raised this ticket, so it waits for you."
+    } else if events
+        .iter()
+        .any(|e| e.kind == super::commands::PARKED_EVENT)
+    {
+        "You took this ticket out of the queue, so it waits for you."
+    } else if mode == AgentTicketMode::Hold {
+        "Agents' tickets are set to wait for you."
+    } else {
+        "This plan waits for you."
+    };
+    Some(why.to_string())
+}
+
 impl TicketEngine {
     /// Why a chat may not say the owner planned this ticket with it, if so.
     /// `description` is the one the ticket will have. `Ok(false)`: the ticket
