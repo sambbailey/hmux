@@ -684,7 +684,7 @@ pub fn ticket_update(
     description: Option<String>,
     acceptance: Option<String>,
 ) -> Result<()> {
-    ticket_edit(eng, project, id, title, description, acceptance, None)
+    ticket_edit(eng, project, id, title, description, acceptance, None, None)
 }
 
 /// Replace a Backlog ticket's screenshots. `paths` mixes ones the ticket
@@ -696,11 +696,13 @@ pub fn ticket_set_screenshots(
     id: u32,
     paths: &[String],
 ) -> Result<()> {
-    ticket_edit(eng, project, id, None, None, None, Some(paths))
+    ticket_edit(eng, project, id, None, None, None, Some(paths), None)
 }
 
-/// `ticket_update` and `ticket_set_screenshots` as one change: all or nothing.
-pub fn ticket_edit(
+/// `ticket_update`, `ticket_set_screenshots` and a new `order` as one change:
+/// all or nothing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ticket_edit(
     eng: &TicketEngine,
     project: &str,
     id: u32,
@@ -708,6 +710,7 @@ pub fn ticket_edit(
     description: Option<String>,
     acceptance: Option<String>,
     shots: Option<&[String]>,
+    order: Option<&super::board_tools::Order>,
 ) -> Result<()> {
     if title.as_deref().is_some_and(|t| t.trim().is_empty()) {
         bail!("a ticket needs a title");
@@ -752,8 +755,12 @@ pub fn ticket_edit(
     }
     let mut dropped = Vec::new();
     eng.with_db(|db| {
+        let after = order.map(|o| o.resolve_edit(db, project, id)).transpose()?;
         db.transition(project, id, |t| {
             editable(t)?;
+            if let Some(after) = after {
+                t.starts_after = after;
+            }
             if let Some(next) = next {
                 if next
                     .iter()
