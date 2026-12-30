@@ -722,6 +722,9 @@ impl TicketEngine {
                 if let Some(n) = d.review_rounds {
                     r2.review_rounds = n;
                 }
+                if let Some(n) = d.proof_rounds {
+                    r2.proof_rounds = n;
+                }
                 if let Some(n) = d.conflict_attempts {
                     r2.conflict_attempts = n;
                 }

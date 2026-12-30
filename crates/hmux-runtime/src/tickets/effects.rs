@@ -170,6 +170,7 @@ impl TicketEngine {
                 }
                 Effect::StartReviewer => self.schedule_reviewers(project),
                 Effect::StopReviewer => self.stop_reviewer(project, ticket.id),
+                Effect::StartProof | Effect::StopProof => {}
                 Effect::StartMerger { with, paths } => {
                     let (p, id) = (project.to_string(), ticket.id);
                     let (with, paths) = (with.to_owned(), paths.to_owned());

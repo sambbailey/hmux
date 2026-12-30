@@ -4,7 +4,8 @@
 use serde_json::{json, Value};
 
 use super::commands::AskOption;
-use super::config::{BoardConfig, EpicQuestionsTo, MergerFor};
+use super::config::{BoardConfig, EpicQuestionsTo, MergerFor, ProofUnproved};
+use super::proof::ProofOutcome;
 use super::recover::{Recoveries, NOBODY_HERE};
 use super::stops::StopKind;
 use super::{
@@ -246,6 +247,23 @@ pub enum Input {
     ReviewerFailed {
         error: String,
     },
+    /// Proof passed (proved, partly or nothing to run) on `sha`.
+    ProofPass {
+        outcome: ProofOutcome,
+        reason: Option<String>,
+        sha: String,
+    },
+    /// Nothing failed, and nothing could be proved either.
+    ProofHeld {
+        why: String,
+    },
+    ProofSendBack {
+        notes: String,
+    },
+    /// Proof couldn't run: never a pass.
+    ProofFailed {
+        error: String,
+    },
 }
 
 impl Input {
@@ -292,6 +310,10 @@ impl Input {
             Input::ReviewPassHeld { .. } => "review_pass",
             Input::ReviewSendBack { .. } => "review_send_back",
             Input::ReviewerFailed { .. } => "reviewer_failed",
+            Input::ProofPass { .. } => "proof_pass",
+            Input::ProofHeld { .. } => "proof_held",
+            Input::ProofSendBack { .. } => "proof_send_back",
+            Input::ProofFailed { .. } => "proof_failed",
         }
     }
 }
@@ -307,6 +329,10 @@ pub enum Effect {
     StartReviewer,
     /// Stop and archive the ticket's reviewer tab (no-op without one).
     StopReviewer,
+    /// Start Proof on the ticket in Review.
+    StartProof,
+    /// Stop the ticket's Proof agent and app (no-op without them).
+    StopProof,
     /// Unattended: refuse the agent's open permission prompt.
     DenyPermission,
     /// Unattended: run the merge again after `MERGE_RETRY_SECS`.
@@ -363,6 +389,7 @@ pub struct RunDelta {
     pub nudges: Option<u32>,
     pub check_failures: Option<u32>,
     pub review_rounds: Option<u32>,
+    pub proof_rounds: Option<u32>,
     pub conflict_attempts: Option<u32>,
     /// Run outcome to record when the run ends.
     pub ended: Option<String>,
@@ -423,6 +450,12 @@ pub(super) fn waiting_for_slot(t: &Ticket) -> bool {
     t.state == TicketState::Review && t.sub_status.as_deref() == Some(SUB_WAITING_SLOT)
 }
 
+/// Whether this ticket is proved before it merges. Sub-tasks are not: their
+/// epic is proved once.
+fn proves(cfg: &BoardConfig, t: &Ticket) -> bool {
+    cfg.proof_enabled && t.parent_id.is_none()
+}
+
 /// A ticket a schedule created, which may end with nothing to do. Never an
 /// epic: its sub-tasks hold work of their own.
 pub(super) fn scheduled(t: &Ticket) -> bool {
@@ -463,11 +496,41 @@ impl Step {
     /// Into Review. With the reviewer on, the ticket waits in Review as
     /// `reviewing` while a reviewer tab runs; the owner is notified on its
     /// verdict instead.
-    fn enter_review(&mut self, cfg: &BoardConfig) {
+    fn enter_review(&mut self, cfg: &BoardConfig, t: &Ticket) {
         self.go(TicketState::Review);
         if cfg.reviewer_enabled {
             self.sub_status = Some(SUB_REVIEWING.into());
             self.effects.push(Effect::StartReviewer);
+        } else if proves(cfg, t) {
+            self.prove();
+        }
+    }
+
+    /// Wait in Review while hmux proves the ticket.
+    fn prove(&mut self) {
+        self.sub_status = Some(SUB_PROVING.into());
+        self.effects.push(Effect::StartProof);
+    }
+
+    /// Proof is done without merging: back to Review for the owner, who is
+    /// notified.
+    fn proof_for_owner(&mut self, cfg: &BoardConfig) {
+        self.sub_status = None;
+        self.effects.push(Effect::StopProof);
+        if cfg.notify_on.contains(&TicketState::Review) {
+            self.effects.push(Effect::Notify(TicketState::Review));
+        }
+    }
+
+    fn hold_proof(&mut self, cfg: &BoardConfig, why: &str) {
+        self.event("proof_held", json!({"why": why}));
+        self.proof_for_owner(cfg);
+    }
+
+    /// The owner acts on a ticket being proved: its Proof stops.
+    fn drop_proof(&mut self, t: &Ticket) {
+        if t.sub_status.as_deref() == Some(SUB_PROVING) {
+            self.effects.push(Effect::StopProof);
         }
     }
 
@@ -640,7 +703,8 @@ pub(super) fn step_on(
             s.behind_base = false;
             s.base_conflicts.clear();
         }
-        let reviewing = s.sub_status.as_deref() == Some(SUB_REVIEWING);
+        // Its verdict, not its arrival, is what the owner hears about.
+        let reviewing = matches!(s.sub_status.as_deref(), Some(SUB_REVIEWING | SUB_PROVING));
         if cfg.notify_on.contains(&s.to) && !reviewing && !asks_lead && !quiet {
             s.effects.push(Effect::Notify(s.to));
         }
@@ -947,7 +1011,7 @@ fn apply(
             s.event("submit", json!({"summary": summary}));
             if cfg.check_command.trim().is_empty() {
                 s.event("checks_skipped", json!({}));
-                s.enter_review(cfg);
+                s.enter_review(cfg, t);
                 Ok("submitted")
             } else {
                 s.sub_status = Some(SUB_RUNNING_CHECKS.into());
@@ -974,7 +1038,7 @@ fn apply(
                 return Ok("");
             }
             s.event("checks_passed", json!({}));
-            s.enter_review(cfg);
+            s.enter_review(cfg, t);
             Ok("checks passed")
         }
         Input::ChecksFailed { output_tail } => {
@@ -1018,7 +1082,7 @@ fn apply(
                 Ok("checks failed")
             }
         }
-        Input::Approve => approve_from(t, &input, s),
+        Input::Approve => approve_from(t, &input, unproved(cfg, t, run), s),
         Input::MergeOk => {
             let sub_task = t.parent_id.is_some();
             let from_conflict = sub_task && t.sub_status.as_deref() == Some(SUB_CONFLICT);
@@ -1081,7 +1145,7 @@ fn apply(
                     s.behind_base = false;
                     s.base_conflicts.clear();
                     if cfg.check_command.trim().is_empty() {
-                        s.enter_review(cfg);
+                        s.enter_review(cfg, t);
                         Ok("conflict settled")
                     } else {
                         s.sub_status = Some(SUB_RUNNING_CHECKS.into());
@@ -1217,6 +1281,7 @@ fn apply(
                 return Err(not_allowed(t, &input));
             }
             s.taken_back(t);
+            s.drop_proof(t);
             s.event("send_back", json!({"notes": notes}));
             s.send_back_to_agent(full, "send_back_prompt", notes);
             Ok("sent back")
@@ -1233,6 +1298,9 @@ fn apply(
                 // A sub-task never merges itself: the lead merges it.
                 s.effects.push(Effect::StopReviewer);
                 s.ready_for_lead(t);
+            } else if proves(cfg, t) {
+                s.effects.push(Effect::StopReviewer);
+                s.prove();
             } else if cfg.reviewer_auto_merge {
                 s.sub_status = Some(SUB_MERGING.into());
                 s.effects.push(Effect::StopReviewer);
@@ -1292,6 +1360,90 @@ fn apply(
             }
             s.event("reviewer_failed", json!({"error": error}));
             s.review_for_owner(cfg);
+            Ok("")
+        }
+        Input::ProofPass {
+            outcome,
+            reason,
+            sha,
+        } => {
+            if !in_review || t.sub_status.as_deref() != Some(SUB_PROVING) {
+                return Ok("");
+            }
+            s.event(
+                "proof_pass",
+                json!({"outcome": outcome, "reason": reason, "sha": sha}),
+            );
+            let merges = cfg.reviewer_enabled && cfg.reviewer_auto_merge;
+            let waits =
+                *outcome == ProofOutcome::Partly && cfg.proof_unproved == ProofUnproved::Wait;
+            if merges && waits {
+                s.hold_proof(cfg, "some criteria need a Mac or you");
+            } else if merges {
+                s.sub_status = Some(SUB_MERGING.into());
+                s.effects.push(Effect::StopProof);
+                s.effects.push(Effect::Merge);
+            } else {
+                s.proof_for_owner(cfg);
+            }
+            Ok("")
+        }
+        Input::ProofHeld { why } => {
+            if !in_review || t.sub_status.as_deref() != Some(SUB_PROVING) {
+                return Ok("");
+            }
+            s.hold_proof(cfg, why);
+            Ok("")
+        }
+        Input::ProofSendBack { notes } => {
+            // Also the replay before a merge, which counts no round.
+            let merging = t.sub_status.as_deref() == Some(SUB_MERGING);
+            if !in_review || !(merging || t.sub_status.as_deref() == Some(SUB_PROVING)) {
+                return Ok("");
+            }
+            let rounds = run.map_or(0, |r| r.proof_rounds);
+            if merging {
+                s.effects.push(Effect::StopProof);
+                s.event("proof_send_back", json!({"notes": notes}));
+                s.send_back_to_agent(full, "send_back_prompt", notes);
+                return Ok("sent back by Proof");
+            }
+            let over = rounds + 1 >= cfg.proof_max_rounds;
+            if over {
+                let why = format!("{} failed rounds", rounds + 1);
+                if !s.recover(run, cfg, StopKind::ProofRounds, &why) {
+                    s.run_delta.proof_rounds = Some(rounds + 1);
+                    s.event(
+                        "proof_gave_up",
+                        json!({"notes": notes, "rounds": rounds + 1, "max_rounds": cfg.proof_max_rounds}),
+                    );
+                    s.proof_for_owner(cfg);
+                    return Ok("");
+                }
+                s.escalate(cfg, "proof failed");
+            }
+            s.effects.push(Effect::StopProof);
+            s.run_delta.proof_rounds = Some(rounds + 1);
+            s.event(
+                "proof_send_back",
+                json!({"notes": notes, "round": rounds + 1, "max_rounds": cfg.proof_max_rounds}),
+            );
+            s.send_back_to_agent(full, "send_back_prompt", notes);
+            Ok("sent back by Proof")
+        }
+        Input::ProofFailed { error } => {
+            let merging = t.sub_status.as_deref() == Some(SUB_MERGING);
+            if !in_review || !(merging || t.sub_status.as_deref() == Some(SUB_PROVING)) {
+                return Ok("");
+            }
+            if !merging && s.recover(run, cfg, StopKind::ProofFailed, error) {
+                // A new Proof agent in its place.
+                s.effects.push(Effect::StopProof);
+                s.effects.push(Effect::StartProof);
+                return Ok("");
+            }
+            s.event("proof_failed", json!({"error": error}));
+            s.proof_for_owner(cfg);
             Ok("")
         }
         Input::BaseMoved { conflicts } => {
@@ -1410,14 +1562,24 @@ fn apply(
             Ok("reset with its epic")
         }
         Input::ManualMove { to } => match (t.state, to) {
-            (Review, Done) => approve_from(t, &input, s),
+            (Review, Done) => approve_from(t, &input, unproved(cfg, t, run), s),
             (Blocked | InProgress | Review, Backlog) => reset_from(t, &input, s),
             _ => Err(not_allowed(t, &input)),
         },
     }
 }
 
-fn approve_from(t: &Ticket, input: &Input, s: &mut Step) -> Result<&'static str, MachineError> {
+/// Approving `t` now would skip a proof it has not passed.
+fn unproved(cfg: &BoardConfig, t: &Ticket, run: Option<&Run>) -> bool {
+    proves(cfg, t) && run.is_none_or(|r| r.proved_sha.is_none())
+}
+
+fn approve_from(
+    t: &Ticket,
+    input: &Input,
+    unproved: bool,
+    s: &mut Step,
+) -> Result<&'static str, MachineError> {
     if t.state != TicketState::Review || busy(t) || waiting_for_slot(t) {
         return Err(not_allowed(t, input));
     }
@@ -1434,7 +1596,14 @@ fn approve_from(t: &Ticket, input: &Input, s: &mut Step) -> Result<&'static str,
             }
         }
     } else {
+        s.drop_proof(t);
         s.approve();
+        // With Proof on, the history says when the owner skipped it.
+        if let Some((_, payload)) = s.events.last_mut() {
+            if unproved {
+                *payload = json!({"without_proof": true});
+            }
+        }
     }
     Ok("")
 }
@@ -1447,6 +1616,7 @@ fn reset_from(t: &Ticket, input: &Input, s: &mut Step) -> Result<&'static str, M
         _ if busy(t) => Err(not_allowed(t, input)),
         _ => {
             s.taken_back(t);
+            s.drop_proof(t);
             s.reset();
             Ok("reset to backlog")
         }
@@ -4085,5 +4255,185 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Effect::DeliverRebase { .. })));
         }
+    }
+
+    fn recovered(s: &Step) -> Option<String> {
+        let (_, p) = s.events.iter().find(|(k, _)| k == "recovered")?;
+        p["kind"].as_str().map(String::from)
+    }
+
+    fn cfg_proof() -> BoardConfig {
+        BoardConfig {
+            proof_enabled: true,
+            reviewer_enabled: true,
+            reviewer_auto_merge: true,
+            ..cfg()
+        }
+    }
+
+    fn proving() -> Ticket {
+        sub(TicketState::Review, SUB_PROVING)
+    }
+
+    fn pass(outcome: ProofOutcome) -> Input {
+        Input::ProofPass {
+            outcome,
+            reason: None,
+            sha: "abc".into(),
+        }
+    }
+
+    fn with_rounds(rounds: u32) -> Run {
+        Run {
+            proof_rounds: rounds,
+            ..run(0, 0)
+        }
+    }
+
+    #[test]
+    fn a_review_pass_goes_to_proof_and_not_straight_to_the_merge() {
+        let t = sub(TicketState::Review, SUB_REVIEWING);
+        let s = step(
+            &t,
+            None,
+            &cfg_proof(),
+            Input::ReviewPass {
+                summary: "ok".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_PROVING));
+        assert_eq!(s.effects, [Effect::StopReviewer, Effect::StartProof]);
+        assert!(has_event(&s, "review_pass"));
+    }
+
+    #[test]
+    fn without_a_reviewer_checks_lead_to_proof_quietly() {
+        let mut c = cfg_proof();
+        c.reviewer_enabled = false;
+        let mut t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        let s = step(&t, None, &c, Input::ChecksPassed).unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_PROVING));
+        assert_eq!(s.effects, [Effect::StartProof]);
+        // A sub-task is not proved: its epic is.
+        t.parent_id = Some(9);
+        let s = step(&t, None, &c, Input::ChecksPassed).unwrap();
+        assert_eq!(s.sub_status, None);
+        assert!(!s.effects.contains(&Effect::StartProof));
+    }
+
+    #[test]
+    fn a_proof_pass_merges_or_waits_for_the_owner() {
+        use ProofOutcome::*;
+        for outcome in [Proved, Partly, NothingToRun] {
+            let s = step(&proving(), None, &cfg_proof(), pass(outcome)).unwrap();
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING), "{outcome:?}");
+            assert_eq!(s.effects, [Effect::StopProof, Effect::Merge]);
+        }
+        let mut c = cfg_proof();
+        c.proof_unproved = ProofUnproved::Wait;
+        let s = step(&proving(), None, &c, pass(Partly)).unwrap();
+        assert!(has_event(&s, "proof_held") && has_event(&s, "proof_pass"));
+        assert_eq!(s.sub_status, None);
+        let owner = [Effect::StopProof, Effect::Notify(TicketState::Review)];
+        assert_eq!(s.effects, owner);
+        for (reviewer, auto) in [(true, false), (false, false)] {
+            let mut c = cfg_proof();
+            (c.reviewer_enabled, c.reviewer_auto_merge) = (reviewer, auto);
+            let s = step(&proving(), None, &c, pass(Proved)).unwrap();
+            assert_eq!(
+                (s.sub_status.as_deref(), &s.effects[..]),
+                (None, &owner[..])
+            );
+        }
+        // Only a ticket being proved takes a pass.
+        let t = ticket(TicketState::Review);
+        let s = step(&t, None, &cfg_proof(), pass(Proved)).unwrap();
+        assert!(s.effects.is_empty());
+    }
+
+    #[test]
+    fn a_held_proof_waits_for_the_owner() {
+        let held = Input::ProofHeld {
+            why: "no app".into(),
+        };
+        let s = step(&proving(), None, &cfg_proof(), held).unwrap();
+        assert!(has_event(&s, "proof_held"));
+        assert_eq!(s.sub_status, None);
+    }
+
+    #[test]
+    fn a_proof_send_back_counts_rounds_and_then_gives_up() {
+        let back = || Input::ProofSendBack { notes: "n".into() };
+        let s = step(&proving(), Some(&with_rounds(0)), &cfg_proof(), back()).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.run_delta.proof_rounds, Some(1));
+        assert!(s.effects.contains(&Effect::StopProof));
+        assert!(has_event(&s, "proof_send_back"));
+        let s = step(&proving(), Some(&with_rounds(1)), &cfg_proof(), back()).unwrap();
+        assert!(has_event(&s, "proof_gave_up"));
+        assert_eq!((s.to, s.sub_status.as_deref()), (TicketState::Review, None));
+        // Unattended: one more round, on the stronger model.
+        let mut c = cfg_proof();
+        c.unattended = true;
+        c.advisor_enabled = true;
+        let s = step(&proving(), Some(&with_rounds(1)), &c, back()).unwrap();
+        assert_eq!(recovered(&s), Some("proof_rounds".to_string()));
+        assert_eq!(s.to, TicketState::InProgress);
+        assert!(escalated(&s));
+    }
+
+    #[test]
+    fn a_proof_that_could_not_run_is_retried_once_unattended_and_never_passes() {
+        let failed = || Input::ProofFailed { error: "e".into() };
+        let s = step(&proving(), Some(&run(0, 0)), &cfg_proof(), failed()).unwrap();
+        assert!(has_event(&s, "proof_failed"));
+        assert!(!s.effects.contains(&Effect::Merge));
+        let mut c = cfg_proof();
+        c.unattended = true;
+        let s = step(&proving(), Some(&run(0, 0)), &c, failed()).unwrap();
+        assert_eq!(s.effects, [Effect::StopProof, Effect::StartProof]);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_PROVING));
+    }
+
+    #[test]
+    fn the_replay_before_a_merge_sends_back_or_waits() {
+        let t = sub(TicketState::Review, SUB_MERGING);
+        let back = Input::ProofSendBack { notes: "n".into() };
+        let s = step(&t, Some(&with_rounds(1)), &cfg_proof(), back).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.run_delta.proof_rounds, None);
+        let mut c = cfg_proof();
+        c.unattended = true;
+        let failed = Input::ProofFailed { error: "e".into() };
+        let s = step(&t, Some(&run(0, 0)), &c, failed).unwrap();
+        assert_eq!((s.sub_status.as_deref(), recovered(&s)), (None, None));
+    }
+
+    #[test]
+    fn the_owner_may_act_on_a_ticket_being_proved() {
+        for input in [
+            Input::Approve,
+            Input::SendBack { notes: "n".into() },
+            Input::ResetToBacklog,
+        ] {
+            let s = step(&proving(), Some(&run(0, 0)), &cfg_proof(), input).unwrap();
+            assert!(s.effects.contains(&Effect::StopProof), "{:?}", s.effects);
+        }
+    }
+
+    #[test]
+    fn an_approve_without_a_proof_says_so() {
+        let t = ticket(TicketState::Review);
+        let approved = |run: &Run, c: &BoardConfig| {
+            let s = step(&t, Some(run), c, Input::Approve).unwrap();
+            let (_, p) = s.events.iter().find(|(k, _)| k == "approve").unwrap();
+            p["without_proof"] == true
+        };
+        let mut proved = run(0, 0);
+        proved.proved_sha = Some("abc".into());
+        assert!(approved(&run(0, 0), &cfg_proof()));
+        assert!(!approved(&proved, &cfg_proof()));
+        assert!(!approved(&run(0, 0), &cfg()));
     }
 }
