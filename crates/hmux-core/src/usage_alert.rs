@@ -193,7 +193,11 @@ mod tests {
     const NOW: u64 = 1_000_000;
 
     fn u(five: Option<(f64, Option<u64>)>, week: Option<(f64, Option<u64>)>) -> Usage {
-        let w = |(pct, resets_at)| UsageWindow { pct, resets_at };
+        let w = |(pct, resets_at)| UsageWindow {
+            poll_only: false,
+            pct,
+            resets_at,
+        };
         Usage {
             five_hour: five.map(w),
             seven_day: week.map(w),

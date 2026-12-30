@@ -27,11 +27,16 @@ use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind
 use crate::eventlog;
 use crate::stop_all::Stopped;
 
+/// How often in a row lost work wakes an agent before it counts as stopped.
+const MAX_LOST_WAKES: u32 = 3;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentEvent {
     TurnEnded,
     PermissionOpened,
     PermissionClosed,
+    /// A restart cut off the agent's turn or background commands.
+    WorkLost,
     Exited {
         error: Option<String>,
     },
@@ -75,6 +80,8 @@ pub(super) struct Inner {
     pub(super) host: Arc<dyn TicketHost>,
     /// Running worker threads; `idle()` waits for zero.
     pub(super) workers: (Mutex<usize>, Condvar),
+    /// Restarts over lost work that woke each agent since its last turn end.
+    pub(super) lost_wakes: Mutex<HashMap<String, u32>>,
     /// Agents with an open permission prompt → generation of the open.
     pub(super) perms: Mutex<(u64, HashMap<String, u64>)>,
     /// Wakes `ticket_ask` / `ticket_submit_for_review` waiters (see `tools.rs`).
@@ -216,6 +223,7 @@ impl TicketEngine {
                 db: Mutex::new(db),
                 host,
                 workers: (Mutex::new(0), Condvar::new()),
+                lost_wakes: Mutex::default(),
                 perms: Mutex::new((0, HashMap::new())),
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
                 sched: Mutex::new(()),
@@ -253,17 +261,19 @@ impl TicketEngine {
     }
 
     pub fn create(&self, project: &str, t: NewTicket) -> Result<Ticket> {
-        self.create_ordered(project, t, None, None)
+        self.create_ordered(project, t, None, None, false)
     }
 
     /// `create`, with `order` (if any) deciding `starts_after` in the same
     /// step, so the ticket is never schedulable before it is set.
+    /// `planned`: the owner already planned it with `chat`.
     pub(super) fn create_ordered(
         &self,
         project: &str,
         mut t: NewTicket,
         order: Option<&Order>,
         chat: Option<&str>,
+        planned: bool,
     ) -> Result<Ticket> {
         let now = self.host().now_ms();
         let ticket = self.with_db(|db| {
@@ -292,6 +302,12 @@ impl TicketEngine {
                     ..AutoPlan::new(Phase::Queued)
                 };
                 db.set_auto_plan(project, made.id, &a)?;
+            }
+            if planned {
+                use super::autoplan::{Phase, PLANNED_WITH_USER_EVENT};
+                db.set_auto_plan(project, made.id, &AutoPlan::new(Phase::Skipped))?;
+                let by = serde_json::json!({ "agent": chat });
+                db.add_event(project, made.id, PLANNED_WITH_USER_EVENT, &by, now)?;
             }
             Ok(made)
         })?;
@@ -1153,8 +1169,17 @@ impl TicketEngine {
         }
     }
 
+    /// Whether lost work may still wake `agent_id` for free. A tab that keeps
+    /// losing it without ever ending a turn is treated as stopped instead.
+    fn may_wake(&self, agent_id: &str) -> bool {
+        let mut wakes = lock(&self.inner.lost_wakes);
+        let n = wakes.entry(agent_id.to_string()).or_default();
+        *n += 1;
+        *n <= MAX_LOST_WAKES
+    }
+
     /// Map an agent (tab) event onto its ticket. Non-ticket agents are ignored.
-    pub fn on_agent_event(&self, agent_id: &str, ev: AgentEvent) {
+    pub fn on_agent_event(&self, agent_id: &str, mut ev: AgentEvent) {
         if self.on_planner_event(agent_id, ev.clone())
             || self.on_checker_event(agent_id, ev.clone())
         {
@@ -1165,6 +1190,13 @@ impl TicketEngine {
             AgentEvent::TurnEnded | AgentEvent::Exited { .. } | AgentEvent::OwnerStopped
         ) {
             self.release_planning_chat(agent_id);
+        }
+        match ev {
+            AgentEvent::TurnEnded => {
+                lock(&self.inner.lost_wakes).remove(agent_id);
+            }
+            AgentEvent::WorkLost if !self.may_wake(agent_id) => ev = AgentEvent::TurnEnded,
+            _ => {}
         }
         let run = match self.with_db(|db| db.run_by_agent(agent_id)) {
             Ok(Some(r)) => r,
@@ -1191,6 +1223,7 @@ impl TicketEngine {
                 Input::PermissionClosed
             }
             AgentEvent::OwnerStopped => Input::OwnerStopped,
+            AgentEvent::WorkLost => Input::WorkLost,
             AgentEvent::Exited { error } => {
                 lock(&self.inner.perms).1.remove(agent_id);
                 Input::TabExited { error }

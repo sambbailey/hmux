@@ -7,6 +7,7 @@ import type { OverviewHost } from './overview.component';
 import { AgentIconComponent } from '../agent-icon.component';
 import { HeatService } from '../heat.service';
 import { RailLabel, RailLabelComponent } from '../rail-label.component';
+import { ScrollEdgesDirective } from '../scroll-edges.directive';
 import { WorkspaceTileComponent } from '../workspace-tile.component';
 import { MachineHeadComponent } from '../machine-head.component';
 import { OverviewViewService } from './overview-view.service';
@@ -17,13 +18,13 @@ import { clusters, draggable, Group, hold, NeedCard, Shown, SidebarModel, TwinGr
 @Component({
   selector: 'hmx-overview-rail',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [MachineHeadComponent, NgTemplateOutlet, AgentIconComponent, RailLabelComponent, SideTabComponent, WorkspaceTileComponent],
+  imports: [MachineHeadComponent, NgTemplateOutlet, AgentIconComponent, RailLabelComponent, ScrollEdgesDirective, SideTabComponent, WorkspaceTileComponent],
   host: {
     role: 'navigation', 'aria-label': 'All agents',
     '(pointerenter)': 'pointer.set(true)', '(pointerleave)': 'pointer.set(false); label.set(null)', '(focusout)': 'label.set(null)', '(pointerdown)': 'label.set(null)',
   },
   template: `
-    <div class="list" data-strip (scroll)="label.set(null)">
+    <div class="list" data-strip hmxScrollEdges (scroll)="label.set(null)">
       @for (c of shown().needs; track c.key) {
         <button type="button" class="it" [class.on]="isOn(c)" [attr.data-card]="c.key" [attr.aria-label]="c.title + ', needs you'" (click)="open.emit(c)" (pointerover)="tip($event, c.title, 'needs you')" (focusin)="tip($event, c.title, 'needs you')">
           @if (c.agent; as a) { <hmx-agent-icon [agent]="a" [connecting]="false" [heat]="heats.tabHeat(a)" /> }

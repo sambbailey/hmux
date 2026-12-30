@@ -235,6 +235,9 @@ impl TicketEngine {
         };
         let (project, id) = (run.project_id.clone(), run.ticket_id);
         let error = match ev {
+            AgentEvent::WorkLost => {
+                return self.tell_lost(agent_id, "Finish the review and give your verdict.")
+            }
             AgentEvent::PermissionOpened => {
                 // A prompt nobody answers must not leave the ticket reviewing.
                 let cfg = snapshot(&run).unwrap_or_default();

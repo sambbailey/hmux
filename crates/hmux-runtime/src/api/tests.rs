@@ -73,9 +73,9 @@ fn host_with(with: impl FnOnce(&mut CoreState)) -> TestHost {
         std::process::id(),
         N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     );
-    let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+    let tmux = Tmux::for_tests(&socket, paths.tmux_conf.clone()).unwrap();
     let cleanup = Arc::new(Cleanup(
-        Tmux::new(&socket, paths.tmux_conf.clone()).unwrap(),
+        Tmux::for_tests(&socket, paths.tmux_conf.clone()).unwrap(),
     ));
     let mut store = Store::load(&paths.store).unwrap();
     store.add_workspace("Scran", dir.path()).unwrap();
@@ -850,7 +850,8 @@ impl crate::pty_stream::PtyOut for Collect {
 }
 
 fn wait_for(what: &str, f: impl Fn() -> bool) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    // Waits for what must happen are long: they are there to catch a hang, not load.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !f() {
         assert!(
             std::time::Instant::now() < end,
@@ -1816,6 +1817,7 @@ fn a_newly_seen_account_drops_the_old_usage_once() {
     let h = host();
     let reading = |observed_ms, resets_at| Usage {
         five_hour: Some(UsageWindow {
+            poll_only: false,
             pct: 80.0,
             resets_at: Some(resets_at),
         }),
@@ -1895,7 +1897,7 @@ fn sim_in<'a>(list: &'a Value, udid: &str) -> &'a Value {
 
 /// The last list sent, once `done` says it is the one.
 fn sim_event_when(h: &TestHost, done: impl Fn(&Value) -> bool) -> Value {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         if let Some(l) = sim_events(h).last().filter(|l| done(l)) {
             return l.clone();
@@ -2741,7 +2743,9 @@ fn the_owners_hold_ends_when_the_device_is_off_or_the_agent_is_gone() {
     assert!(!user_of(&h, SIM_ON).is_null());
     dispatch(&h, "remove_agent", json!({"agentId": agent})).unwrap();
     assert!(h.state.sim_control.holder(SIM_ON).is_none());
-    assert!(sim_in(sim_events(&h).last().unwrap(), SIM_ON)["user"].is_null());
+    // Waited for: the touch check's look may be what drops the hold, and then
+    // tells the UI after `remove_agent` has returned.
+    sim_event_when(&h, |l| sim_in(l, SIM_ON)["user"].is_null());
 }
 
 #[test]

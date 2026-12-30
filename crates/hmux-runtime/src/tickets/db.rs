@@ -11,6 +11,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde_json::Value;
 
 use super::autoplan::{AutoPlan, Phase};
+#[cfg(test)]
+use super::autoplan::{PlanChoice, PlanQuestion};
 use super::trigger::{Fired, Trigger, TriggerInput};
 use super::{
     CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run, Ticket, TicketKind,
@@ -218,9 +220,11 @@ CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
         check_failures INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (project_id, ticket_id)
     );",
+    "ALTER TABLE ticket_autoplans ADD COLUMN asks TEXT NOT NULL DEFAULT '[]';",
 ];
 
-const AUTO_PLAN_COLS: &str = "phase, attempts, chat, question, checker, checks, check_failures";
+const AUTO_PLAN_COLS: &str =
+    "phase, attempts, chat, question, checker, checks, check_failures, asks";
 
 fn auto_plan_row(r: &rusqlite::Row) -> rusqlite::Result<AutoPlan> {
     Ok(AutoPlan {
@@ -231,6 +235,7 @@ fn auto_plan_row(r: &rusqlite::Row) -> rusqlite::Result<AutoPlan> {
         checker: r.get(4)?,
         checks: r.get(5)?,
         check_failures: r.get(6)?,
+        asks: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
     })
 }
 
@@ -238,7 +243,7 @@ fn write_auto_plan(conn: &Connection, project: &str, id: u32, a: &AutoPlan) -> R
     conn.execute(
         &format!(
             "INSERT OR REPLACE INTO ticket_autoplans (project_id, ticket_id, {AUTO_PLAN_COLS}) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
         ),
         params![
             project,
@@ -249,7 +254,8 @@ fn write_auto_plan(conn: &Connection, project: &str, id: u32, a: &AutoPlan) -> R
             a.question,
             a.checker,
             a.checks,
-            a.check_failures
+            a.check_failures,
+            serde_json::to_string(&a.asks)?
         ],
     )?;
     Ok(())
@@ -1184,7 +1190,7 @@ impl Db {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {AUTO_PLAN_COLS}, ticket_id FROM ticket_autoplans WHERE project_id = ?1"
         ))?;
-        let rows = stmt.query_map([project], |r| Ok((r.get(7)?, auto_plan_row(r)?)))?;
+        let rows = stmt.query_map([project], |r| Ok((r.get(8)?, auto_plan_row(r)?)))?;
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
@@ -1670,6 +1676,14 @@ mod tests {
                 checker: Some("k".into()),
                 checks: 2,
                 check_failures: 1,
+                asks: vec![PlanQuestion {
+                    question: "q".into(),
+                    detail: "d".into(),
+                    choices: vec![PlanChoice {
+                        name: "a".into(),
+                        line: "l".into(),
+                    }],
+                }],
             };
             db.set_auto_plan("A", t.id, &a).unwrap();
             assert_eq!(db.auto_plan("A", t.id).unwrap(), Some(a.clone()));
@@ -1719,12 +1733,12 @@ mod tests {
             let conn = Connection::open(&p).unwrap();
             conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
                 .unwrap();
-            for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+            for m in &MIGRATIONS[..MIGRATIONS.len() - 2] {
                 conn.execute_batch(m).unwrap();
             }
             conn.execute(
                 "INSERT INTO schema_version (version) VALUES (?1)",
-                [(MIGRATIONS.len() - 1) as i64],
+                [(MIGRATIONS.len() - 2) as i64],
             )
             .unwrap();
         }

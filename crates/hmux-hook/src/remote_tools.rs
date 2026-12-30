@@ -562,7 +562,13 @@ impl Tools {
             .unwrap_or(DEFAULT_TIMEOUT_MS)
             .clamp(1, MAX_TIMEOUT_MS);
         let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty());
-        let mut cmd = Command::new(shell.unwrap_or_else(|| "/bin/sh".into()));
+        let shell = shell.unwrap_or_else(|| "/bin/sh".into());
+        let mut cmd = Command::new(&shell);
+        // zsh would lower a background job's priority, and at the lowest one
+        // already it prints that it cannot, into the command's output.
+        if Path::new(&shell).file_name() == Some("zsh".as_ref()) {
+            cmd.args(["-o", "nobgnice"]);
+        }
         cmd.arg("-lc").arg(command);
         let (end, out) = self.run_group(cmd, Duration::from_millis(ms))?;
         let text = clip(&out);
@@ -962,6 +968,16 @@ mod tests {
         assert!(left.iter().all(|p| unsafe { libc::kill(*p, 0) } == 0));
         serve_tools(&t, &b""[..], &mut Vec::new());
         gone(&left);
+    }
+
+    /// zsh would lower a background job's priority, and at the lowest one it
+    /// says it cannot: in the output of a command that did nothing wrong.
+    #[test]
+    fn zsh_leaves_a_background_jobs_priority_alone() {
+        let (_dir, t) = tools_in();
+        let command = r#"[ -z "$ZSH_VERSION" ] || echo $options[bgnice]"#;
+        let out = ok(&t, "Bash", json!({"command": command}));
+        assert!(out == "off\n" || out == "(no output)", "{out}");
     }
 
     #[test]

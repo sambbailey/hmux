@@ -2485,6 +2485,7 @@ mod tests {
     fn usage(ms: u64, pct: f64) -> Usage {
         Usage {
             five_hour: Some(hmux_core::usage::UsageWindow {
+                poll_only: false,
                 pct,
                 resets_at: Some(1_764_445_800),
             }),
@@ -2510,6 +2511,7 @@ mod tests {
             let usage = Usage {
                 five_hour: None,
                 seven_day: Some(hmux_core::usage::UsageWindow {
+                    poll_only: false,
                     pct: pct - k as f64,
                     resets_at: Some(now / 1000 + 5 * 86_400),
                 }),
@@ -2624,6 +2626,7 @@ mod tests {
         let mut sink = UsageSink::default();
         let w = |p| {
             Some(hmux_core::usage::UsageWindow {
+                poll_only: false,
                 pct: p,
                 resets_at: Some(4_000_000_000),
             })
@@ -2666,6 +2669,7 @@ mod tests {
         let mut sink = UsageSink::default();
         let w = |pct| {
             Some(hmux_core::usage::UsageWindow {
+                poll_only: false,
                 pct,
                 resets_at: Some(4_000_000_000),
             })

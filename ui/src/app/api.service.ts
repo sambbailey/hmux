@@ -3,6 +3,7 @@ import type { VoiceEvent } from './voice';
 import { Injectable } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import type { FilePlace } from './attach-images';
 import type { FileDropEvent } from './drop';
 import type { ResolvedTheme, ThemeId } from './theme';
 import { ask, open } from '@tauri-apps/plugin-dialog';
@@ -1090,6 +1091,14 @@ export interface OpenAskDto {
   options?: AskOptionDto[];
   /** The label of why it must reach the owner. Absent from an older server. */
   mustAsk?: string | null;
+  /** A planner's questions, for its card. Empty for a building agent's; absent from an older server. */
+  plan?: PlanQuestionDto[];
+}
+/** One question of a planner's, with the answers to pick from (none: in the owner's own words). */
+export interface PlanQuestionDto {
+  question: string;
+  detail: string;
+  choices: { name: string; line: string }[];
 }
 export type StopKind =
   | 'question'
@@ -1376,13 +1385,13 @@ export class HmuxApi {
   revealWorkspace(workspaceId: string): Promise<void> {
     return invoke('reveal_workspace', { workspaceId });
   }
-  /** Save an image pasted into a Claude tab (base64); resolves to its file path. */
-  savePastedImage(data: string, mime: string): Promise<string> {
-    return this.t.call('save_pasted_image', { data, mime });
+  /** Save a pasted image (base64) on `at`'s machine; resolves to its file path there. */
+  savePastedImage(data: string, mime: string, at: FilePlace): Promise<string> {
+    return this.t.call('save_pasted_image', { data, mime, ...at });
   }
-  /** A data: URL of an attached png/jpeg/gif/webp, for its thumbnail. */
-  imagePreview(path: string): Promise<string> {
-    return this.t.call('image_preview', { path });
+  /** A data: URL of a png/jpeg/gif/webp on `at`'s machine (absent: this one), for its thumbnail. */
+  imagePreview(path: string, at?: FilePlace): Promise<string> {
+    return this.t.call('image_preview', { path, ...at });
   }
   /** Opens an http(s) or mailto link in the default browser. */
   openUrl(url: string): Promise<void> {

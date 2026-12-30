@@ -1,6 +1,7 @@
-import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
 import type { AgentDto } from './api.service';
 import { isRunning } from './rail';
+import { RailLabel, RailLabelComponent } from './rail-label.component';
 import { ServerIconComponent } from './server-icon.component';
 
 export interface MachineCounts {
@@ -34,15 +35,16 @@ const KINDS = ['needs', 'quiet', 'working', 'done'] as const;
 @Component({
   selector: 'hmx-machine-head',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ServerIconComponent],
+  imports: [RailLabelComponent, ServerIconComponent],
   host: { '[class.rail]': 'rail()', '[class.sub]': 'sub()', '[class.folded]': 'folded()', '[class.offline]': 'offline()' },
   template: `
-    <button type="button" class="head" [attr.aria-expanded]="!folded()" [attr.aria-label]="label()" [title]="rail() ? label() : ''" (click)="toggle.emit()">
+    <button type="button" class="head" [attr.aria-expanded]="!folded()" [attr.aria-label]="label()" (click)="toggle.emit()"
+      (pointerenter)="point($event)" (pointerleave)="pointed.set(null)" (focus)="point($event)" (blur)="pointed.set(null)" (pointerdown)="pointed.set(null)">
       <hmx-server-icon [size]="rail() ? 14 : 15" />
-      <span class="name">{{ name() }}</span>
       @if (rail()) {
         @if (folded() && !offline() && urgent(); as m) { <i class="hmx-mark" [attr.data-mark]="m"></i> }
       } @else {
+        <span class="name">{{ name() }}</span>
         <svg class="chev" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
         <span class="sp"></span>
         @if (offline()) {
@@ -59,6 +61,7 @@ const KINDS = ['needs', 'quiet', 'working', 'done'] as const;
         }
       }
     </button>
+    @if (rail() && tip(); as l) { <hmx-rail-label [label]="l" /> }
     @if (!rail() && !offline()) { <span class="acts"><ng-content /></span> }
   `,
   styles: `
@@ -80,14 +83,12 @@ const KINDS = ['needs', 'quiet', 'working', 'done'] as const;
     .acts { position: absolute; top: 1px; right: 4px; display: flex; align-items: center; opacity: 0; pointer-events: none; }
     :host(:hover) .acts, :host:has(.acts :focus-visible) .acts, :host:has(.acts [aria-expanded='true']) .acts { opacity: 1; pointer-events: auto; }
     :host(:hover) .head:has(+ .acts:not(:empty)) .count, :host:has(.acts :focus-visible) .count, :host:has(.acts [aria-expanded='true']) .count { visibility: hidden; }
-    /* Collapsed: a line, the server icon and the name under it, staying in view while its tabs scroll. */
-    :host(.rail) { position: sticky; top: -8px; z-index: 2; width: 40px; margin: 7px auto 0; background: var(--rail-head-bg, var(--sidebar-bg)); }
-    :host(.rail)::before { content: ''; position: absolute; top: -4px; left: 8px; right: 8px; height: 1px; background: var(--divider); }
-    :host(.rail) .head { position: relative; height: 42px; padding: 0; flex-direction: column; justify-content: center; gap: 3px; }
+    /* Collapsed: the server icon alone, leading its tray and staying in view while the tabs scroll. */
+    :host(.rail) { position: sticky; top: 0; z-index: 2; width: 36px; border-radius: 8px; background: var(--rail-head-bg, var(--sidebar-bg)); }
+    :host(.rail) .head { position: relative; height: 28px; padding: 0; justify-content: center; }
     :host(.rail) .head:hover { background: var(--hover-strong); }
-    :host(.rail) hmx-server-icon { color: var(--text); }
-    :host(.rail) .name { max-width: 38px; font-size: calc(9.5px * var(--text-scale, 1)); line-height: 11px; font-weight: 400; color: var(--text-2); }
-    :host(.rail) .hmx-mark { position: absolute; right: 6px; bottom: 19px; box-shadow: 0 0 0 2px var(--rail-head-bg, var(--sidebar-bg)); }
+    :host(.rail) .head:hover hmx-server-icon { color: var(--text); }
+    :host(.rail) .hmx-mark { position: absolute; right: 7px; bottom: 5px; box-shadow: 0 0 0 2px var(--rail-head-bg, var(--sidebar-bg)); }
     :host(.rail) .hmx-mark[data-mark='working'] { background: var(--brand-claude); }
     :host(.rail) .hmx-mark[data-mark='done'] { background: var(--st-done); }
     @media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
@@ -109,9 +110,20 @@ export class MachineHeadComponent {
     const k = KINDS.find((k) => c[k]);
     return k === 'needs' ? 'needs_you' : (k ?? null);
   });
-  protected readonly label = computed(() => {
+  private readonly said = computed(() => {
     const c = this.counts();
-    const said = this.offline() ? ['offline'] : KINDS.filter((k) => c[k]).map((k) => `${c[k]} ${WORDS[k]}`);
-    return [this.name(), ...said].join(', ');
+    return this.offline() ? ['offline'] : KINDS.filter((k) => c[k]).map((k) => `${c[k]} ${k === 'needs' && c[k] === 1 ? 'needs you' : WORDS[k]}`);
   });
+  protected readonly label = computed(() => [this.name(), ...this.said()].join(', '));
+  /** The heading while it is under the pointer or keyboard focus: collapsed, its name stands beside it. */
+  protected readonly pointed = signal<HTMLElement | null>(null);
+  protected readonly tip = computed<RailLabel | null>(() => {
+    const tab = this.pointed();
+    return tab && { tab, name: this.name(), state: this.said().join(' · '), stopped: false, hint: '' };
+  });
+
+  protected point(e: Event): void {
+    const at = e.currentTarget as HTMLElement;
+    if (e.type !== 'focus' || at.matches(':focus-visible')) this.pointed.set(at);
+  }
 }
