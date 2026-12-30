@@ -65,6 +65,7 @@ async function setup(opts: Opts = {}) {
     ticketReady: log('ready', undefined),
     ticketDelete: log('delete', undefined),
     acpPrompt: log('prompt', undefined),
+    chatCopy: log('copy', '/copy'),
     openTicketMock: log('mock', undefined),
     boardState: vi.fn(async () => ({ tickets: t ? [t] : [] })),
     onBoardChanged: vi.fn(async () => () => {}),
@@ -602,5 +603,83 @@ describe('BacklogPageComponent', () => {
     expect(document.activeElement).toBe(box);
     expect([box.value, box.selectionStart]).toEqual(['and keep it small', 3]);
     expect(el.querySelectorAll('.file').length).toBe(1);
+  });
+
+  const attach = (files: string[], id = 0) => () => {
+    const tabs = TestBed.inject(TicketTabsService);
+    TestBed.inject(ChatDrafts).setFiles(tabs.keyOf('w', id), files);
+  };
+
+  it('a file in the first message is in the ticket by its path', async () => {
+    const { write, click, api, settle } = await setup({ t: null, before: attach(['/r/x.ts']) });
+    write('Message Claude', 'Work on this');
+    await settle();
+    await click('Send');
+    expect(api.ticketCreate.mock.calls[0].slice(2, 5)).toEqual(['Work on this\n\n/r/x.ts', '', []]);
+    expect(api.acpPrompt).not.toHaveBeenCalled();
+  });
+
+  it('an agent in the first message goes to the planner, not into the ticket', async () => {
+    const { write, click, api, settle, calls } = await setup({ t: null, before: attach(['agent:a1/Board']) });
+    write('Message Claude', 'Work on this');
+    await settle();
+    await click('Send');
+    expect(api.ticketCreate.mock.calls[0][2]).toBe('Work on this');
+    expect(calls).toEqual(['create', 'planOpen', 'copy', 'prompt']);
+    expect(api.chatCopy).toHaveBeenCalledExactlyOnceWith('pl1', 'a1', 'Board');
+    expect(api.acpPrompt).toHaveBeenCalledExactlyOnceWith('pl1', '', ['/copy'], ['a1']);
+    expect(TestBed.inject(ChatDrafts).files('pl1')).toEqual([]);
+  });
+
+  it('an agent alone is not a ticket; with words on the page it can go', async () => {
+    const a = await setup({ t: null, before: attach(['agent:a1/Board']) });
+    expect(a.button('Send').disabled).toBe(true);
+    a.field('Message Claude').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await a.settle();
+    expect(a.calls).toEqual([]);
+    expect(a.view()).toBe('start');
+    TestBed.resetTestingModule();
+    const b = await setup({ before: attach(['agent:a1/Board'], 7) });
+    expect(b.button('Send').disabled).toBe(false);
+  });
+
+  it('on a ticket with words, message, files and agents go to the planner in one', async () => {
+    const { write, click, api, settle } = await setup({ before: attach(['/r/x.ts', 'agent:a1/Board', '/a.png'], 7) });
+    write('Message Claude', 'Look');
+    await settle();
+    await click('Send');
+    expect(api.acpPrompt).toHaveBeenCalledExactlyOnceWith('pl1', 'Look', ['/r/x.ts', '/copy', '/a.png'], ['a1']);
+    expect(api.ticketUpdate).not.toHaveBeenCalled();
+  });
+
+  it('an agent whose chat cannot be read waits in the planner’s box, and the page says why', async () => {
+    const { write, click, settle, line, chat } = await setup({ t: null, before: attach(['agent:a1/Board']), api: { chatCopy: vi.fn().mockRejectedValue(new Error('x')) } });
+    write('Message Claude', 'Work on this');
+    await settle();
+    await click('Send');
+    expect(chat()).toBeDefined();
+    expect(TestBed.inject(ChatDrafts).files('pl1')).toEqual(['agent:a1/Board']);
+    expect(line()).toContain('Couldn’t read Board’s chat');
+    chat()!.sent.emit();
+    await settle();
+    expect(line()).not.toContain('Couldn’t read');
+  });
+
+  it('an agent is still there to send when Claude could not start the first time', async () => {
+    const ticketPlanOpen = vi.fn().mockRejectedValueOnce(new Error('x')).mockResolvedValue('pl1');
+    const { write, click, settle, api } = await setup({ t: null, before: attach(['agent:a1/Board']), api: { ticketPlanOpen } });
+    write('Message Claude', 'Work on this');
+    await settle();
+    await click('Send');
+    await click('Try again');
+    expect(api.acpPrompt).toHaveBeenCalledExactlyOnceWith('pl1', '', ['/copy'], ['a1']);
+  });
+
+  it('Write it myself keeps a file by its path and an agent by its name', async () => {
+    const { write, click, settle, field } = await setup({ t: null, before: attach(['/r/x.ts', 'agent:a1/Board']) });
+    write('Message Claude', 'Work on this');
+    await settle();
+    await click('Write it myself');
+    expect(field('Detail').value).toBe('Work on this\n\n@Board\n\n/r/x.ts');
   });
 });

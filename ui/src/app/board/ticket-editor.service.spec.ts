@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { HmuxApi, TicketDto } from '../api.service';
 import { BoardService } from './board.service';
 import { ChatDrafts } from '../chat-pane.component';
-import { AUTOSAVE_MS, TicketEditorService } from './ticket-editor.service';
+import { AUTOSAVE_MS, TicketEditorService, splitChips } from './ticket-editor.service';
 import { NEW_TICKET, TICKET_TABS_STORAGE, TicketTabsService } from './ticket-tabs.service';
 
 const WS = 'w1';
@@ -297,6 +297,12 @@ describe('TicketEditorService', () => {
       expect(api.ticketCreate).toHaveBeenCalledExactlyOnceWith(WS, 'Snooze', '', '', ['/a.png'], true);
     });
 
+    it('keeps a file by its path and an agent by its name', async () => {
+      blank();
+      await editor.closeBlank(WS, 'an idea', ['/a.png', '/r/x.ts', 'agent:a1/Board']);
+      expect(api.ticketCreate).toHaveBeenCalledExactlyOnceWith(WS, 'an idea', 'an idea\n\n@Board\n\n/r/x.ts', '', ['/a.png'], true);
+    });
+
     it('does not repeat a message that is already the detail', async () => {
       const wait = deferred<TicketDto>();
       api.ticketCreate.mockReturnValue(wait.promise);
@@ -385,6 +391,32 @@ describe('TicketEditorService', () => {
       expect(api.ticketUpdate).not.toHaveBeenCalled();
     });
 
+    it('adds files by path, once, and leaves agents out', async () => {
+      const s = blank();
+      await s.createForPlan('Work on /r/a.ts', ['/r/a.ts', '/r/x.ts', '/r/docs/', 'agent:a1/Board']);
+      expect(s.text().description).toBe('Work on /r/a.ts\n\n/r/x.ts\n/r/docs/');
+      expect(s.screenshots()).toEqual([]);
+    });
+
+    it('files alone make a ticket', async () => {
+      const s = blank();
+      expect(await s.createForPlan('', ['/r/x.ts'])).toBe(7);
+      expect(s.text().description).toBe('/r/x.ts');
+    });
+
+    it('one image alone makes a ticket too', async () => {
+      const s = blank();
+      expect(await s.createForPlan('', ['/r/shot.png'])).toBe(7);
+      expect(s.text().description).toBe('/r/shot.png');
+    });
+
+    it('an image there is no room for goes by path', async () => {
+      const s = blank();
+      s.setScreenshots(['/1.png', '/2.png', '/3.png', '/4.png']);
+      await s.createForPlan('Look', ['/5.png', '/6.png']);
+      expect(s.text().description).toBe('Look\n\n/6.png');
+    });
+
     it('with words on the page saves those and leaves the message to the chat', async () => {
       const s = blank();
       s.set('title', 'Snooze');
@@ -405,5 +437,18 @@ describe('TicketEditorService', () => {
       expect(s.state()).toBe('failed');
       expect(s.id()).toBeNull();
     });
+
+    it('a ticket that cannot be saved leaves the images in the box only', async () => {
+      api.ticketCreate.mockRejectedValue('disk full');
+      const s = blank();
+      await expect(s.createForPlan('an idea', ['/a.png'])).rejects.toThrow('disk full');
+      expect(s.screenshots()).toEqual([]);
+      expect(s.text().description).toBe('');
+    });
+  });
+
+  it('splitChips tells images, other paths and agents apart', () => {
+    expect(splitChips(['/a.png', '/r/x.ts', '/r/docs/', 'agent:a1/Board'])).toEqual({ shots: ['/a.png'], paths: ['/r/x.ts', '/r/docs/'], agents: ['agent:a1/Board'] });
+    expect(splitChips(['1', '2', '3', '4', '5', '6'].map((n) => `/${n}.png`))).toMatchObject({ shots: ['/1.png', '/2.png', '/3.png', '/4.png', '/5.png'], paths: ['/6.png'] });
   });
 });

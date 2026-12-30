@@ -1,7 +1,8 @@
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { HmuxApi, TicketDto } from '../api.service';
 import { ChatDrafts } from '../chat-pane.component';
-import { BoardService, MAX_SCREENSHOTS } from './board.service';
+import { chipAgent } from '../at-agents';
+import { BoardService, MAX_SCREENSHOTS, isScreenshot } from './board.service';
 import { NEW_TICKET, TicketTabsService } from './ticket-tabs.service';
 import { ticketTitle } from './ticket-title';
 
@@ -22,6 +23,20 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 const hasWords = (t: TicketWords): boolean => FIELDS.some((f) => t[f].trim());
 const same = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 const joined = (a: string, b: string): string => (a.trim() && b.trim() ? `${a.trimEnd()}\n\n${b}` : a.trim() ? a : b);
+
+/** A message's chips by what a ticket does with them; `room`: how many more images it takes. */
+export function splitChips(files: string[], room = MAX_SCREENSHOTS): { shots: string[]; paths: string[]; agents: string[] } {
+  const agents = files.filter(chipAgent);
+  const real = files.filter((f) => !chipAgent(f));
+  const shots = real.filter(isScreenshot).slice(0, Math.max(0, room));
+  return { shots, paths: real.filter((f) => !shots.includes(f)), agents };
+}
+
+/** `text` with the paths it doesn't have yet on lines under it. */
+function withPaths(text: string, paths: string[]): string {
+  const said = new Set(text.split(/\s+/));
+  return joined(text, paths.filter((p) => !said.has(p)).join('\n'));
+}
 
 interface Deps {
   api: HmuxApi;
@@ -133,14 +148,17 @@ export class TicketEditSession {
   }
 
   /**
-   * Make sure there is a ticket to plan. On a page with no words the message
-   * becomes the detail and Claude names the ticket; otherwise the message is
-   * the caller's to send. Rejects when the ticket can't be saved.
+   * Make sure there is a ticket to plan. On a page with no words the message,
+   * with its files, becomes the detail and Claude names the ticket; otherwise
+   * they are the caller's to send. Agents always are. Rejects when the ticket can't be saved.
    */
   async createForPlan(message: string, files: string[]): Promise<number> {
-    if ((await this.flush()) === null && !hasWords(this.text()) && message.trim()) {
-      this.setScreenshots([...this.screenshots(), ...files.filter((f) => !this.screenshots().includes(f))]);
-      this.put('description', message);
+    if ((await this.flush()) === null && !hasWords(this.text()) && (message.trim() || files.some((f) => !chipAgent(f)))) {
+      const had = this.screenshots();
+      const { shots, paths } = splitChips(files.filter((f) => !had.includes(f)), MAX_SCREENSHOTS - had.length);
+      this.setScreenshots([...had, ...shots]);
+      // An image alone still needs words to make a ticket of.
+      this.put('description', withPaths(message, message.trim() || paths.length ? paths : shots));
       clearTimeout(this.timer);
       this.running = this.drain(true).finally(() => (this.running = null));
       await this.running;
@@ -148,6 +166,8 @@ export class TicketEditSession {
         // The message is still in Claude's box: don't leave it here as well.
         this.put('description', '');
         this.dirty.delete('description');
+        this.setScreenshots(had);
+        clearTimeout(this.timer);
       }
     }
     const id = this.id();
@@ -377,12 +397,18 @@ export class TicketEditorService {
     if (hasWords(d) || d.screenshots.length || m.text.trim() || m.files.length) this.tabs.restoreNew(ws);
   }
 
-  /** Put an unsent message in the ticket's detail, its images with the ticket's. */
+  /** Put an unsent message in the ticket's detail: files by path, agents by name, its images with the ticket's. */
   keepMessage(ws: string, id: number, message: string, files: string[]): void {
     const s = this.session(ws, id);
+    const had = s.screenshots();
+    const { shots, paths, agents } = splitChips(files.filter((f) => !had.includes(f)), MAX_SCREENSHOTS - had.length);
     // Being planned from this very message: it is the detail already.
-    if (message.trim() && s.text().description.trim() !== message.trim()) s.set('description', joined(s.text().description, message));
-    if (files.length) s.setScreenshots([...new Set([...s.screenshots(), ...files])]);
+    if (withPaths(message, paths).trim() !== s.text().description.trim()) {
+      const names = agents.map((a) => `@${chipAgent(a)!.name}`).join(' ');
+      const words = withPaths(joined(message, names), paths);
+      if (words.trim()) s.set('description', joined(s.text().description, words));
+    }
+    if (shots.length) s.setScreenshots([...had, ...shots]);
   }
 
   /** The ticket was deleted: close its tab and save nothing. */

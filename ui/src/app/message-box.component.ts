@@ -208,6 +208,8 @@ export class MessageBoxComponent implements OnInit {
   /** Esc, and an empty box's button, stop the agent. */
   readonly stoppable = input(false);
   readonly canSendEmpty = input(false);
+  /** An agent on its own is nothing to send. */
+  readonly agentNeedsWords = input(false);
   /** With nothing to send, ⌘↵ is the page's. */
   readonly leaveCmdEnter = input(false);
   /** The rows after a `/`; null: there is no such list. */
@@ -233,7 +235,7 @@ export class MessageBoxComponent implements OnInit {
   protected readonly previews = signal<Record<string, string>>({});
   readonly hasDraft = computed(() => this.draft().trim().length > 0 || this.files().length > 0);
   /** Mid-turn messages: waiting for Claude to take them in (`sent`), or for the turn to end. */
-  protected readonly canSend = computed(() => this.hasDraft() || this.canSendEmpty());
+  protected readonly canSend = computed(() => this.canSendEmpty() || (this.agentNeedsWords() ? !!this.draft().trim() || this.files().some((f) => !chipAgent(f)) : this.hasDraft()));
   protected readonly slashDismissed = signal(false);
   private readonly caret = signal(0);
   /** The text after `/` up to the caret, while the caret is in the first word of a draft that starts with `/`. */

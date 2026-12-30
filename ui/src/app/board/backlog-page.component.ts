@@ -1,5 +1,6 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, linkedSignal, output, signal, untracked, viewChild } from '@angular/core';
+import { chipAgent } from '../at-agents';
 import { AgentDto, HmuxApi, TicketDto } from '../api.service';
 import { ChatFooterComponent, openedWith } from '../chat-footer.component';
 import { ChatDrafts, ChatPaneComponent } from '../chat-pane.component';
@@ -74,7 +75,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
           <div class="in">
             <ng-container [ngTemplateOutlet]="note" />
             <hmx-message-box #box [ownerKey]="boxKey()" [workspaceId]="workspaceId()" [placeholder]="view() === 'start' ? 'Describe it, paste a screenshot, or type @ to add a file or agent' : 'Or plan it with Claude. Type @ to add a file or agent'"
-              [takesDrops]="takesDrops" [canSendEmpty]="hasTitle() && !opening()" [leaveCmdEnter]="true" (sent)="plan($event.text, $event.files)" (draftChange)="onDraft($event)" />
+              [takesDrops]="takesDrops" [canSendEmpty]="hasTitle() && !opening()" [agentNeedsWords]="!facts().hasWords" [leaveCmdEnter]="true" (sent)="plan($event.text, $event.files)" (draftChange)="onDraft($event)" />
             <hmx-chat-footer [agent]="null" [voiceKey]="boxKey()" [modes]="false" [held]="held()" (picked)="pick($event.category, $event.value)" />
             <div class="hint mono">⏎ plan with Claude · ⇧⏎ new line</div>
             @if (view() === 'start') { <button type="button" class="hmx-tb byhand" (click)="writeMyself()">Write it myself</button> }
@@ -222,7 +223,7 @@ export class BacklogPageComponent {
   readonly chatAgentId = computed(() => this.agent()?.id ?? null);
   /** Claude is on a turn, or waits for an answer in one. */
   private readonly busy = computed(() => ['running', 'needs_you'].includes(this.agent()?.status ?? ''));
-  private readonly facts = computed<ViewFacts>(() => ({
+  protected readonly facts = computed<ViewFacts>(() => ({
     hasTicket: this.id() !== null,
     hasWords: Object.values(this.session().text()).some((v) => v.trim()) || this.session().screenshots().length > 0,
     byHand: this.byHand(),
@@ -384,7 +385,7 @@ export class BacklogPageComponent {
   protected async plan(message: string, files: string[]): Promise<void> {
     const s = this.session();
     const words = Object.values(s.text()).some((v) => v.trim());
-    if (this.opening() || (!words && !message)) return;
+    if (this.opening() || (!words && !message && files.every((f) => chipAgent(f)))) return;
     const ws = this.workspaceId();
     const key = this.boxKey();
     const wasBrief = s.id() === null && !words;
@@ -393,31 +394,33 @@ export class BacklogPageComponent {
     this.error.set('');
     this.queued.set('');
     // Only what went: the owner may be typing the next thing already.
-    const sent = (): void => {
+    const sent = (gone: string[]): void => {
       const now = this.drafts.get(key).trim();
       this.drafts.set(key, now.startsWith(message) ? now.slice(message.length).trimStart() : now);
-      this.drafts.setFiles(key, this.drafts.files(key).filter((f) => !files.includes(f)));
+      this.drafts.setFiles(key, this.drafts.files(key).filter((f) => !gone.includes(f)));
     };
     try {
       const id = await s.createForPlan(message, files);
       if (wasBrief) {
         this.stopgap.set(s.text().title);
-        sent();
+        // The agents stay until Claude is there to get them.
+        sent(files.filter((f) => !chipAgent(f)));
       }
       const picks = this.picks();
       const planner = await (Object.keys(picks).length ? this.api.ticketPlanOpen(ws, id, picks) : this.api.ticketPlanOpen(ws, id));
       openedWith(planner, this.held());
-      if (!wasBrief && (message || files.length)) {
-        await this.api.acpPrompt(planner, message, files).catch(() => {
+      const text = wasBrief ? '' : message;
+      const rest = wasBrief ? files.filter((f) => chipAgent(f)) : files;
+      if (text || rest.length) {
+        await this.send(planner, text, rest).catch(() => {
           // Claude is there but didn't take it: it waits in the chat box.
-          this.drafts.set(planner, message);
-          this.drafts.setFiles(planner, files);
+          this.drafts.set(planner, text);
+          this.drafts.setFiles(planner, rest);
         });
-        sent();
+        sent(files);
       }
       // What was typed while Claude started goes on in the chat box, which takes over now.
-      const rest = [this.drafts.get(planner), this.drafts.get(key)].filter(Boolean).join('\n\n');
-      this.drafts.set(planner, rest);
+      this.drafts.set(planner, [this.drafts.get(planner), this.drafts.get(key)].filter(Boolean).join('\n\n'));
       this.drafts.setFiles(planner, [...this.drafts.files(planner), ...this.drafts.files(key)]);
       this.drafts.set(key, '');
       this.drafts.setFiles(key, []);
@@ -429,6 +432,21 @@ export class BacklogPageComponent {
     }
   }
 
+  /** A message to Claude, each agent in it as a copy of its chat. */
+  private async send(planner: string, text: string, files: string[]): Promise<void> {
+    const mentions = files.flatMap((f) => chipAgent(f)?.id ?? []);
+    if (!mentions.length) return this.api.acpPrompt(planner, text, files);
+    const real: string[] = [];
+    for (const f of files) {
+      const a = chipAgent(f);
+      real.push(!a ? f : await this.api.chatCopy(planner, a.id, a.name).catch((e: unknown) => {
+        this.error.set(`Couldn’t read ${a.name}’s chat`);
+        throw e;
+      }));
+    }
+    return this.api.acpPrompt(planner, text, real, mentions);
+  }
+
   protected tryAgain(): void {
     if (this.planFailed()) this.planFromBox();
     else void this.session().flush();
@@ -438,6 +456,7 @@ export class BacklogPageComponent {
   protected messaged(): void {
     const id = this.id();
     this.queued.set('');
+    this.error.set('');
     this.asked.set(null);
     if (!this.busy()) this.sending.set(true);
     if (id !== null && this.ticket()?.proposed === false) void this.api.ticketPark(this.workspaceId(), id).catch(() => {});
