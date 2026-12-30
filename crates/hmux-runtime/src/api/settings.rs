@@ -136,6 +136,28 @@ pub fn update_settings<H: Host>(host: &H, a: UpdateSettingsArgs) -> Result<Setti
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionArgs {
+    pub auto_compact: bool,
+    pub auto_compact_threshold: u8,
+    pub context_window: Option<u64>,
+}
+
+/// An app tells a server it uses when its Claude tabs are to compact: its
+/// Settings, which the server has no page for. The rest stays the server's.
+pub fn set_compaction<H: Host>(host: &H, a: CompactionArgs) -> Result<(), String> {
+    let saved = host
+        .state()
+        .set_compaction(a.auto_compact, a.auto_compact_threshold, a.context_window)
+        .map_err(|e| format!("{e:#}"))?;
+    if let Some(saved) = saved {
+        let saved = serde_json::to_value(saved).map_err(|e| e.to_string())?;
+        host.emit("settings-changed", saved);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DarkArgs {
     pub dark: bool,
 }

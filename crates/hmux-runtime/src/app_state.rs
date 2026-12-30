@@ -505,6 +505,33 @@ impl CoreState {
         Ok(new)
     }
 
+    /// Change only when Claude compacts. The saved settings, or `None` when
+    /// nothing differed.
+    pub fn set_compaction(
+        &self,
+        auto_compact: bool,
+        threshold: u8,
+        context_window: Option<u64>,
+    ) -> anyhow::Result<Option<Settings>> {
+        let mut cur = lock(&self.settings);
+        let new = Settings {
+            auto_compact,
+            auto_compact_threshold: threshold,
+            context_window,
+            ..cur.clone()
+        }
+        .normalized()?;
+        if new == *cur {
+            return Ok(None);
+        }
+        new.save(&self.paths.settings)?;
+        eventlog::log(format!(
+            "compaction: auto {auto_compact} at {threshold}%, window {context_window:?}"
+        ));
+        *cur = new.clone();
+        Ok(Some(new))
+    }
+
     /// Add an agent to (or remove it from) the ones offered for new tabs.
     pub fn set_agent_added(&self, id: &str, added: bool) -> anyhow::Result<Settings> {
         let mut cur = lock(&self.settings);

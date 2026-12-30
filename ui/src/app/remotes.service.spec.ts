@@ -109,6 +109,49 @@ describe('RemotesService', () => {
     expect(resync).toHaveBeenCalledTimes(1);
   });
 
+  const tick = () => new Promise((r) => setTimeout(r));
+  const compactions = (l: FakeLink) => l.calls.filter(([m]) => m === 'set_compaction').map(([, a]) => a);
+
+  it('a remote gets the context window settings on each connect and each change', async () => {
+    const { svc, links, local } = setup();
+    let mine: Record<string, unknown> = { autoCompact: true, autoCompactThreshold: 75, contextWindow: 200000, claudeArgs: '--mine' };
+    local.answer = (m) => (m === 'get_settings' ? mine : undefined);
+    await svc.init();
+    links[0].state.next('connected');
+    await tick();
+    const first = { autoCompact: true, autoCompactThreshold: 75, contextWindow: 200000 };
+    expect(compactions(links[0])).toEqual([first]);
+
+    mine = { autoCompact: false, autoCompactThreshold: 90 };
+    local.listeners.get('settings-changed')!(mine);
+    await tick();
+    const next = { autoCompact: false, autoCompactThreshold: 90, contextWindow: null };
+    expect(compactions(links[0])).toEqual([first, next]);
+
+    links[0].state.next('reconnecting');
+    links[0].state.next('connected');
+    await tick();
+    expect(compactions(links[0])).toEqual([first, next, next]);
+  });
+
+  it('settings that cannot be read are not sent, and a server too old to take them is left', async () => {
+    const { svc, links, local } = setup();
+    local.answer = (m) => {
+      if (m === 'get_settings') throw 'not ready';
+    };
+    await svc.init();
+    links[0].state.next('connected');
+    await tick();
+    expect(compactions(links[0])).toEqual([]);
+
+    links[0].answer = (m) => {
+      if (m === 'set_compaction') throw 'no such method: set_compaction';
+    };
+    local.listeners.get('settings-changed')!({ autoCompact: true, autoCompactThreshold: 90 });
+    await tick();
+    expect(compactions(links[0]).length).toBe(1);
+  });
+
   it('tells a remote when this window comes to the front or leaves it', async () => {
     const front = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     const { svc, links, here } = setup();

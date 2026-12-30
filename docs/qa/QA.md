@@ -207,6 +207,16 @@ Not run (needs the running app). Steps:
 3. Settings: check the two changed notes (Auto-compact, Context window) at the normal and a narrow width.
 4. A terminal Claude Code tab: `/autocompact` says "from CLAUDE_CODE_AUTO_COMPACT_WINDOW".
 
+## Remotes get the context window settings (T-31), 2026-12-30
+The app sends Auto-compact, Compact at and Context window to each remote on connect and on change
+(`set_compaction`); the remote saves them over its own. With two Macs on one server the last to send wins.
+
+Not run (needs the running app and a remote with the new `hmux-daemon`). Steps:
+1. Settings › Context window 200k, then connect the remote. Its `settings.json` has `"contextWindow": 200000`.
+2. New Claude Code terminal tab on the remote: `/autocompact` says "200k (from CLAUDE_CODE_AUTO_COMPACT_WINDOW)".
+3. With "Run Claude on: This Mac", a new Claude chat on the remote: the ring is a share of 200k.
+4. Set Context window to Auto with the remote connected: its `settings.json` follows; a new tab has no variable.
+
 ## Run history
 | Date | Target | Scope | Result | Report |
 |---|---|---|---|---|
