@@ -363,6 +363,10 @@ pub fn stop(mut env: AppEnv, stop_cmd: &str) -> Result<(), String> {
     if !gone {
         return Err(format!("process group {} is still running", env.pgid));
     }
+    // macOS calls a group of zombies gone, maybe before the last `try_wait`.
+    if let Some(mut c) = child {
+        let _ = c.wait();
+    }
     if let Some((addr, _)) = address(&env.url) {
         if addr.ip().is_loopback() && !port_closes(addr.port()) {
             return Err(format!("port {} still answers", addr.port()));

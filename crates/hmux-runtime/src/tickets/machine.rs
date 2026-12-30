@@ -390,6 +390,8 @@ pub struct RunDelta {
     pub check_failures: Option<u32>,
     pub review_rounds: Option<u32>,
     pub proof_rounds: Option<u32>,
+    /// The branch is no longer what Proof proved.
+    pub unprove: bool,
     pub conflict_attempts: Option<u32>,
     /// Run outcome to record when the run ends.
     pub ended: Option<String>,
@@ -1009,6 +1011,7 @@ fn apply(
                 return Ok("");
             }
             s.event("submit", json!({"summary": summary}));
+            s.run_delta.unprove = true;
             if cfg.check_command.trim().is_empty() {
                 s.event("checks_skipped", json!({}));
                 s.enter_review(cfg, t);
@@ -1141,6 +1144,7 @@ fn apply(
                 }
                 // The branch changed, so it is checked and reviewed again.
                 ConflictWith::Base => {
+                    s.run_delta.unprove = true;
                     s.resume_agent();
                     s.behind_base = false;
                     s.base_conflicts.clear();
@@ -1191,6 +1195,7 @@ fn apply(
             if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
                 return Ok("");
             }
+            s.run_delta.unprove = true;
             if cfg.unattended && cfg.reviewer_enabled && t.parent_id.is_none() {
                 // Nobody approves while unattended: the reviewer looks at the
                 // new commits, and only its pass merges them.

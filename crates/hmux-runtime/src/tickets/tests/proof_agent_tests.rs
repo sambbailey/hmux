@@ -301,3 +301,131 @@ fn old_pictures_go_and_reports_stay() {
     assert!(!run.join("a.png").exists());
     assert!(run.join("result.json").exists());
 }
+
+// ---- What may merge ----
+
+fn auto_cfg() -> Value {
+    json!({"proof_enabled": true, "reviewer_enabled": true, "reviewer_auto_merge": true, "max_concurrent": 2})
+}
+
+/// Passes the review and Proof's turn starts.
+fn to_proof(e: &Env) -> String {
+    to_review(e, 1, "b.txt", "b\n");
+    let pass = Input::ReviewPass {
+        summary: "good".into(),
+    };
+    e.eng.input(P, 1, pass).unwrap();
+    e.eng.idle();
+    prover(e, 1)
+}
+
+fn move_base(e: &Env) {
+    std::fs::write(e.repo_path.join("z.txt"), "z\n").unwrap();
+    run_git(&e.repo_path, &["add", "."]);
+    run_git(&e.repo_path, &["commit", "-qm", "base moved"]);
+}
+
+fn in_base(e: &Env, file: &str) -> bool {
+    e.repo_path.join(file).exists()
+}
+
+#[test]
+fn a_proved_commit_lands_by_itself() {
+    let Some(e) = started(auto_cfg()) else { return };
+    with_runner(&e);
+    let a = to_proof(&e);
+    assert!(!in_base(&e, "b.txt"));
+    call(&e, &a, "proof_submit", submission("proved", "true")).unwrap();
+    wait_until("the merge", || state(&e, 1).state == TicketState::Done);
+    assert!(in_base(&e, "b.txt"));
+}
+
+#[test]
+fn a_clean_catch_up_is_replayed_before_it_lands() {
+    let Some(e) = started(auto_cfg()) else { return };
+    with_runner(&e);
+    let a = to_proof(&e);
+    move_base(&e);
+    let first = head(&e, 1);
+    call(&e, &a, "proof_submit", submission("proved", "true")).unwrap();
+    wait_until("the merge", || state(&e, 1).state == TicketState::Done);
+    let proof = e.eng.with_db(|db| db.last_proof(P, 1)).unwrap().unwrap();
+    assert_ne!(proof.sha, first, "the caught-up commit was replayed");
+    assert!(in_base(&e, "b.txt") && in_base(&e, "z.txt"));
+}
+
+/// Passes until the base has `z.txt`.
+struct BreaksWithBase;
+
+impl Runner for BreaksWithBase {
+    fn run(&self, job: &Job) -> Result<JobResult, String> {
+        let mut r = Scripts.run(job)?;
+        if job.cwd.join("z.txt").exists() && !job.cwd.to_string_lossy().contains("base-") {
+            for s in &mut r.scripts {
+                s.ok = false;
+                s.error = Some("gone".into());
+            }
+        }
+        Ok(r)
+    }
+}
+
+#[test]
+fn a_replay_that_fails_sends_back_and_leaves_the_base() {
+    let Some(e) = started(auto_cfg()) else { return };
+    *e.host.proof_runner.lock().unwrap() = Some(Arc::new(BreaksWithBase));
+    let a = to_proof(&e);
+    move_base(&e);
+    call(&e, &a, "proof_submit", submission("proved", "true")).unwrap();
+    wait_until("the send back", || {
+        state(&e, 1).state == TicketState::InProgress
+    });
+    assert!(!in_base(&e, "b.txt"));
+    let worker = agent_of(&e, 1);
+    let told = agent_prompts(&e, &worker).pop().unwrap();
+    assert!(told.contains("broke when combined with main"), "{told}");
+}
+
+#[test]
+fn the_owner_may_merge_without_a_proof_and_it_says_so() {
+    let Some(e) = started(auto_cfg()) else { return };
+    with_runner(&e);
+    let a = to_proof(&e);
+    e.eng.approve(P, 1).unwrap();
+    wait_until("the merge", || state(&e, 1).state == TicketState::Done);
+    assert!(in_base(&e, "b.txt"));
+    assert!(e.host.calls().contains(&HostCall::Archive(a)));
+    let events = e.eng.detail(P, 1).unwrap().events;
+    let approve = events.iter().find(|ev| ev.kind == "approve").unwrap();
+    assert_eq!(approve.payload["without_proof"], json!(true));
+}
+
+#[test]
+fn a_commit_after_the_proof_is_not_merged() {
+    let Some(e) = started(auto_cfg()) else { return };
+    with_runner(&e);
+    let a = to_proof(&e);
+    let wt = e.eng.detail(P, 1).unwrap().run.unwrap().worktree_path;
+    let proved = head(&e, 1);
+    // As if Proof had passed the commit before this one.
+    std::fs::write(wt.join("late.txt"), "late\n").unwrap();
+    run_git(&wt, &["add", "."]);
+    run_git(&wt, &["commit", "-qm", "late"]);
+    let tip = head(&e, 1);
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    e.eng
+        .with_db(|db| {
+            db.set_submitted_sha(run.id, &tip)?;
+            db.set_proved_sha(run.id, Some(&proved))
+        })
+        .unwrap();
+    let pass = Input::ProofPass {
+        outcome: crate::tickets::proof::ProofOutcome::Proved,
+        reason: None,
+        sha: proved,
+    };
+    e.eng.input(P, 1, pass).unwrap();
+    wait_until("the refusal", || has_event(&e, 1, "merge_error"));
+    assert!(!in_base(&e, "late.txt"));
+    drop(a);
+}

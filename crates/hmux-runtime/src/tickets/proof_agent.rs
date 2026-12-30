@@ -19,7 +19,7 @@ use super::checks;
 use super::db::NewProof;
 use super::effects::{template, vars};
 use super::engine::{lock, snapshot, AgentEvent, TicketEngine};
-use super::machine::{Input, SUB_PROVING};
+use super::machine::{Input, SUB_MERGING, SUB_PROVING};
 use super::proof::{CriterionResult, ProofOutcome, ProofReport};
 use super::proof_diff;
 use super::proof_env::{self, AppEnv};
@@ -65,6 +65,16 @@ struct Clock {
     excluded: Duration,
     since: Option<Instant>,
     depth: u32,
+}
+
+/// How the replay before a merge went.
+pub(super) enum ReplayAfter {
+    Passed,
+    /// Notes for the ticket's agent.
+    Failed(String),
+    CouldNotRun(String),
+    /// The owner took the ticket back meanwhile.
+    Stopped,
 }
 
 /// One live Proof agent.
@@ -806,6 +816,132 @@ impl TicketEngine {
             s.cancelled.store(true, Ordering::SeqCst);
             lock(&s.turn).take();
         }
+    }
+
+    /// Add `note` to the ticket's last report.
+    pub(super) fn note_on_proof(&self, project: &str, id: u32, note: &str) {
+        let done = self.with_db(|db| {
+            let Some(mut last) = db.last_proof(project, id)? else {
+                return Ok(());
+            };
+            last.report.notes.push(note.to_string());
+            db.set_report(last.id, &last.report)
+        });
+        if let Err(e) = done {
+            eventlog::log(format!("proof note on {project}/T-{id} failed: {e:#}"));
+        }
+    }
+
+    /// Run the last proof's scripts again on `tip`, the proved commit caught
+    /// up with its base. No agent and no breaks.
+    pub(super) fn replay_saved(
+        &self,
+        ticket: &Ticket,
+        run: &Run,
+        cfg: &super::config::BoardConfig,
+        tip: &str,
+    ) -> Result<ReplayAfter> {
+        let (project, id) = (ticket.project_id.as_str(), ticket.id);
+        let last = self
+            .with_db(|db| db.last_proof(project, id))?
+            .ok_or_else(|| anyhow!("T-{id} has no proof to replay"))?;
+        if last.report.outcome == ProofOutcome::NothingToRun {
+            return Ok(ReplayAfter::Passed);
+        }
+        let merging = || {
+            self.with_db(|db| db.ticket(project, id))
+                .ok()
+                .flatten()
+                .is_some_and(|t| t.sub_status.as_deref() == Some(SUB_MERGING))
+        };
+        let path = self.host().proof_lock();
+        let what = format!("proof replay T-{id}");
+        let Some(_turn) = full_run::wait(&path, &what, None, merging)? else {
+            return Ok(ReplayAfter::Stopped);
+        };
+        if let Err(why) = self.host().proof_preflight(cfg) {
+            return Ok(ReplayAfter::CouldNotRun(why));
+        }
+        let repo = self
+            .repo_of(project)
+            .ok_or_else(|| anyhow!("needs a git repo"))?;
+        let dir = self
+            .host()
+            .project_dir(project)
+            .ok_or_else(|| anyhow!("needs a git repo"))?;
+        let subdir = worktree::subdir_of(&repo, &dir);
+        let base = cfg
+            .base_branch
+            .clone()
+            .ok_or_else(|| anyhow!("no base branch"))?;
+        let base_sha = git::merge_base(&repo, &base, tip)
+            .ok_or_else(|| anyhow!("{tip} shares no history with {base}"))?;
+        let started_ms = self.host().now_ms();
+        let project_dir = self
+            .host()
+            .proofs_root()
+            .join(screenshots::safe_component(project));
+        let run_dir = project_dir
+            .join(format!("T-{id}"))
+            .join(started_ms.to_string());
+        let mut sub = last.submission.clone();
+        sub.breaks.clear();
+        let runner = match self.host().proof_runner() {
+            Ok(r) => r,
+            Err(e) => return Ok(ReplayAfter::CouldNotRun(e)),
+        };
+        let turn = |what: &str| checks::slot(&format!("{what} T-{id}"), merging);
+        let ctx = ReplayCtx {
+            repo: &repo,
+            worktree: &run.worktree_path,
+            subdir: &subdir,
+            sha: tip,
+            base_sha: &base_sha,
+            cfg,
+            project_dir: &project_dir,
+            run_dir: &run_dir,
+            check_tests: false,
+            turn: &turn,
+            runner: runner.as_ref(),
+        };
+        let mut report = match proof_replay::replay(&ctx, &sub) {
+            Ok(r) => r,
+            Err(_) if !merging() => return Ok(ReplayAfter::Stopped),
+            Err(e) => return Ok(ReplayAfter::CouldNotRun(e.0)),
+        };
+        // The owner's "Looks right" holds: it is the same work.
+        for c in &mut report.criteria {
+            c.looked_ms = last
+                .report
+                .criteria
+                .iter()
+                .find(|old| old.text == c.text)
+                .and_then(|old| old.looked_ms);
+        }
+        self.with_db(|db| {
+            db.add_proof(&NewProof {
+                project_id: project.to_string(),
+                ticket_id: id,
+                run_id: run.id,
+                title: ticket.title.clone(),
+                sha: tip.to_string(),
+                base_sha: base_sha.clone(),
+                dir: run_dir.clone(),
+                report: report.clone(),
+                submission: last.submission.clone(),
+                started_ms,
+                ended_ms: self.host().now_ms(),
+            })
+        })?;
+        Ok(match report.outcome {
+            ProofOutcome::Failed => ReplayAfter::Failed(send_back_notes(&report, &sub)),
+            ProofOutcome::Held => ReplayAfter::CouldNotRun(
+                report
+                    .reason
+                    .unwrap_or_else(|| "nothing could be proved".into()),
+            ),
+            _ => ReplayAfter::Passed,
+        })
     }
 
     /// Release the ticket's Proof agent: its app, its tab and the turn.
