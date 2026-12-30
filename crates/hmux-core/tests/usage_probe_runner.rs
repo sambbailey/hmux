@@ -1,6 +1,5 @@
 //! `run_probe` against fake `claude` scripts. Never touches the real `claude`.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -40,8 +39,7 @@ done
 "#
     );
     let bin = dir.path().join("claude");
-    std::fs::write(&bin, script).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hmux_test_util::write_executable(&bin, script);
     Fake { dir, bin }
 }
 
@@ -174,15 +172,13 @@ fn hung_claude_is_killed_at_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let pidfile = dir.path().join("pid");
     let bin = dir.path().join("claude");
-    std::fs::write(
+    hmux_test_util::write_executable(
         &bin,
         format!(
             "#!/bin/sh\necho $$ > {}\nexec sleep 60\n",
             pidfile.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let cfg = ProbeConfig {
         claude_bin: bin,
         path_env: "/usr/bin:/bin".into(),
@@ -204,8 +200,7 @@ fn hung_claude_is_killed_at_timeout() {
 fn claude_exiting_without_a_reply_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("claude");
-    std::fs::write(&bin, "#!/bin/sh\nexit 3\n").unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hmux_test_util::write_executable(&bin, "#!/bin/sh\nexit 3\n");
     let cfg = ProbeConfig {
         claude_bin: bin,
         path_env: "/usr/bin:/bin".into(),

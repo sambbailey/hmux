@@ -559,7 +559,7 @@ const PROD: bool = !cfg!(any(feature = "dev", feature = "qa"));
 fn copy_with_sidecars(env: &Env, dir: &str) -> std::path::PathBuf {
     let dir = env.dir.path().join(dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_hmux-daemon"), dir.join("hmux-daemon")).unwrap();
+    hmux_test_util::copy_executable(env!("CARGO_BIN_EXE_hmux-daemon"), dir.join("hmux-daemon"));
     for sidecar in ["hmux-cli", "hmux-hook"] {
         std::fs::write(dir.join(sidecar), "").unwrap();
     }
