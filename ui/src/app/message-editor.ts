@@ -26,8 +26,8 @@ export interface MessageEditor {
   readonly view: EditorView;
   /** Another text altogether, with nothing to undo back to. */
   reset(text: string, caret: number): void;
-  /** A change from outside the field, which ⌘Z takes back. */
-  edit(text: string, caret: number): void;
+  /** A change from outside the field, which ⌘Z takes back. Edits in a row with the same `dictation` are one ⌘Z. */
+  edit(text: string, caret: number, dictation?: number): void;
   /** A picked mention in place of `from`..`to`. */
   pick(from: number, to: number, ref: string): void;
   attributes(a: Record<string, string | null>): void;
@@ -37,6 +37,8 @@ export interface MessageEditor {
 
 /** Not typed by the owner. */
 const quiet = Annotation.define<boolean>();
+/** The dictation an edit came from. */
+const dictated = Annotation.define<number>();
 /** A pick added a space here. */
 const addedSpace = StateEffect.define<number>();
 /** Punctuation that takes the added space's place. */
@@ -151,6 +153,8 @@ export function createMessageEditor(parent: HTMLElement, text: string, caret: nu
   const hint = new Compartment();
   let attributes: Extension = [];
   let placeholder: Extension = [];
+  /** The dictation the last change to the text came from. */
+  let lastDictation: number | null = null;
 
   const make = (doc: string, anchor: number): EditorState =>
     EditorState.create({
@@ -194,6 +198,7 @@ export function createMessageEditor(parent: HTMLElement, text: string, caret: nu
         EditorView.clipboardInputFilter.of((pasted) => (copied && pasted === copied.plain ? copied.raw : pasted)),
         EditorView.updateListener.of((u) => {
           const head = u.state.selection.main.head;
+          if (u.docChanged) lastDictation = u.transactions.at(-1)?.annotation(dictated) ?? null;
           if (u.docChanged) hooks.change(u.state.doc.toString(), head, !u.transactions.some((t) => t.annotation(quiet)));
           else if (u.selectionSet) hooks.caret(head);
         }),
@@ -218,17 +223,24 @@ export function createMessageEditor(parent: HTMLElement, text: string, caret: nu
       view.setState(make(next, to));
       hooks.change(next, view.state.selection.main.head, false);
     },
-    edit(next, to) {
+    edit(next, to, dictation) {
       const now = view.state.doc.toString();
       let from = 0;
       while (from < now.length && from < next.length && now[from] === next[from]) from++;
       let end = 0;
       while (end < now.length - from && end < next.length - from && now[now.length - 1 - end] === next[next.length - 1 - end]) end++;
+      // 'input.type.compose' is the only user event CodeMirror's history always joins to the step before,
+      // whatever the pause. Full isolation keeps typing from joining the dictation afterwards.
+      const joins = dictation !== undefined && dictation === lastDictation;
       view.dispatch({
         changes: { from, to: now.length - end, insert: next.slice(from, next.length - end) },
         selection: { anchor: Math.min(to, next.length) },
         scrollIntoView: true,
-        annotations: [quiet.of(true), Transaction.userEvent.of('input.external')],
+        annotations: [
+          quiet.of(true),
+          Transaction.userEvent.of(joins ? 'input.type.compose' : 'input.external'),
+          ...(dictation === undefined ? [] : [dictated.of(dictation), isolateHistory.of('full')]),
+        ],
       });
     },
     pick(from, to, ref) {

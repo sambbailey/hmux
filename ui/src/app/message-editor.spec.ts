@@ -158,6 +158,44 @@ describe('message editor', () => {
     expect(text()).toBe('other');
   });
 
+  it('edits of one dictation are one undo step', () => {
+    make('fix ');
+    editor.edit('fix please', 10, 1);
+    select(0);
+    editor.edit('fix please fix teh', 18, 1);
+    editor.edit('fix please fix the test', 23, 1);
+    undo(editor.view);
+    expect(text()).toBe('fix ');
+    redo(editor.view);
+    expect(text()).toBe('fix please fix the test');
+  });
+
+  it('typing right after a dictation is its own undo step', () => {
+    make('');
+    editor.edit('hello', 5, 1);
+    type('!');
+    undo(editor.view);
+    expect(text()).toBe('hello');
+    undo(editor.view);
+    expect(text()).toBe('');
+  });
+
+  it('another dictation, or an edit in between, starts a new undo step', () => {
+    make('');
+    editor.edit('one', 3, 1);
+    editor.edit('one two', 7, 2);
+    undo(editor.view);
+    expect(text()).toBe('one');
+    editor.reset('', 0);
+    editor.edit('one', 3, 1);
+    editor.edit('one\n\nback', 9);
+    editor.edit('one more\n\nback', 8, 1);
+    undo(editor.view);
+    expect(text()).toBe('one\n\nback');
+    undo(editor.view);
+    expect(text()).toBe('one');
+  });
+
   it('keeps attributes and placeholder across a reset', () => {
     make('');
     editor.attributes({ 'aria-label': 'Say', 'aria-controls': null });
