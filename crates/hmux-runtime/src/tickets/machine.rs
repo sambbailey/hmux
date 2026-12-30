@@ -158,6 +158,8 @@ pub enum Input {
         output_tail: String,
     },
     Approve,
+    /// The merge a restart cut off, taken up again.
+    MergeRestart,
     MergeOk,
     MergeFailed {
         error: String,
@@ -294,6 +296,7 @@ impl Input {
             Input::ChecksPassed => "checks_passed",
             Input::ChecksFailed { .. } => "checks_failed",
             Input::Approve => "approve",
+            Input::MergeRestart => "merge_restart",
             Input::MergeOk => "merge_ok",
             Input::MergeFailed { .. } => "merge_failed",
             Input::BranchChanged { .. } => "branch_changed",
@@ -1103,6 +1106,17 @@ fn apply(
             }
         }
         Input::Approve => approve_from(t, &input, unproved(cfg, t, run), s),
+        // hmux restarted mid-merge. Nobody approved anything, so no
+        // `approve` event: the merge is gated as it was before.
+        Input::MergeRestart if t.parent_id.is_none() => {
+            if t.state != TicketState::Review || busy(t) || waiting_for_slot(t) {
+                return Err(not_allowed(t, &input));
+            }
+            s.sub_status = Some(SUB_MERGING.into());
+            s.effects.push(Effect::Merge);
+            Ok("")
+        }
+        Input::MergeRestart => approve_from(t, &input, false, s),
         Input::MergeOk => {
             let sub_task = t.parent_id.is_some();
             let from_conflict = sub_task && t.sub_status.as_deref() == Some(SUB_CONFLICT);

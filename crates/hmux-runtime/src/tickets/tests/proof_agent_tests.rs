@@ -429,3 +429,57 @@ fn a_commit_after_the_proof_is_not_merged() {
     assert!(!in_base(&e, "late.txt"));
     drop(a);
 }
+
+/// Proved, then hmux stopped while the merge was under way, and the base moved.
+fn proved_and_merging(runner: Arc<dyn Runner>) -> Option<Env> {
+    let e = started(cfg())?;
+    *e.host.proof_runner.lock().unwrap() = Some(runner);
+    to_review(&e, 1, "b.txt", "b\n");
+    let a = prover(&e, 1);
+    call(&e, &a, "proof_submit", submission("proved", "true")).unwrap();
+    e.eng.idle();
+    move_base(&e);
+    leave_sub_status(&e, 1, "merging");
+    Some(e)
+}
+
+#[test]
+fn a_merge_resumed_after_a_restart_is_still_replayed() {
+    let Some(e) = proved_and_merging(Arc::new(Scripts)) else {
+        return;
+    };
+    let first = head(&e, 1);
+    e.eng.reconcile_all();
+    wait_until("the merge", || state(&e, 1).state == TicketState::Done);
+    let proof = e.eng.with_db(|db| db.last_proof(P, 1)).unwrap().unwrap();
+    assert_ne!(proof.sha, first, "the caught-up commit was replayed");
+}
+
+#[test]
+fn a_resumed_merge_whose_replay_fails_leaves_the_base() {
+    let Some(e) = proved_and_merging(Arc::new(BreaksWithBase)) else {
+        return;
+    };
+    e.eng.reconcile_all();
+    wait_until("the send back", || {
+        state(&e, 1).state == TicketState::InProgress
+    });
+    assert!(!in_base(&e, "b.txt"));
+}
+
+#[test]
+fn an_approve_without_proof_still_stands_after_a_restart() {
+    let Some((e, _)) = proving() else { return };
+    e.eng.forget_proofs();
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.sub_status = Some("merging".into());
+                Ok(vec![("approve".into(), json!({"without_proof": true}))])
+            })
+        })
+        .unwrap();
+    e.eng.reconcile_all();
+    wait_until("the merge", || state(&e, 1).state == TicketState::Done);
+    assert!(in_base(&e, "b.txt"));
+}

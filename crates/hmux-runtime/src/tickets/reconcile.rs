@@ -213,7 +213,7 @@ impl TicketEngine {
         }
         match (t.state, interrupted.as_deref()) {
             (TicketState::Review, Some(SUB_MERGING | SUB_MERGE_WAIT)) => {
-                if let Err(e) = self.approve(project, id) {
+                if let Err(e) = self.input(project, id, Input::MergeRestart) {
                     self.fail(project, id, &e);
                 }
             }
