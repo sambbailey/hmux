@@ -495,7 +495,6 @@ mod tests {
     use super::*;
     use crate::remotes::SecretStore;
     use crate::ssh_tunnel::{Proc, Spawn};
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
@@ -566,9 +565,7 @@ exec sleep 100
             let tmp = tempfile::tempdir().unwrap();
             let d = tmp.path();
             for (name, text) in [("ssh", SSH), ("adapter", ADAPTER)] {
-                std::fs::write(d.join(name), text).unwrap();
-                let mode = std::fs::Permissions::from_mode(0o755);
-                std::fs::set_permissions(d.join(name), mode).unwrap();
+                hmux_test_util::write_executable(d.join(name), text);
             }
             let lost = d.join("lost");
             let spawn: Spawn = Arc::new(move |_| Ok(Box::new(Link(lost.clone())) as Box<dyn Proc>));

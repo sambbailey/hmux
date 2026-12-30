@@ -1585,10 +1585,10 @@ mod plan_steps {
     };
     use crate::tickets::{StepStatus, TicketState};
 
-    /// A project folder: a git repo holding `src/a.rs`. A repo, so the worker a
-    /// start spawns succeeds: in a plain folder it blocks the ticket at some
-    /// point during the test.
-    fn repo_dir() -> tempfile::TempDir {
+    /// A project folder that is a git repo holding `src/a.rs`. A repo, so the
+    /// worker a start spawns succeeds: in a plain folder it blocks the ticket at
+    /// some point during the test.
+    fn project_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
@@ -1598,9 +1598,9 @@ mod plan_steps {
         dir
     }
 
-    /// An engine on a [`repo_dir`] project.
+    /// An engine whose project folder is a `project_repo`.
     fn setup() -> (TicketEngine, tempfile::TempDir, tempfile::TempDir, u32) {
-        let dir = repo_dir();
+        let dir = project_repo();
         let (eng, wt) = engine(Some(dir.path()));
         let id = eng.create(P, new_ticket("T")).unwrap().id;
         (eng, wt, dir, id)
@@ -2352,7 +2352,7 @@ mod plan_steps {
         tempfile::TempDir,
         u32,
     ) {
-        let dir = repo_dir();
+        let dir = project_repo();
         let wt = tempfile::tempdir().unwrap();
         let fake = Arc::new(FakeHost::new(
             Some(dir.path().to_path_buf()),
