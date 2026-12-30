@@ -1,6 +1,7 @@
 #!/bin/sh
 # The ticket board's check command: what CI runs for Rust and the UI, at low
 # priority, stopping at the first failure. Runs in any worktree of the repo.
+# Build jobs and nice level: docs/machine-settings.md.
 #
 # Runs only the side that changed since the base branch: ui/ the UI steps,
 # crates/ and src-tauri/ the Rust steps, docs/ neither. Everything when unsure,
@@ -24,13 +25,20 @@ if [ -z "${HMUX_CHECKS_QUEUED:-}" ]; then
   exec "$(dirname "$0")/full-run.sh" "$0" "$@"
 fi
 
-# Low priority, nice 15 at most: a caller already niced adds to it, and at 20
-# the tests' own processes barely run.
+# Low priority, and how many build jobs: by day 4 at nice 15, more in this
+# machine's night window (scripts/check-limits.sh). Picked once, when the turn
+# starts, and carried through the re-exec. A caller already niced adds to what
+# it asks for, and one already nicer stays as it is.
 if [ -z "${HMUX_CHECKS_NICED:-}" ]; then
+  limits=$("$(dirname "$0")/check-limits.sh")
+  printf '%s\n' "$limits" | sed 1d
+  HMUX_CHECKS_NICED=$(printf '%s\n' "$limits" | sed -n 1p)
+  export HMUX_CHECKS_NICED
   now=$(ps -o ni= -p $$ | tr -d ' ')
-  export HMUX_CHECKS_NICED=1
-  [ "${now:-0}" -ge 15 ] || exec nice -n $((15 - ${now:-0})) "$0" "$@"
+  level=${HMUX_CHECKS_NICED#* }
+  [ "${now:-0}" -ge "$level" ] || exec nice -n $((level - ${now:-0})) "$0" "$@"
 fi
+jobs=${HMUX_CHECKS_NICED% *}
 printf '== nice %s\n' "$(ps -o ni= -p $$ | tr -d ' ')"
 
 # The runtime tests hold over 3000 files open at once, and Linux allows 1024 by
@@ -51,7 +59,7 @@ case $side in
   *) side=both ;;
 esac
 
-export CARGO_BUILD_JOBS=3
+export CARGO_BUILD_JOBS="$jobs"
 # One build cache for every worktree, outside them all.
 # Runs that go at the same time never share one (see scripts/slot-suffix.sh).
 export CARGO_TARGET_DIR="${HMUX_CHECKS_TARGET:-$HOME/Library/Caches/hmux-checks/target}$(scripts/slot-suffix.sh)"
