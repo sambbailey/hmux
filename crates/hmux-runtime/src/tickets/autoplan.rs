@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use super::config::{self, AgentTicketMode};
 use super::engine::{AgentEvent, TicketEngine};
 use super::plan::{auto_approve, check_plan, open_planner};
+use super::plan_check::find_note;
 use super::tools::{level_arg, must_ask_arg, within_limit, NEEDS_DECISION_TEXT};
 use super::{is_waiting, CreatedBy, EventRow, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::subagents::StartPicks;
@@ -854,6 +855,7 @@ impl TicketEngine {
         let asking = self.with_db(|db| {
             let mut asking = Vec::new();
             let mut checkers = Vec::new();
+            let mut reopened = Vec::new();
             for (id, mut a) in db.auto_plans(project)? {
                 if a.phase == Phase::Running {
                     a.phase = Phase::Queued;
@@ -865,14 +867,16 @@ impl TicketEngine {
                     && db
                         .ticket(project, id)?
                         .is_some_and(|t| unplanned(&t, Some(&a)))
-                    && db.plan_agent(project, id)?.is_some()
                 {
                     let events = db.events(project, id)?;
                     let asks = unanswered(&events);
-                    if !asks.is_empty() && !edited_since_asked(&events) {
+                    let planner = db.plan_agent(project, id)?;
+                    let open = !asks.is_empty() && !edited_since_asked(&events);
+                    if let Some(planner) = planner.filter(|_| open) {
                         let lines: Vec<&str> = asks.iter().map(|q| q.question.as_str()).collect();
                         a.phase = Phase::Asking;
                         a.question = Some(lines.join("\n"));
+                        reopened.push((planner, lines.join(" ")));
                         a.asks = asks;
                     }
                 }
@@ -881,10 +885,14 @@ impl TicketEngine {
                     asking.extend(db.plan_agent(project, id)?);
                 }
             }
-            Ok::<_, anyhow::Error>((asking, checkers))
+            Ok::<_, anyhow::Error>((asking, checkers, reopened))
         });
         match asking {
-            Ok((agents, checkers)) => {
+            Ok((agents, checkers, reopened)) => {
+                // Unlike a live find, nothing has told these planners yet.
+                for (planner, found) in reopened {
+                    self.host().note_agent(&planner, &find_note(&found));
+                }
                 agents
                     .iter()
                     .for_each(|a| self.host().set_needs_you(a, true));

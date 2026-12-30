@@ -267,15 +267,7 @@ impl TicketEngine {
             match (phase, planner) {
                 (Phase::Checking, _) => eng.finish_auto_plan(&p, id),
                 (Phase::Asking, Some(planner)) => {
-                    eng.host().note_agent(
-                        &planner,
-                        &format!(
-                            "A check of your plan found what the owner should have been asked: \
-                             {found} They are asked now. When they answer, revise the design and \
-                             steps to match, then end your turn. If an answer leaves a \
-                             question open, call plan_ask for it."
-                        ),
-                    );
+                    eng.host().note_agent(&planner, &find_note(&found));
                     eng.ask_owner(&p, &ticket, &planner, &found);
                     eng.after(&p);
                 }
@@ -296,6 +288,15 @@ impl TicketEngine {
         .map_err(e)?;
         Ok(RECORDED.into())
     }
+}
+
+/// What the planner is told of questions the check put to the owner.
+pub(super) fn find_note(found: &str) -> String {
+    format!(
+        "A check of your plan found what the owner should have been asked: {found} They are \
+         asked now. When they answer, revise the design and steps to match, then end your turn. \
+         If an answer leaves a question open, call plan_ask for it."
+    )
 }
 
 /// One thing the check says the owner should have been asked: the question,

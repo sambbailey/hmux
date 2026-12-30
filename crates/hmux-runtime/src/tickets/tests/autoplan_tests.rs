@@ -1075,6 +1075,10 @@ fn autoplan_restart_reopens_questions_a_ready_plan_never_showed() {
         agent: planner.clone(),
         on: true
     }));
+    // It never heard them: a bare answer must mean something to it.
+    assert!(e.host.calls()[before..].iter().any(|c| matches!(c,
+        HostCall::Note { agent, text } if *agent == planner
+            && text.contains("Which port? May the full check run?"))));
     let events = e.eng.with_db(|db| db.events(P, t)).unwrap().len();
     e.eng.reconcile_all();
     e.eng.idle();
