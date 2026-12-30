@@ -28,6 +28,7 @@ import { WhoComponent } from './who.component';
       <div class="ph-scroll ph-pad">
         <hmx-ph-who [w]="w()" />
         @if (groups().length > 1) { <div class="ph-lbl mono">{{ step() + 1 }} of {{ groups().length }}</div> }
+        @if (ticket()?.mustAsk; as m) { <p class="ph-sub">Must ask · {{ m }}</p> }
         <h2 class="ph-big">{{ heading() }}</h2>
         @if (sub(); as s) { <p class="ph-sub">{{ s }}</p> }
         @if (ticket(); as t) {

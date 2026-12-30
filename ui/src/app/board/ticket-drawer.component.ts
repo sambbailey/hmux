@@ -44,7 +44,7 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
   switch (e.kind) {
     case 'state': return { label: `${str(p, 'from')} → ${str(p, 'to')}`, detail: str(p, 'reason') };
     case 'progress': return { label: 'Progress', detail: str(p, 'text') };
-    case 'ask': return { label: 'Asked', detail: str(p, 'question') };
+    case 'ask': return { label: str(p, 'must_ask_label') ? `Must ask · ${str(p, 'must_ask_label')}` : 'Asked', detail: str(p, 'question') };
     case 'answer': return { label: 'Answered', detail: str(p, 'answer') };
     case 'decided': return { label: `Agent decided (level ${num(p, 'level')})`, detail: `${str(p, 'question')}\n${str(p, 'decision')}` };
     case 'plan_change_applied': return { label: `Plan updated (level ${num(p, 'level')})`, detail: `Step ${num(p, 'n')}: ${str(p, 'reason')}` };
@@ -219,7 +219,7 @@ export function stateLabel(state: string): string {
               }
             </div>
           } @else if (ticket().blockedKind === 'ask') {
-            <hmx-needs-you [question]="ask().question" [detail]="ask().detail" [file]="ask().file" [approval]="ask().approval" [options]="ask().options" [source]="{ workspaceId: workspaceId(), id: ticket().id }" [busy]="busy()" [canResume]="true"
+            <hmx-needs-you [question]="ask().question" [mustAsk]="ask().mustAsk" [detail]="ask().detail" [file]="ask().file" [approval]="ask().approval" [options]="ask().options" [source]="{ workspaceId: workspaceId(), id: ticket().id }" [busy]="busy()" [canResume]="true"
               (answer)="sendAnswer($event)" (resume)="resume(false)" (open)="openFile()" />
           } @else {
             <h3 class="sec-title">Needs you</h3>
@@ -604,8 +604,8 @@ export class TicketDrawerComponent {
   protected readonly ask = computed(() => {
     const t = this.ticket();
     const ev = [...(this.detail()?.events ?? [])].reverse().find((e) => e.kind === 'ask');
-    const p = (ev?.payload ?? {}) as { question?: string; detail?: string | null; file?: string | null; approval?: boolean; options?: AskOptionDto[] };
-    return { question: t.blockedDetail || p.question || '', detail: p.detail ?? null, file: p.file ?? null, approval: !!p.approval, options: p.options ?? [] };
+    const p = (ev?.payload ?? {}) as { question?: string; detail?: string | null; file?: string | null; approval?: boolean; options?: AskOptionDto[]; must_ask_label?: string | null };
+    return { question: t.blockedDetail || p.question || '', detail: p.detail ?? null, file: p.file ?? null, approval: !!p.approval, options: p.options ?? [], mustAsk: p.must_ask_label ?? null };
   });
 
   protected sendAnswer(text: string): Promise<boolean> {

@@ -11,7 +11,7 @@ export type OpenQuestion = {
   /** The tab that asks: a subagent's own, or a ticket's last. Absent when that tab is gone, or from an older remote. */
   agentId?: string;
 } & (
-  | { kind: 'ticket'; question: string; detail: string | null; file: string | null; approval: boolean; planChange: boolean; ticketId?: number; ticketTitle?: string; options?: AskOptionDto[] }
+  | { kind: 'ticket'; question: string; detail: string | null; file: string | null; approval: boolean; planChange: boolean; ticketId?: number; ticketTitle?: string; options?: AskOptionDto[]; mustAsk?: string | null }
   | { kind: 'question'; message: string; fields: QuestionField[] }
   | { kind: 'permission'; title: string; options: PermissionOption[] }
 );

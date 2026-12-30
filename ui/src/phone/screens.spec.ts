@@ -157,6 +157,18 @@ describe('hmux on the iPhone', () => {
     expect(text()).toContain('hmux on MacBook');
   });
 
+  it('says why a question is a must ask', async () => {
+    const q: OpenQuestion = { ...typed, mustAsk: 'Interrupts you' } as OpenQuestion;
+    waiting.set([{ machine: mac, q }]);
+    await open(q);
+    expect(text()).toContain('Must ask · Interrupts you');
+  });
+
+  it('says nothing of must ask without a reason', async () => {
+    await open(typed);
+    expect(text()).not.toContain('Must ask');
+  });
+
   it('sends a typed answer and returns to the list', async () => {
     await open(typed);
     expect(text()).toContain('Long story');

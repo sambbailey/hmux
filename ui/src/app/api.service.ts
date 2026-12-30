@@ -1082,6 +1082,8 @@ export interface OpenAskDto {
   approval: boolean;
   /** Absent from a server that predates options. */
   options?: AskOptionDto[];
+  /** The label of why it must reach the owner. Absent from an older server. */
+  mustAsk?: string | null;
 }
 export type StopKind =
   | 'question'
