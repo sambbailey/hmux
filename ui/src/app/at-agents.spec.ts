@@ -7,16 +7,17 @@ describe('agentsFor', () => {
   const all = [
     a('me', 'Claude'), a('old', 'Old', 'done', { statusChangedMs: 1 }), a('new', 'New', 'done', { statusChangedMs: 9 }),
     a('run', 'Fix login', 'running'), a('ask', 'Release', 'needs_you'), a('sh', 'dev server', 'idle', { kind: 'shell', statusChangedMs: 5 }),
-    a('sub', 'helper', 'running', { parentId: 'run' }), a('rev', 'Reviewer', 'running', { reviewOf: 'run' }), a('plan', 'Planner', 'running', { planOf: 'T-1' }),
+    a('sub', 'helper', 'running', { parentId: 'run' }), a('rev', 'Reviewer', 'running', { reviewOf: 'run' }), a('plan', 'Plan T-1', 'running', { planOf: 'T-1' }),
   ];
   const ids = (q: string, list = all) => agentsFor(list, 'me', q).map((x) => x.id);
 
-  it('orders by need, work and time, without itself, subagents, reviewers and planners', () => {
-    expect(ids('')).toEqual(['ask', 'run', 'new', 'sh', 'old']);
+  it('orders by need, work and time, with planning chats, without itself, subagents and reviewers', () => {
+    expect(ids('')).toEqual(['ask', 'run', 'plan', 'new', 'sh']);
     expect(ids('', [...all, a('six', 'Six', 'needs_you')]).length).toBe(5);
   });
   it('finds every name with the text, and none for a path', () => {
     expect(ids('LOG')).toEqual(['run']);
+    expect(ids('t-1')).toEqual(['plan']);
     expect(ids('zzz')).toEqual([]);
     expect(ids('src/')).toEqual([]);
     expect(ids('~')).toEqual([]);

@@ -34,23 +34,29 @@ fn save(store: &Store) {
 }
 
 impl AcpRuntime {
-    /// A chat tab of its own: no terminal, subagent, or ticket planner or reviewer.
+    /// A chat the owner talks in, a ticket's planning chat included: no terminal,
+    /// subagent, or ticket reviewer or merger.
     /// Not a Local one: asking it would carry a private chat to Anthropic.
+    fn can_be_asked(&self, a: &Agent) -> bool {
+        a.acp
+            .as_ref()
+            .is_some_and(|i| i.agent != "local" && i.parent_id.is_none() && i.review_of.is_none())
+            && !self
+                .ticket_tools()
+                .is_some_and(|t| t.is_reviewer_agent(&a.id.0) || t.is_merger_agent(&a.id.0))
+    }
+
+    /// One that may ask others too: a planner has only its plan tools.
     fn is_plain_chat(&self, a: &Agent) -> bool {
-        a.acp.as_ref().is_some_and(|i| {
-            i.agent != "local"
-                && i.parent_id.is_none()
-                && i.review_of.is_none()
-                && i.plan_of.is_none()
-        }) && !self.ticket_tools().is_some_and(|t| {
-            t.is_planner_agent(&a.id.0)
-                || t.is_reviewer_agent(&a.id.0)
-                || t.is_merger_agent(&a.id.0)
-        })
+        self.can_be_asked(a)
+            && a.acp.as_ref().is_some_and(|i| i.plan_of.is_none())
+            && !self
+                .ticket_tools()
+                .is_some_and(|t| t.is_planner_agent(&a.id.0))
     }
 
     /// The owner mentioned `targets` in a message to `asker`: a Claude tab may
-    /// message those that are chat tabs of its workspace.
+    /// message those that are chats of its workspace.
     pub fn grant_asks(&self, asker: &str, targets: &[String]) {
         if !self.is_claude(asker) || self.caller_role(asker) != Some(CallerRole::Lead) {
             return;
@@ -71,7 +77,7 @@ impl AcpRuntime {
         };
         let named: Vec<(String, String)> = found
             .into_iter()
-            .filter(|a| a.workspace_id == me.workspace_id && self.is_plain_chat(a))
+            .filter(|a| a.workspace_id == me.workspace_id && self.can_be_asked(a))
             .map(|a| (a.id.0, a.name))
             .collect();
         self.add_asks(asker, named);
@@ -213,7 +219,7 @@ impl AcpRuntime {
         };
         let me = me.ok_or("This tab is gone.")?;
         let target = target.ok_or_else(|| format!("Agent \"{}\" was closed.", grant.name))?;
-        if target.workspace_id != me.workspace_id || !self.is_plain_chat(&target) {
+        if target.workspace_id != me.workspace_id || !self.can_be_asked(&target) {
             return Err(format!("Agent \"{}\" can't be messaged.", target.name));
         }
         let (from, name) = (me.name, target.name);
@@ -313,14 +319,15 @@ impl AcpRuntime {
             .map(|a| a.name.clone())
     }
 
-    /// Whether another agent's question can join the running turn.
+    /// Whether another agent's question can join the running turn. Never a
+    /// planner's: it has no `reply_agent`, so its turn's end is the answer.
     pub(super) fn can_take_question(&self, agent_id: &str, tab: &Tab) -> bool {
         Self::can_queue_ahead(tab)
             && self.run_on(agent_id).is_none()
             && lock(&self.0.core.store)
                 .agent(&AgentId(agent_id.to_string()))
                 .and_then(|a| a.acp.as_ref())
-                .is_some_and(|i| i.replies)
+                .is_some_and(|i| i.replies && i.plan_of.is_none())
     }
 
     /// Question `n` is about to be written into the running turn as `request`.
