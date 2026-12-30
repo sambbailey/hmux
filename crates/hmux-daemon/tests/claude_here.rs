@@ -208,12 +208,10 @@ impl Sshd {
         )
         .unwrap();
         let ssh = dir.join("ssh");
-        fs::write(
+        hmux_test_util::write_executable(
             &ssh,
             format!("#!/bin/sh\nexec {SSH} -F '{}' \"$@\"\n", d("ssh_config")),
-        )
-        .unwrap();
-        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let log = fs::File::create(dir.join("sshd.log")).unwrap();
         let child = Command::new(SSHD)
             .args(["-D", "-e", "-f", &d("sshd_config")])
@@ -359,10 +357,10 @@ impl World {
         let hook = built_hook();
         for side in ["remote", "mac"] {
             fs::create_dir_all(d.join(side)).unwrap();
-            fs::copy(&hook, d.join(side).join("hmux-hook")).unwrap();
+            hmux_test_util::copy_executable(&hook, d.join(side).join("hmux-hook"));
         }
         let bin = d.join("remote/hmux-daemon");
-        fs::copy(env!("CARGO_BIN_EXE_hmux-daemon"), &bin).unwrap();
+        hmux_test_util::copy_executable(env!("CARGO_BIN_EXE_hmux-daemon"), &bin);
         let project = d.join("remote/project");
         fs::create_dir_all(&project).unwrap();
         fs::write(project.join("notes.txt"), "alpha\n").unwrap();

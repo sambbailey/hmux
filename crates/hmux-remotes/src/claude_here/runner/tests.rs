@@ -97,8 +97,7 @@ const INITIALIZE: &str =
 const NEW: &str = r#"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{}}"#;
 
 fn script(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    hmux_test_util::write_executable(path, text);
 }
 
 fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
