@@ -299,13 +299,21 @@ describe('TicketEditorService', () => {
 
     it('keeps a file by its path and an agent by its name', async () => {
       blank();
-      await editor.closeBlank(WS, 'an idea', ['/a.png', '/r/x.ts', 'agent:a1/Board']);
-      expect(api.ticketCreate).toHaveBeenCalledExactlyOnceWith(WS, 'an idea', 'an idea\n\n@Board\n\n/r/x.ts', '', ['/a.png'], true);
+      await editor.closeBlank(WS, 'an idea [@Board](agent:a1/Board)', ['/a.png', '/r/x.ts']);
+      expect(api.ticketCreate).toHaveBeenCalledExactlyOnceWith(WS, 'an idea @Board', 'an idea @Board\n\n/r/x.ts', '', ['/a.png'], true);
+    });
+
+    it('brings an older hmux’s stored agent back as a link', () => {
+      localStorage.setItem(`hmux.ticketMessage.${WS}.0`, JSON.stringify({ text: 'ask', files: ['agent:a1/Board', '/a.png'] }));
+      blank();
+      const key = tabs.keyOf(WS, 0);
+      expect(TestBed.inject(ChatDrafts).get(key)).toBe('ask [@Board](agent:a1/Board)');
+      expect(TestBed.inject(ChatDrafts).files(key)).toEqual(['/a.png']);
     });
 
     it('keeps an agent on its own by name', async () => {
       blank();
-      await editor.closeBlank(WS, '', ['agent:a1/Board']);
+      await editor.closeBlank(WS, '[@Board](agent:a1/Board)');
       expect(api.ticketCreate.mock.calls[0][2]).toBe('@Board');
     });
 
@@ -397,11 +405,18 @@ describe('TicketEditorService', () => {
       expect(api.ticketUpdate).not.toHaveBeenCalled();
     });
 
-    it('adds files by path, once, and leaves agents out', async () => {
+    it('adds files by path, once, and names a mentioned agent', async () => {
       const s = blank();
-      await s.createForPlan('Work on /r/a.ts', ['/r/a.ts', '/r/x.ts', '/r/docs/', 'agent:a1/Board']);
-      expect(s.text().description).toBe('Work on /r/a.ts\n\n/r/x.ts\n/r/docs/');
+      await s.createForPlan('Work on [@a.ts](file:///r/a.ts) with [@Board](agent:a1/Board)', ['/r/x.ts', '/r/docs/']);
+      expect(s.text().description).toBe('Work on /r/a.ts with @Board\n\n/r/x.ts\n/r/docs/');
       expect(s.screenshots()).toEqual([]);
+    });
+
+    it('a mentioned picture goes with the ticket’s images, its path where it was', async () => {
+      const s = blank();
+      await s.createForPlan('see [@shot.png](file:///r/shot.png) now', []);
+      expect(s.text().description).toBe('see /r/shot.png now');
+      expect(s.screenshots()).toEqual(['/stored/0.png']);
     });
 
     it('files alone make a ticket', async () => {
@@ -453,8 +468,8 @@ describe('TicketEditorService', () => {
     });
   });
 
-  it('splitChips tells images, other paths and agents apart', () => {
-    expect(splitChips(['/a.png', '/r/x.ts', '/r/docs/', 'agent:a1/Board'])).toEqual({ shots: ['/a.png'], paths: ['/r/x.ts', '/r/docs/'], agents: ['agent:a1/Board'] });
+  it('splitChips tells images from other paths', () => {
+    expect(splitChips(['/a.png', '/r/x.ts', '/r/docs/'])).toEqual({ shots: ['/a.png'], paths: ['/r/x.ts', '/r/docs/'] });
     expect(splitChips(['1', '2', '3', '4', '5', '6'].map((n) => `/${n}.png`))).toMatchObject({ shots: ['/1.png', '/2.png', '/3.png', '/4.png', '/5.png'], paths: ['/6.png'] });
   });
 });
