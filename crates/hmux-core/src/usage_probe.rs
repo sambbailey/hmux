@@ -200,6 +200,7 @@ pub fn parse_reply(response: &Value, observed_ms: u64) -> ProbeOutcome {
         return ProbeOutcome::Unavailable;
     }
     ProbeOutcome::Usage(Usage {
+        no_session: five_hour.is_none() && seven_day.is_some(),
         five_hour,
         seven_day,
         observed_ms,
@@ -369,6 +370,24 @@ mod tests {
         };
         assert_eq!(u.five_hour.unwrap().resets_at, Some(1_796_047_200));
         assert_eq!(u.seven_day, None);
+    }
+
+    #[test]
+    fn parse_reply_without_a_session_window() {
+        let no_session = |r: &Value| match parse_reply(r, 1) {
+            ProbeOutcome::Usage(u) => u.no_session,
+            other => panic!("expected usage, got {other:?}"),
+        };
+        let week = r#""seven_day":{"utilization":20,"resets_at":null}"#;
+        for limits in [format!(r#""five_hour":null,{week}"#), week.to_string()] {
+            assert!(no_session(&json(&format!(
+                r#"{{"rate_limits":{{{limits}}}}}"#
+            ))));
+        }
+        assert!(!no_session(&fixture()));
+        assert!(!no_session(&json(
+            r#"{"rate_limits":{"five_hour":{"utilization":0,"resets_at":null}}}"#
+        )));
     }
 
     #[test]

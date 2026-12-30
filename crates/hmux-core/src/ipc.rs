@@ -627,6 +627,7 @@ mod tests {
             seven_day: None,
             observed_ms: 99,
             source: crate::usage::UsageSource::default(),
+            no_session: false,
         };
         let um = UsageMessage {
             usage: Some(usage),

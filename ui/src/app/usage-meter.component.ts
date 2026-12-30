@@ -347,7 +347,9 @@ export class UsageMeterComponent implements OnDestroy {
     if (this.agent()) return { session: null, week: null };
     const d = this.stale() ? null : this.verdicts();
     const used = (key: string) => this.gauges().find((g) => g.key === key)?.pct;
-    return { session: forecast(d?.sessionVerdict, this.t(), used('session')), week: forecast(d?.verdict, this.t(), used('week'), WEEK_WINDOW_MS) };
+    // A history loaded before the account lost its 5-hour limit can still forecast it.
+    const session = this.usage()?.fiveHour ? forecast(d?.sessionVerdict, this.t(), used('session')) : null;
+    return { session, week: forecast(d?.verdict, this.t(), used('week'), WEEK_WINDOW_MS) };
   });
   /** When the session runs out, if that is before its reset. */
   readonly sessionOut = computed(() => this.forecasts()['session']?.out ?? null);

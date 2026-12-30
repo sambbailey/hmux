@@ -137,6 +137,7 @@ fn plan_usage(windows: &Value) -> Option<Usage> {
         seven_day,
         observed_ms: now_ms(),
         source: UsageSource::ClaudeTab,
+        no_session: false,
     })
 }
 

@@ -60,6 +60,7 @@ fn claude_usage(f: &Fx, pct: f64) {
         seven_day: None,
         observed_ms: now,
         source: Default::default(),
+        no_session: false,
     });
 }
 

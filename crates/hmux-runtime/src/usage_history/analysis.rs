@@ -361,6 +361,12 @@ fn pct_at(pts: &[(u64, f64)], t: u64) -> f64 {
 }
 
 impl UsageHistoryDto {
+    /// The account has no 5-hour limit, but older samples still hold one.
+    pub fn drop_session(&mut self) {
+        self.session_verdict = VerdictDto::NotEnoughData;
+        self.five_hour_pct = None;
+    }
+
     /// Heartbeats store the last reading again as new, so the samples cannot
     /// show its age: `observed_ms` is when usage was last really read.
     pub fn drop_stale_session(&mut self, observed_ms: u64, now_ms: u64) {
