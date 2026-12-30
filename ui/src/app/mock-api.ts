@@ -2104,7 +2104,13 @@ export class MockHmuxApi implements Api {
   async ticketMergeSendBack(_workspaceId: string, _id: number, _notes: string): Promise<void> {}
   async ticketMergeUndo(_workspaceId: string, _mergeId: number): Promise<void> {}
   async ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
-    return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events: [], planAgent: this.planners.get(`${workspaceId}:${id}`) ?? null };
+    // T-42, sent back once, shows the history of the models it ran on.
+    const events = id !== 42 ? [] : [
+      { id: 1, ms: Date.now() - 900_000, kind: 'model_picked', payload: { tier: 'base', by: 'planner', reason: 'One settings label, with a clear cause.' } },
+      { id: 2, ms: Date.now() - 800_000, kind: 'model_started', payload: { model: 'claude-sonnet-5-5', tier: 'base', by: 'planner', reason: 'One settings label, with a clear cause.' } },
+      { id: 3, ms: Date.now() - 700_000, kind: 'advisor_escalated', payload: { from: 'claude-sonnet-5-5', to: 'claude-opus-5-5', reason: 'reviewer sent it back' } },
+    ];
+    return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events, planAgent: this.planners.get(`${workspaceId}:${id}`) ?? null };
   }
   async ticketChanges(_w: string, _id: number, _sinceReview: boolean): Promise<FileChangeDto[]> {
     return [];
@@ -2149,7 +2155,10 @@ export class MockHmuxApi implements Api {
   async triggerPreview(_workspaceId: string, schedule: ScheduleDto): Promise<number> {
     return mockNextRun(schedule, Date.now());
   }
-  private boardConfig: Record<string, unknown> = { auto_start: true, max_concurrent: 2, agents_decide_up_to: 6, columns: ['Backlog', 'In Progress', 'Review', 'Done'] };
+  private boardConfig: Record<string, unknown> = { auto_start: true, max_concurrent: 2, agents_decide_up_to: 6, columns: ['Backlog', 'In Progress', 'Review', 'Done'],
+    advisor_enabled: true, advisor_base_model: 'claude-sonnet-5-5', advisor_model: 'claude-opus-5-5', advisor_planner_picks: true,
+    advisor_escalate_after_check_failures: 2, advisor_escalate_on_send_back: true, advisor_escalate_on_ask: false,
+  };
   async boardConfigGet(_workspaceId?: string): Promise<BoardConfigDto> {
     return { effective: { ...this.boardConfig }, overridden: [], mustAskNote: MUST_ASK_NOTE };
   }
