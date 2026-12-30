@@ -674,3 +674,32 @@ describe('eventLine for Proof', () => {
     expect(el.querySelector('.page hmx-confirm-dialog')).toBeNull();
   });
 });
+
+describe('TicketDrawerComponent model pick', () => {
+  const modelPick = { tier: 'stronger', by: 'planner', reason: 'Restarts.', base: 'claude-sonnet-5-5', stronger: 'claude-opus-5-5' } as const;
+  const plan = [{ n: 1, title: 'a', files: [], newFiles: [], change: '', check: '', sub: null, status: 'todo' as const, note: '' }];
+  const startsOn = (el: HTMLElement) => [...el.querySelectorAll('section')].find((s) => s.querySelector('h3')?.textContent === 'Starts on');
+  afterEach(() => document.body.replaceChildren());
+
+  it('shows Starts on for a planned ticket that has not started', async () => {
+    const { el } = await setup(ticket({ state: 'backlog', plan, modelPick }));
+    expect(startsOn(el)?.textContent).toContain('Restarts.');
+  });
+
+  it('has no Starts on once started', async () => {
+    const { el } = await setup(ticket({ state: 'in_progress', plan, modelPick: null }));
+    expect(startsOn(el)).toBeUndefined();
+  });
+
+  it('says in the history which model it started on and why', () => {
+    const line = (kind: string, payload: unknown) => eventLine(ev(1, kind, payload));
+    const started = (by: string, reason = '', model: string | null = 'claude-x-1') => line('model_started', { model, tier: 'base', by, reason });
+    expect(started('planner', 'Small.')).toEqual({ label: 'Started on claude-x-1', detail: 'Picked by the planner: Small.' });
+    expect(started('owner').detail).toBe('Picked by you');
+    expect(started('default').detail).toBe('Base model: no pick in the plan');
+    expect(started('settings').detail).toBe("From the board's settings");
+    expect(started('settings', '', null).label).toBe('Started on the default model');
+    expect(line('model_picked', { tier: 'stronger', by: 'planner', reason: 'Restarts.' })).toEqual({ label: 'Model picked: stronger', detail: 'Restarts.' });
+    expect(line('model_picked', { tier: 'base', by: 'owner', reason: '' })).toEqual({ label: 'Model picked: base', detail: 'Picked by you' });
+  });
+});
