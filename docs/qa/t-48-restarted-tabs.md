@@ -22,7 +22,8 @@ got focus. Which field differed was not logged; `events.log` now says
    command, press Restart, then "Restart now". The agent gets a prompt naming the
    command, carries on, and the ticket shows no nudge.
 4. **Stop stays stopped.** Stop the same tab instead. No prompt; the ticket says
-   "stopped by you".
+   "stopped by you". Also run the command again, press the chat's Stop (not the
+   tab's), then Restart and "Restart now": no prompt either.
 5. **hmux restart.** With "on restart: resume", quit hmux while a ticket agent
    works, kill its tmux session, start hmux. The agent is resumed and told what
    was lost.

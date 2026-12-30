@@ -155,6 +155,8 @@ impl AcpRuntime {
     pub(super) fn own_turn_cancelled(&self, agent_id: &str, tab: &mut Tab) {
         tab.after.cancelled = Some(Instant::now());
         tab.after.stopped = true;
+        // Nor is what an earlier restart cut off to be told any more.
+        self.forget_lost(agent_id);
         if tab.after.own_turn && no_prompt_out(tab) {
             self.own_turn_over(agent_id, tab);
         } else {

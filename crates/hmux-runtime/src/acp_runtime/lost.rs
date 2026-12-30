@@ -33,6 +33,11 @@ fn unfinished(tab: &Tab) -> Option<Unfinished> {
         AcpTabState::Ready => tab.after.own_turn(),
         _ => return None,
     };
+    // Stopped by the owner: nothing of it is to be picked up again, though a
+    // command may run on. The next prompt records anew.
+    if tab.after.stopped {
+        return Some(Unfinished::default());
+    }
     let commands: Vec<String> = tab
         .bg
         .list()

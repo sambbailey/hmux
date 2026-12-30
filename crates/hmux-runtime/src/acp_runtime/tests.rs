@@ -11535,6 +11535,65 @@ fn a_queued_message_still_goes_when_the_reload_waits_for_a_command() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The chat's Stop, not the tab's: the command runs on, but the owner stopped
+/// the agent, so a restart must not wake it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_chat_stop_over_a_background_command_leaves_nothing_to_tell() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let gen = live_gen(&f);
+    let (file, dir) = bg_task(&f, "cs1");
+    own_turn_ends(&f);
+    f.rt.cancel(&f.id);
+    assert!(!f.rt.has_lost(&f.id));
+    f.rt.reload_all();
+    assert!(f.rt.restart_waits(&f.id), "the command is still waited for");
+    assert_eq!(live_gen(&f), gen);
+    f.rt.reload(&f.id);
+    assert_eq!(board_events(&f, "work_lost"), 0);
+    assert!(!f.rt.has_lost(&f.id));
+    drop(file);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_chat_stop_the_adapter_never_answers_leaves_nothing_to_tell() {
+    let f = fx(cfg_script());
+    left_unfinished(&f, &[], false);
+    let _h = attach(
+        &f,
+        vec![(f.id.clone(), vec![sent(prompt_req(3, "work")), LIVE.into()])],
+    );
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.cancel(&f.id);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running, "no answer");
+    assert!(!f.rt.has_lost(&f.id));
+    f.rt.reload(&f.id);
+    assert_eq!(board_events(&f, "work_lost"), 0);
+    assert!(!f.rt.has_lost(&f.id));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_prompt_after_a_chat_stop_records_work_again() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let (file, dir) = bg_task(&f, "cs2");
+    own_turn_ends(&f);
+    f.rt.cancel(&f.id);
+    f.rt.prompt(&f.id, "go on").unwrap();
+    wait_for("turn settled", || {
+        prompt_texts(&f) == ["hi", "go on"] && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    f.rt.reload(&f.id);
+    assert_eq!(board_events(&f, "work_lost"), 1);
+    assert!(f.rt.take_lost(&f.id).unwrap().contains("`make`"));
+    drop(file);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- rule suggestions ----
 
 fn learning(f: &Fx) -> &crate::about_you::AboutYou {
