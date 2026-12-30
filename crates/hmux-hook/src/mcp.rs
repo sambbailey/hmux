@@ -249,6 +249,22 @@ fn epic_tools() -> Vec<Value> {
     ]
 }
 
+/// The one tool of a plan's checker (feature `plan_check`).
+fn plan_check_tools() -> Vec<Value> {
+    let keys: Vec<&str> = REASONS.iter().map(|r| r.key).collect();
+    vec![json!({
+        "name": "plan_check_done",
+        "description": "Say what the owner should have been asked. Call this exactly once, as your last action. An empty list means nothing was missed.",
+        "inputSchema": {"type": "object", "properties": {
+            "missed": {"type": "array", "items": {"type": "object", "properties": {
+                "question": {"type": "string", "description": "The question, as you would put it to the owner."},
+                "must_ask_reason": {"type": "string", "enum": keys, "description": "When it is on the must-ask list."},
+                "why": {"type": "string", "description": "Why the owner should decide it."}
+            }, "required": ["question", "why"]}}
+        }, "required": ["missed"]}
+    })]
+}
+
 /// When to make more than one ticket of a piece of work.
 const SPLIT_RULES: &str = "One ticket is the default. Split only where a part can merge and work by itself, at most 4 parts, never one per plan task. Run parts in parallel only if neither needs the other's code and they edit different files; otherwise chain them. Settle mock picks, trial results and permissions with the owner before creating the tickets, and write the answers in each description.";
 
@@ -662,6 +678,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
             tools.extend(sim_tools());
         }
         return Value::Array(tools);
+    }
+    if has("plan_check") {
+        return Value::Array(plan_check_tools());
     }
     if has("plan") {
         // A planner edits only its own ticket: nothing else.
@@ -1473,6 +1492,13 @@ mod tests {
         assert_eq!(design["inputSchema"]["required"], json!(["markdown"]));
         let mock = t.iter().find(|t| t["name"] == "plan_save_mock").unwrap();
         assert_eq!(mock["inputSchema"]["required"], json!(["html"]));
+    }
+
+    #[test]
+    fn plan_check_feature_lists_only_the_verdict() {
+        for f in ["plan_check", "plan_check,tickets,board,plan"] {
+            assert_eq!(names(&listed("lead", f)), ["plan_check_done"], "{f}");
+        }
     }
 
     #[test]

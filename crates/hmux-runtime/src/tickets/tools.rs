@@ -1724,6 +1724,20 @@ impl TicketTools for TicketEngine {
         }
     }
 
+    fn is_plan_checker(&self, agent_id: &str) -> bool {
+        matches!(
+            self.with_db(|db| db.auto_plan_by_checker(agent_id)),
+            Ok(Some(_))
+        )
+    }
+
+    fn plan_check_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
+        match tool {
+            "plan_check_done" => self.check_done(agent_id, args),
+            _ => Err(format!("unknown tool {tool}")),
+        }
+    }
+
     fn planner_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
         REVIEWER_READ_TOOLS.iter().map(|s| s.to_string()).collect()
     }

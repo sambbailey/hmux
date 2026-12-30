@@ -40,6 +40,13 @@ pub enum HostCall {
         effort: Option<String>,
         parent: String,
     },
+    CreatePlanCheckerTab {
+        agent: String,
+        name: String,
+        cwd: PathBuf,
+        model: String,
+        parent: String,
+    },
     CreatePlannerTab {
         name: String,
         cwd: PathBuf,
@@ -291,6 +298,28 @@ impl TicketHost for FakeHost {
             "reviewer-{}",
             self.next_agent.fetch_add(1, Ordering::SeqCst)
         ))
+    }
+
+    fn create_plan_checker_tab(
+        &self,
+        _project: &str,
+        name: &str,
+        cwd: &Path,
+        model: &str,
+        parent: &str,
+    ) -> anyhow::Result<String> {
+        if self.fail_reviewer_tab.load(Ordering::SeqCst) {
+            anyhow::bail!("no checker tab");
+        }
+        let agent = format!("checker-{}", self.next_agent.fetch_add(1, Ordering::SeqCst));
+        self.rec(HostCall::CreatePlanCheckerTab {
+            agent: agent.clone(),
+            name: name.to_string(),
+            cwd: cwd.to_path_buf(),
+            model: model.to_string(),
+            parent: parent.to_string(),
+        });
+        Ok(agent)
     }
 
     fn create_planner_tab(

@@ -1155,7 +1155,9 @@ impl TicketEngine {
 
     /// Map an agent (tab) event onto its ticket. Non-ticket agents are ignored.
     pub fn on_agent_event(&self, agent_id: &str, ev: AgentEvent) {
-        if self.on_planner_event(agent_id, ev.clone()) {
+        if self.on_planner_event(agent_id, ev.clone())
+            || self.on_checker_event(agent_id, ev.clone())
+        {
             return;
         }
         if matches!(
@@ -1366,14 +1368,16 @@ impl TicketEngine {
             for t in all.into_iter().rev() {
                 let run = db.active_run(project, t.id)?;
                 let planner = db.plan_agent(project, t.id)?;
+                let checker = db.auto_plan(project, t.id)?.and_then(|a| a.checker);
                 let now = self.host().now_ms();
                 db.close_stops(project, t.id, EndedBy::Owner, "deleted", now)?;
                 db.delete_ticket(project, t.id, now)?;
-                gone.push((t, run, planner));
+                gone.push((t, run, planner, checker));
             }
             Ok::<_, anyhow::Error>(gone)
         })?;
-        for (ticket, run, planner) in gone {
+        for (ticket, run, planner, checker) in gone {
+            self.close_checker(checker);
             let tid = ticket.id;
             // Its planning chat goes with it (it would otherwise linger, hidden, as a plain lead).
             if let Some(p) = planner {

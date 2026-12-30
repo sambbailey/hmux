@@ -145,15 +145,17 @@ pub(crate) fn unplanned(t: &Ticket, a: Option<&AutoPlan>) -> bool {
 impl TicketEngine {
     /// The owner started the ticket: its planning stops.
     pub(super) fn skip_auto_plan(&self, project: &str, id: u32) -> Result<()> {
-        let planner = self.with_db(|db| {
+        let (checker, planner) = self.with_db(|db| {
             let mut a = db
                 .auto_plan(project, id)?
                 .unwrap_or_else(|| AutoPlan::new(Phase::Skipped));
             a.phase = Phase::Skipped;
             a.question = None;
+            let checker = a.checker.take();
             db.set_auto_plan(project, id, &a)?;
-            db.plan_agent(project, id)
+            Ok::<_, anyhow::Error>((checker, db.plan_agent(project, id)?))
         })?;
+        self.close_checker(checker);
         if let Some(p) = planner {
             self.host().set_needs_you(&p, false);
             self.host().stop_agent(&p);
@@ -171,6 +173,20 @@ impl TicketEngine {
             return;
         }
         let held = self.host().holds_project(project);
+        // A check cut off by the limit, a stop or a restart runs again.
+        let unchecked = self.with_db(|db| {
+            let tickets = db.tickets(project)?;
+            let plans = db.auto_plans(project)?;
+            Ok::<_, anyhow::Error>(tickets.into_iter().find(|t| {
+                let a = plans.get(&t.id);
+                unplanned(t, a)
+                    && held.is_none_or(|at| t.created_ms > at)
+                    && a.is_some_and(|a| a.phase == Phase::Checking && a.checker.is_none())
+            }))
+        });
+        if let Ok(Some(t)) = unchecked {
+            self.start_plan_check(project, t.id);
+        }
         let next = self.with_db(|db| {
             let tickets = db.tickets(project)?;
             let mut plans = db.auto_plans(project)?;
@@ -308,16 +324,18 @@ impl TicketEngine {
     /// The owner joined the chat: from here the planning is theirs.
     fn take_over_planner(&self, agent: &str, project: &str, id: u32) {
         let done = self.with_db(|db| {
-            if let Some(mut a) = db.auto_plan(project, id)? {
-                a.phase = Phase::Manual;
-                a.question = None;
-                db.set_auto_plan(project, id, &a)?;
-            }
-            Ok::<_, anyhow::Error>(())
+            let Some(mut a) = db.auto_plan(project, id)? else {
+                return Ok(None);
+            };
+            a.phase = Phase::Manual;
+            a.question = None;
+            let checker = a.checker.take();
+            db.set_auto_plan(project, id, &a)?;
+            Ok::<_, anyhow::Error>(checker)
         });
-        if let Err(e) = done {
-            eventlog::log(format!("auto plan {project}/T-{id} failed: {e:#}"));
-            return;
+        match done {
+            Ok(checker) => self.close_checker(checker),
+            Err(e) => return eventlog::log(format!("auto plan {project}/T-{id} failed: {e:#}")),
         }
         self.host().note_agent(agent, OWNER_JOINED);
         self.after(project);
@@ -365,6 +383,9 @@ impl TicketEngine {
     /// stop of everything does not. A chat's stop ends its epics' wait.
     pub fn on_planner_cancelled(&self, agent_id: &str) {
         self.release_planning_chat(agent_id);
+        if self.on_checker_cancelled(agent_id) {
+            return;
+        }
         let Some((project, id, Some(phase))) = self.planner_of(agent_id) else {
             return;
         };
@@ -440,7 +461,7 @@ impl TicketEngine {
             && cfg.agent_ticket_mode == AgentTicketMode::Auto
             && !parked;
         if approves_itself {
-            self.finish_auto_plan(project, id);
+            self.start_plan_check(project, id);
             return;
         }
         let done = self.with_db(|db| {
@@ -549,6 +570,17 @@ impl TicketEngine {
 
     pub(super) fn finish_auto_plan(&self, project: &str, id: u32) {
         if let Err(e) = auto_approve(self, project, id) {
+            // Refused: the planner's to put right, as a failed turn is.
+            let back = self.with_db(|db| {
+                if let Some(mut a) = db.auto_plan(project, id)? {
+                    a.phase = Phase::Running;
+                    db.set_auto_plan(project, id, &a)?;
+                }
+                Ok::<_, anyhow::Error>(())
+            });
+            if let Err(x) = back {
+                eventlog::log(format!("auto plan {project}/T-{id} failed: {x:#}"));
+            }
             self.planner_failed(project, id, &format!("{e:#}"));
         }
     }
@@ -557,47 +589,57 @@ impl TicketEngine {
     pub(super) fn reconcile_auto_plans(&self, project: &str) {
         let asking = self.with_db(|db| {
             let mut asking = Vec::new();
+            let mut checkers = Vec::new();
             for (id, mut a) in db.auto_plans(project)? {
-                if at_work(a.phase) {
+                if a.phase == Phase::Running {
                     a.phase = Phase::Queued;
                 }
+                checkers.extend(a.checker.take());
                 a.chat = None;
                 db.set_auto_plan(project, id, &a)?;
                 if a.phase == Phase::Asking {
                     asking.extend(db.plan_agent(project, id)?);
                 }
             }
-            Ok::<_, anyhow::Error>(asking)
+            Ok::<_, anyhow::Error>((asking, checkers))
         });
         match asking {
-            Ok(agents) => agents
-                .iter()
-                .for_each(|a| self.host().set_needs_you(a, true)),
+            Ok((agents, checkers)) => {
+                agents
+                    .iter()
+                    .for_each(|a| self.host().set_needs_you(a, true));
+                checkers
+                    .into_iter()
+                    .for_each(|c| self.close_checker(Some(c)));
+            }
             Err(e) => eventlog::log(format!("reconcile auto plans {project} failed: {e:#}")),
         }
     }
 
     /// The owner opened the planner: the planning is theirs.
     pub(super) fn set_plan_manual(&self, project: &str, id: u32) -> Result<()> {
-        let asking = self.with_db(|db| {
+        let (asking, checker) = self.with_db(|db| {
             let Some(t) = db.ticket(project, id)? else {
-                return Ok(None);
+                return Ok((None, None));
             };
             let old = db.auto_plan(project, id)?;
             if old.is_none() && !unplanned(&t, None) {
-                return Ok(None);
+                return Ok((None, None));
             }
             let mut a = old.unwrap_or_else(|| AutoPlan::new(Phase::Manual));
             let asked = a.phase == Phase::Asking;
             a.phase = Phase::Manual;
             a.question = None;
+            let checker = a.checker.take();
             db.set_auto_plan(project, id, &a)?;
-            Ok::<_, anyhow::Error>(if asked {
+            let asking = if asked {
                 db.plan_agent(project, id)?
             } else {
                 None
-            })
+            };
+            Ok::<_, anyhow::Error>((asking, checker))
         })?;
+        self.close_checker(checker);
         if let Some(agent) = asking {
             self.host().set_needs_you(&agent, false);
         }
@@ -666,4 +708,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "tests/autoplan_tests.rs"]
-mod engine_tests;
+pub(crate) mod engine_tests;

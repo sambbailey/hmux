@@ -1192,6 +1192,18 @@ impl Db {
         write_auto_plan(&self.conn, project, id, a)
     }
 
+    /// The ticket `agent` is checking the plan of: `(project, ticket)`.
+    pub fn auto_plan_by_checker(&self, agent: &str) -> Result<Option<(String, u32)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT project_id, ticket_id FROM ticket_autoplans WHERE checker = ?1",
+                [agent],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// The chat that was making these epics is done: they can be planned.
     /// Returns the projects touched.
     pub fn release_auto_plan_chat(&mut self, chat: &str) -> Result<Vec<String>> {

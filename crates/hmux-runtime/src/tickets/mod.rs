@@ -19,6 +19,7 @@ pub mod merger;
 pub mod open_tickets;
 pub mod overview;
 pub mod plan;
+pub mod plan_check;
 pub mod prompt;
 pub mod reconcile;
 pub mod recover;

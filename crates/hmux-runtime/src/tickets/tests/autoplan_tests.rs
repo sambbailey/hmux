@@ -17,11 +17,11 @@ use crate::tickets::{config, NewTicket, PlanStep, StepStatus, TicketKind};
 
 const P: &str = "p";
 
-pub(super) struct Env {
+pub(crate) struct Env {
     _repo: tempfile::TempDir,
     _wt: tempfile::TempDir,
-    pub(super) host: Arc<FakeHost>,
-    pub(super) eng: TicketEngine,
+    pub(crate) host: Arc<FakeHost>,
+    pub(crate) eng: TicketEngine,
 }
 
 fn run_git(dir: &Path, args: &[&str]) {
@@ -41,7 +41,7 @@ fn run_git(dir: &Path, args: &[&str]) {
     assert!(st.success(), "git {args:?}");
 }
 
-pub(super) fn env(cfg: Value) -> Env {
+pub(crate) fn env(cfg: Value) -> Env {
     let repo = tempfile::tempdir().unwrap();
     let wt = tempfile::tempdir().unwrap();
     run_git(repo.path(), &["init", "-q", "-b", "main"]);
@@ -62,7 +62,7 @@ pub(super) fn env(cfg: Value) -> Env {
 }
 
 impl Env {
-    pub(super) fn add(&self, created_by: CreatedBy, f: impl FnOnce(&mut NewTicket)) -> u32 {
+    pub(crate) fn add(&self, created_by: CreatedBy, f: impl FnOnce(&mut NewTicket)) -> u32 {
         let mut n = NewTicket {
             title: "t".into(),
             description: "d".into(),
@@ -80,31 +80,31 @@ impl Env {
         id
     }
 
-    pub(super) fn chat(&self) -> u32 {
+    pub(crate) fn chat(&self) -> u32 {
         self.add(CreatedBy::Chat, |_| {})
     }
 
-    pub(super) fn plan(&self, id: u32) -> AutoPlan {
+    pub(crate) fn plan(&self, id: u32) -> AutoPlan {
         self.eng
             .with_db(|db| db.auto_plan(P, id))
             .unwrap()
             .expect("no auto plan")
     }
 
-    pub(super) fn phase(&self, id: u32) -> Phase {
+    pub(crate) fn phase(&self, id: u32) -> Phase {
         self.plan(id).phase
     }
 
-    pub(super) fn planner(&self, id: u32) -> Option<String> {
+    pub(crate) fn planner(&self, id: u32) -> Option<String> {
         self.eng.with_db(|db| db.plan_agent(P, id)).unwrap()
     }
 
-    pub(super) fn ticket(&self, id: u32) -> Ticket {
+    pub(crate) fn ticket(&self, id: u32) -> Ticket {
         self.eng.with_db(|db| db.ticket(P, id)).unwrap().unwrap()
     }
 
     /// Save a full plan for `id`, one step per entry of `subs`.
-    pub(super) fn save_plan(&self, id: u32, subs: &[Option<u32>]) {
+    pub(crate) fn save_plan(&self, id: u32, subs: &[Option<u32>]) {
         let steps: Vec<PlanStep> = subs
             .iter()
             .enumerate()
@@ -128,17 +128,27 @@ impl Env {
             .unwrap();
     }
 
-    pub(super) fn event(&self, agent: &str, ev: AgentEvent) {
+    pub(crate) fn event(&self, agent: &str, ev: AgentEvent) {
         self.eng.on_agent_event(agent, ev);
         self.eng.idle();
     }
 
-    pub(super) fn end_turn(&self, id: u32) {
+    pub(crate) fn end_turn(&self, id: u32) {
         let agent = self.planner(id).expect("no planner");
         self.event(&agent, AgentEvent::TurnEnded);
     }
 
-    pub(super) fn set_phase(&self, id: u32, phase: Phase) {
+    /// The plan check finds nothing.
+    pub(crate) fn pass_check(&self, id: u32) {
+        use crate::acp_runtime::TicketTools;
+        let checker = self.plan(id).checker.expect("no checker");
+        self.eng
+            .plan_check_call(&checker, "plan_check_done", &json!({"missed": []}))
+            .unwrap();
+        self.eng.idle();
+    }
+
+    pub(crate) fn set_phase(&self, id: u32, phase: Phase) {
         self.eng
             .with_db(|db| {
                 let mut a = db.auto_plan(P, id)?.unwrap();
@@ -148,7 +158,7 @@ impl Env {
             .unwrap();
     }
 
-    pub(super) fn planners_opened(&self) -> usize {
+    pub(crate) fn planners_opened(&self) -> usize {
         self.host
             .calls()
             .iter()
@@ -156,7 +166,7 @@ impl Env {
             .count()
     }
 
-    pub(super) fn prompts(&self, agent: &str) -> Vec<String> {
+    pub(crate) fn prompts(&self, agent: &str) -> Vec<String> {
         self.host
             .calls()
             .into_iter()
@@ -167,7 +177,7 @@ impl Env {
             .collect()
     }
 
-    pub(super) fn planning_alerts(&self) -> Vec<(u32, String, String)> {
+    pub(crate) fn planning_alerts(&self) -> Vec<(u32, String, String)> {
         self.host
             .calls()
             .into_iter()
@@ -267,6 +277,7 @@ fn autoplan_full_plan_approves_itself_and_queues() {
     let agent = e.planner(t).unwrap();
     e.save_plan(t, &[None]);
     e.end_turn(t);
+    e.pass_check(t);
     assert_eq!(e.phase(t), Phase::Done);
     assert!(e.ticket(t).plan_approved_ms.is_some());
     assert_eq!(e.ticket(t).state, TicketState::InProgress);
@@ -279,6 +290,7 @@ fn autoplan_approved_with_auto_start_off_stays_in_backlog() {
     let t = e.chat();
     e.save_plan(t, &[None]);
     e.end_turn(t);
+    e.pass_check(t);
     assert!(e.ticket(t).plan_approved_ms.is_some());
     assert_eq!(e.ticket(t).state, TicketState::Backlog);
 }

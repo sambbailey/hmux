@@ -225,6 +225,20 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
             req.id,
         ));
     }
+    // A plan checker gives its verdict and nothing else, and only it does.
+    let checker = rt.ticket_tools().filter(|t| t.is_plan_checker(lead));
+    if checker.is_some() || tool.starts_with("plan_check_") {
+        let r = match (role, checker) {
+            (CallerRole::Lead, Some(tools)) if tool.starts_with("plan_check_") => {
+                match tools.plan_check_call(lead, tool, args) {
+                    Ok(body) => text(rt, lead, body),
+                    Err(e) => Response::err(0, "plan", e),
+                }
+            }
+            _ => Response::err(0, "unsupported", "that tool is not available here"),
+        };
+        return Some(with_id(r, req.id));
+    }
     if tool == "suggest_rule" {
         // A chat tab's own lead, never a reviewer (planners were refused above).
         let reviewer = rt.ticket_tools().is_some_and(|t| t.is_reviewer_agent(lead));

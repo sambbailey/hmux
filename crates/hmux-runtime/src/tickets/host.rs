@@ -95,6 +95,16 @@ pub trait TicketHost: Send + Sync {
         ticket_label: &str,
         picks: StartPicks,
     ) -> anyhow::Result<String>;
+    /// A plan checker's tab: read-only, in the project folder, out of the tab
+    /// strip, attached to the planner `parent`.
+    fn create_plan_checker_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        model: &str,
+        parent: &str,
+    ) -> anyhow::Result<String>;
     /// The planning chat's conversation, oldest first: `(true, owner text)` or
     /// `(false, Claude's text)`. Tool calls, thinking and the opening brief are left out.
     fn chat_lines(&self, agent_id: &str) -> Vec<(bool, String)>;
@@ -515,6 +525,41 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
             {
                 info.plan_of = Some(ticket_label.to_string());
                 // The planner works in the project folder itself, not a ticket worktree.
+                info.worktree = None;
+            }
+            store.save()?;
+        }
+        AppSink(self.app.clone()).workspaces_changed();
+        Ok(id)
+    }
+
+    fn create_plan_checker_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        model: &str,
+        parent: &str,
+    ) -> anyhow::Result<String> {
+        let id = self.create_tab(
+            project,
+            name,
+            cwd,
+            StartPicks {
+                mode: None,
+                model: Some(model.to_string()),
+                effort: None,
+            },
+        )?;
+        {
+            let state = self.state();
+            let mut store = lock(&state.store);
+            if let Some(info) = store
+                .agent_mut(&AgentId(id.clone()))
+                .and_then(|a| a.acp.as_mut())
+            {
+                // Attached to the planner's tab, like a reviewer's.
+                info.review_of = Some(parent.to_string());
                 info.worktree = None;
             }
             store.save()?;
