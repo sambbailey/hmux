@@ -6,6 +6,11 @@
 //!
 //! `--out` keeps the base build between runs. Playwright is the one in
 //! `scripts/proof` (`npm ci` there first).
+//!
+//! cargo run -p hmux-runtime --example proof -- --board
+//!
+//! runs the whole board flow on a throwaway repo and data folder: the real
+//! engine, runner and browser, with scripted agents.
 
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -15,10 +20,34 @@ use hmux_runtime::tickets::config::BoardConfig;
 use hmux_runtime::tickets::git;
 use hmux_runtime::tickets::proof_replay::{replay, NodeRunner, ReplayCtx, Submission};
 
+// The engine's tests' stand-in for the app, used by `--board`; it names
+// `crate::` paths, given here.
+mod acp_runtime {
+    pub use hmux_runtime::acp_runtime::*;
+}
+mod notify {
+    pub use hmux_runtime::notify::*;
+}
+mod tickets {
+    pub use crate::fake_host;
+    pub use hmux_runtime::tickets::*;
+}
+#[path = "proof_trial/board.rs"]
+mod board;
+#[allow(dead_code)]
+#[path = "../src/tickets/tests/fake_host.rs"]
+pub mod fake_host;
+
 const USAGE: &str = "usage: proof --repo <dir> --commit <sha> --base <sha> \
 --submission <file.json> --out <dir> [--no-tests]";
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--board") => return board::run(&scripts()),
+        Some("--board-crash") => return board::crash_child(Path::new(&args[1]), &scripts()),
+        _ => {}
+    }
     if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(2);

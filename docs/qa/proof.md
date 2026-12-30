@@ -57,3 +57,50 @@ After the runs no process, port, tmux server or git worktree of theirs was left.
 
 - A style value is compared with the screens the base run reached. A screen only the ticket has can report a value that the app already uses on a screen neither run opened.
 - A layout problem the base already has is listed as old, not held against the ticket.
+- A base screen exists only if the script called `screen()` before its first check that fails on the base. Without one, every style on the ticket's screen is reported as new. The Proof agent's prompt tells it to.
+
+## The whole board flow
+
+`cargo run -p hmux-runtime --example proof -- --board`: the real engine, runner and browser on a throwaway repo and data folder, with scripted ticket, reviewer and Proof agents. Run on the Mac on 2026-12-30, all passed in 63 s.
+
+| Case | Result |
+|---|---|
+| A good ticket | proved, merged |
+| A button that does nothing | sent back; fixed, proved, merged |
+| A criterion that needs you | merged, listed under To check |
+| Documents only | merged with the reason |
+| The base moved while it waited | replayed and merged |
+| hmux's process group killed mid-run, then restarted | the left app was stopped, the ticket proved again and merged |
+| Afterwards | no process, port or ticket worktree left; `~/.claude/settings.json`, hmux data folders and tmux sockets unchanged |
+
+The same run on Linux: **not run** (the container machine of the Linux trial was deleted). To run it, start a container from the `hmux-proof` image of `docs/qa/proof-linux-trial.md`, run `npm ci` in `scripts/proof`, then the command above.
+
+## T-14's screens
+
+The Stops view (one real stop, made by the stand-in agent) at 700, 1000 and 1440 px, light and dark: no new layout problem. One style finding, listed and not fixed: the Board / Stops switch has a 7px radius that no token or base screen has. The 8 layout problems the base already had are old.
+
+The merger result: **not run**. It needs a real merger agent's report; steps are check 5 in `docs/qa/unattended-board.md`.
+
+## Before leaving Proof on
+
+Board settings for hmux itself:
+
+| Setting | Value |
+|---|---|
+| Build command | `"<main checkout>/scripts/proof/build.sh"` |
+| Start command | `./start.sh` |
+| Stop command | `./stop.sh` |
+| Sizes to check | 700, 1000, 1440 |
+| Check command | `scripts/ticket-checks.sh` |
+
+Note the first five real tickets:
+
+| Ticket | Proof time | Tokens | Outcome | Right? |
+|---|---|---|---|---|
+| | | | | |
+| | | | | |
+| | | | | |
+| | | | | |
+| | | | | |
+
+Not run here: a real Proof agent, a real Linux server, Intel or AMD.
