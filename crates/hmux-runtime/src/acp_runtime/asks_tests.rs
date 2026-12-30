@@ -616,7 +616,12 @@ fn ticket_setup(on: bool) -> (Fx, String, Arc<FakeTicketTools>) {
 }
 
 fn owner_writes(f: &Fx, args: Value) {
-    wait_for("asker ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("asker idle", || {
+        matches!(
+            f.rt.state(&f.id),
+            AcpTabState::Ready | AcpTabState::NotStarted
+        )
+    });
     crate::api::dispatch(&api_host(f), "acp_prompt", args).unwrap();
 }
 
@@ -683,6 +688,7 @@ fn a_mention_with_the_setting_on_still_gives_three() {
             ask_answered(&f, &to);
         }
         let e = f.rt.ask_agent(&f.id, &to, "again").unwrap_err();
+        assert_eq!(left(&f), 0, "{on}");
         let want = if on {
             "since the user last wrote here"
         } else {
