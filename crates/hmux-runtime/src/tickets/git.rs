@@ -203,6 +203,11 @@ fn text_of(b: Blob) -> Option<String> {
     }
 }
 
+/// A file's text at `r`; `None` when absent, binary or over 1 MB.
+pub fn text_at(repo: &Path, r: &str, path: &str) -> Option<String> {
+    text_of(blob(repo, r, path))
+}
+
 /// Files changed between `from` and `to` (two-dot), with both sides' text.
 pub fn changes(repo: &Path, from: &str, to: &str) -> Result<Vec<FileChange>> {
     let o = raw(repo, &["diff", "--name-status", "-M", "-z", from, to])?;
