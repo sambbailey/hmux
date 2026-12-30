@@ -70,6 +70,7 @@ pub(super) fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
         "rebase_prompt" => &cfg.rebase_prompt,
         "send_back_prompt" => &cfg.send_back_prompt,
         "reviewer_prompt" => &cfg.reviewer_prompt,
+        "proof_prompt" => &cfg.proof_prompt,
         "merger_prompt" => &cfg.merger_prompt,
         "epic_prompt" => &cfg.epic_prompt,
         "epic_ready_prompt" => &cfg.epic_ready_prompt,
