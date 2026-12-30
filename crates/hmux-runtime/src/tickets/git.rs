@@ -830,6 +830,24 @@ pub fn is_catch_up_of(repo: &Path, tip: &str, from: &str, base: &str) -> bool {
     }
 }
 
+/// True when the branch at `tip` holds nothing new since `checked` but
+/// catch-up merges of `base`: `tip` is `checked`, or every commit on the
+/// first-parent line back to it is a merge whose second parent `base` contains.
+/// False when in doubt.
+pub fn only_catch_ups_since(repo: &Path, tip: &str, checked: &str, base: &str) -> bool {
+    let (Ok(mut at), Ok(checked)) = (rev(repo, tip), rev(repo, checked)) else {
+        return false;
+    };
+    while at != checked {
+        let parents = git(repo, &["show", "-s", "--format=%P", &at]).unwrap_or_default();
+        match parents.split_whitespace().collect::<Vec<_>>()[..] {
+            [first, second] if contains(repo, base, second) => at = first.to_string(),
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Outcome of [`catch_up`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatchUp {
@@ -2127,5 +2145,32 @@ mod tests {
         commit_file(d.path(), "c.txt", "c\n", "c");
         run(d.path(), &["checkout", "-q", "epic"]);
         assert!(!merge_completed(d.path(), "epic", "other").unwrap());
+    }
+
+    #[test]
+    fn only_catch_ups_since_sees_anyone_elses_commit() {
+        let Some(d) = init() else { return };
+        let d = d.path();
+        run(d, &["checkout", "-q", "-b", "topic"]);
+        commit_file(d, "b.txt", "b\n", "work");
+        let checked = out(d, &["rev-parse", "HEAD"]);
+        let tip = || out(d, &["rev-parse", "topic"]);
+        let only = || only_catch_ups_since(d, &tip(), &checked, "main");
+        assert!(only(), "the same commit");
+        for name in ["one.txt", "two.txt"] {
+            run(d, &["checkout", "-q", "main"]);
+            commit_file(d, name, "m\n", "base side");
+            run(d, &["checkout", "-q", "topic"]);
+            run(d, &["merge", "-q", "--no-edit", "main"]);
+            assert!(only(), "catch-up with {name}");
+        }
+        let caught_up = tip();
+        commit_file(d, "c.txt", "c\n", "more work");
+        assert!(!only(), "an ordinary commit on the line");
+        assert!(
+            !only_catch_ups_since(d, &checked, &caught_up, "main"),
+            "not an ancestor"
+        );
+        assert!(!only_catch_ups_since(d, &tip(), "nope", "main"));
     }
 }
