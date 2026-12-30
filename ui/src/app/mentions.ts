@@ -91,13 +91,14 @@ export const agentLinks = (text: string) =>
     .map((m) => text.slice(m.start, m.end))
     .join(' ');
 
-const images = (text: string) => [...new Set(mentionsIn(text).map((m) => m.ref).filter((r) => !chipAgent(r) && IMAGE.test(r)))];
+/** The pictures a text mentions, once each: sent along, so the model sees them. */
+export const mentionedImages = (text: string) => [...new Set(mentionsIn(text).map((m) => m.ref).filter((r) => !chipAgent(r) && IMAGE.test(r)))];
 
 /** A message as a ticket's words, where no chip can show. */
 export function forTicket(text: string): { text: string; images: string[] } {
   return {
     text: replaceLinks(text, (ref) => (chipAgent(ref) ? `@${baseName(ref)}` : ref)),
-    images: images(text),
+    images: mentionedImages(text),
   };
 }
 
@@ -116,12 +117,15 @@ export async function sendable(
     const agent = chipAgent(ref);
     return agent ? mentionLink(paths.get(agent.id)!) : link;
   });
-  return { text: sent, images: images(text), mentions: [...agents.keys()] };
+  return { text: sent, images: mentionedImages(text), mentions: [...agents.keys()] };
 }
+
+/** The files a text doesn't already link at their place: the runtime names these after it. */
+export const unlinked = (text: string, files: string[]) => files.filter((f) => !text.includes(`](${fileUri(f)})`));
 
 /** How the transcript will show a prompt: the runtime's `shown_prompt`. */
 export function shownPrompt(text: string, files: string[]): string {
-  const names = files.filter((f) => !text.includes(`](${fileUri(f)})`)).map((f) => `@${baseName(f)}`);
+  const names = unlinked(text, files).map((f) => `@${baseName(f)}`);
   return [plainMentions(text), names.join(' ')].filter(Boolean).join('\n\n');
 }
 

@@ -1,4 +1,5 @@
 export { MOCK_LINK_REMOTE, MOCK_LINK_SCENES } from './link/mock-link';
+import { unlinked } from './mentions';
 import type { Job } from './mate/job';
 import { LOOKS } from './mate/looks';
 import { MOCK_LINK, MOCK_LINK_CHANGES, MOCK_LINK_TICKETS, MockLinkScene, mockLinkState } from './link/mock-link';
@@ -1111,8 +1112,8 @@ export class MockHmuxApi implements Api {
     const part = query.slice(cut).toLowerCase();
     return all.filter((f) => (part ? `${f.detail}/`.startsWith(inside) && f.name.toLowerCase().includes(part) : f.detail === inside));
   }
-  async chatCopy(_to: { agentId: string } | { workspaceId: string }, of: string, name: string): Promise<string> {
-    return `/tmp/hmux-mock/chats/${of}/${name}`;
+  async chatCopy(_to: { agentId: string } | { workspaceId: string }, _of: string, name: string): Promise<string> {
+    return `/tmp/hmux-mock/chats/1760000000000000000/${name}`;
   }
   async fileRead(_workspaceId: string, path: string): Promise<FileTextDto> {
     const f = this.mockFiles.get(path);
@@ -1463,7 +1464,8 @@ export class MockHmuxApi implements Api {
       this.emit('acp-queue', { agentId, queue: [...this.queueOf(agentId)] } satisfies AcpQueueEvent);
       return;
     }
-    if (files.length) text = [text, files.map((f) => `@${baseName(f)}`).join(' ')].filter(Boolean).join('\n\n');
+    const named = unlinked(text, files);
+    if (named.length) text = [text, named.map((f) => `@${baseName(f)}`).join(' ')].filter(Boolean).join('\n\n');
     const fresh = t.state.type === 'not_started';
     this.acpSet(agentId, { type: fresh ? 'starting' : 'running' });
     setTimeout(() => {
