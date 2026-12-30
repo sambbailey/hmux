@@ -37,6 +37,11 @@ export interface MateItem {
   how: 'joined' | 'to' | 'from' | 'failed' | 'left';
   members: Mate[];
 }
+export interface AnsweredItem {
+  type: 'answered';
+  /** `answer` null: it was skipped. */
+  pairs: { question: string; answer: string | null }[];
+}
 export type Item =
   | { type: 'prompt'; text: string }
   | { type: 'text'; text: string }
@@ -46,6 +51,8 @@ export type Item =
   /** A message between agents (`ask_agent`): `who` is the other agent's id or name. */
   | AgentItem
   | MateItem
+  /** Claude's questions and what the owner said (`withAnswers`). */
+  | AnsweredItem
   /** A background task ended here (Claude tabs; see `bg-tasks.ts`). */
   | { type: 'bg_end'; taskId: string };
 
@@ -242,6 +249,31 @@ export function buildView(blocks: TranscriptBlock[], ends?: ReadonlyMap<number, 
   const last = [...items].reverse().find((i): i is GroupItem => i.type === 'group');
   if (last) last.active = last.calls.some((c) => c.result === null);
   return items;
+}
+
+/** `"Question"="Answer"` as Claude is told them; either may hold quotes. */
+const ANSWER = /"([\s\S]+?)"="([\s\S]*?)"(?=, "[\s\S]+?"="|\. You can now| notes:| selected (?:preview|markdown):|\.?$)/g;
+
+/** A planning chat: an answered question is a line of its own, and one still open is not a tool call. */
+export function withAnswers(items: Item[]): Item[] {
+  return items.flatMap((it): Item[] => {
+    if (it.type !== 'group' || !it.calls.some((c) => c.name === 'AskUserQuestion')) return [it];
+    const out: Item[] = [];
+    let group: GroupItem | null = null;
+    for (const c of it.calls) {
+      if (c.name === 'AskUserQuestion' && !c.result?.isError) {
+        if (!c.result) continue;
+        const pairs = [...c.result.text.matchAll(ANSWER)].map((m) => ({ question: m[1], answer: m[2] }));
+        out.push({ type: 'answered', pairs: pairs.length ? pairs : [{ question: c.arg || 'Question', answer: null }] });
+        group = null;
+        continue;
+      }
+      if (!group) out.push((group = { type: 'group', calls: [], active: false }));
+      group.calls.push(c);
+      group.active = it.active && c.result === null;
+    }
+    return out;
+  });
 }
 
 const ORDER: Category[] = ['search', 'read', 'shell', 'edit', 'web', 'compact', 'other'];

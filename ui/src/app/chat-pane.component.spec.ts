@@ -169,6 +169,67 @@ describe('ChatPaneComponent embedded (a ticket planning chat)', () => {
     expect(q(el, '.foot')).toBeNull();
     expect(q(el, '.composer')).toBeTruthy();
   });
+
+  const speed: AcpTabState = {
+    type: 'question',
+    request_id: '41',
+    message: 'm',
+    fields: [
+      { key: 'q0', title: 'Which first?', kind: 'single', options: [{ value: 'S', title: 'Speed' }, { value: 'L', title: 'Looks' }] },
+      { key: 'q0_custom', title: 'Other', kind: 'text' },
+    ],
+  };
+  async function planning(state: AcpTabState, blocks: ChatBlock[] = [], over: Record<string, unknown> = {}) {
+    const t = setup(state, blocks, over);
+    t.f.componentInstance.embedded.set(true);
+    t.f.detectChanges();
+    await flush(t.f);
+    return t;
+  }
+
+  it('a question is a list at the end of the chat', async () => {
+    const { el, api } = await planning(speed);
+    expect(q(el, '.composer hmx-question-card')).toBeNull();
+    expect(qa(el, '.q-rows.list').length).toBe(1);
+    qa(el, '.q-row')[1].click();
+    expect(api.acpAnswerQuestion).toHaveBeenCalledExactlyOnceWith('a1', '41', 'accept', { q0: 'L' });
+  });
+
+  it('typing answers it, numbers included, and never starts a message', async () => {
+    const { el, api } = await planning(speed);
+    expect(input(el).placeholder).toBe('Or type your own answer');
+    key(el, '2');
+    expect(api.acpAnswerQuestion).not.toHaveBeenCalled();
+    type(el, 'yes, speed');
+    key(el, 'Enter');
+    expect(api.acpAnswerQuestion).toHaveBeenCalledExactlyOnceWith('a1', '41', 'accept', { q0_custom: 'yes, speed' });
+    expect(api.acpPrompt).not.toHaveBeenCalled();
+  });
+
+  it('other tabs keep the card, and typing still waits its turn', async () => {
+    const { f, el, api } = setup(speed);
+    await flush(f);
+    expect(q(el, '.q-rows')).toBeNull();
+    expect(q(el, '.composer hmx-question-card')).not.toBeNull();
+    type(el, 'yes, speed');
+    key(el, 'Enter');
+    expect(api.acpAnswerQuestion).not.toHaveBeenCalled();
+    expect(api.acpPrompt).toHaveBeenCalled();
+  });
+
+  it('an answered question is one line, only here', async () => {
+    const blocks = [
+      { kind: 'tool_use', id: 't', name: 'AskUserQuestion', arg: 'Which first?', ts_ms: null },
+      { kind: 'tool_result', tool_use_id: 't', is_error: false, summary: 's', text: 'Your questions have been answered: "Which first?"="Looks". You can now continue with these answers in mind.', ts_ms: null },
+    ] as ChatBlock[];
+    const { f, el } = await planning({ type: 'ready' }, blocks);
+    expect(q(el, '.answered')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Which first? Looks');
+    expect(q(el, '.group')).toBeNull();
+    f.componentInstance.embedded.set(false);
+    f.detectChanges();
+    expect(q(el, '.answered')).toBeNull();
+    expect(q(el, '.group')).not.toBeNull();
+  });
 });
 
 describe('latestReply', () => {

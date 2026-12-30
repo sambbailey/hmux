@@ -54,7 +54,7 @@ import { SubagentPeekComponent } from './subagent-peek.component';
 import { SubagentNames } from './subagent-names.service';
 import { VERBS, formatElapsed } from './transcript-status';
 import { formatWhen } from './usage';
-import { agentNote, buildView, categoryOf } from './transcript-view';
+import { agentNote, buildView, withAnswers, categoryOf } from './transcript-view';
 import { clickedLink, renderMarkdown } from './markdown';
 import { MarkdownDirective } from './markdown.directive';
 import { formatElapsed as clock } from './elapsed';
@@ -169,6 +169,9 @@ function cannotRun(type: AcpTabState['type']): boolean {
         <div class="pending mono" aria-label="Sending">{{ p.shown }}</div>
       }
       @if (!dock()) { <ng-container [ngTemplateOutlet]="ask" /> }
+      @if (embedded() && !dock() && question(); as qc) {
+        <hmx-question-card [list]="true" [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
+      }
     </div>
     @if (peeked(); as s) {
       <hmx-subagent-peek [agentId]="s.id" [name]="s.name" [running]="s.state === 'working' || s.state === 'needs_you'" />
@@ -231,7 +234,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
         <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [options]="a.options ?? []" [source]="a" [busy]="askBusy()" [error]="askError()"
           (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
       }
-      @if (!dock() && question(); as qc) {
+      @if (!embedded() && !dock() && question(); as qc) {
         <hmx-question-card [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
       }
       @if (handoff() === 'review') {
@@ -499,7 +502,8 @@ export class ChatPaneComponent implements OnInit, Findable {
     const i = this.embedded() ? blocks.findIndex((b) => b.kind === 'prompt') : -1;
     const shown = i < 0 ? blocks : blocks.map((b, j) => (j === i ? ({ kind: 'note', text: '' } as ChatBlock) : b));
     const team = this.mates().filter((a) => a.parentId === this.agent().id && a.teammate);
-    return buildView(shown, bgEnds(this.bgList()), team);
+    const items = buildView(shown, bgEnds(this.bgList()), team);
+    return this.embedded() ? withAnswers(items) : items;
   });
   /** Text just sent, until it shows up as a prompt block (or the send fails). */
   protected readonly pending = signal<Sending[]>([]);
@@ -555,6 +559,8 @@ export class ChatPaneComponent implements OnInit, Findable {
     const text = latestReply(this.blocks());
     return text && renderMarkdown(text);
   });
+  /** A ticket's chat: what is typed while Claude asks is the answer. */
+  private readonly answers = computed(() => this.dock() || this.embedded());
   /** The field a typed answer fills, when Claude's question takes one. */
   protected readonly typedKey = computed(() => {
     const q = this.question();
@@ -604,7 +610,8 @@ export class ChatPaneComponent implements OnInit, Findable {
   private readonly hasDraft = computed(() => this.box()?.hasDraft() ?? false);
   protected readonly boxPlaceholder = computed(() => {
     if (this.peeked()) return 'Message lead…';
-    if (this.dock()) return this.typedKey() ? 'Or type your own answer' : (this.placeholder() ?? `Message ${this.who()}`);
+    if (this.answers() && this.typedKey()) return 'Or type your own answer';
+    if (this.dock()) return this.placeholder() ?? `Message ${this.who()}`;
     return this.placeholder() ?? `Message ${this.who()}…`;
   });
   /** Files dropped on the window go to one chat: in a split the focused one, not each of them. */
@@ -1180,7 +1187,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     }
     this.sent.emit();
     this.box()?.clear();
-    const asked = this.dock() ? this.question() : null;
+    const asked = this.answers() ? this.question() : null;
     const key = this.typedKey();
     if (asked && key) {
       const id = this.agent().id;

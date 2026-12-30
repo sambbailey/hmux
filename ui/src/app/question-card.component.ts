@@ -27,21 +27,24 @@ export function typedAnswerKey(card: QuestionCard): string | null {
  * The chevron in the header collapses the card to its header and expands it again.
  * `joined`: it sits in the top of the message box (a ticket's docked chat), and
  * one choice is plain rows that answer on a pick.
+ * `list`: one choice is an amber list, each trade-off under its name; anything
+ * else is the card.
  * All text is interpolated, never rendered as HTML.
  */
 @Component({
   selector: 'hmx-question-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (joined() && oneChoice(); as f) {
-      <div class="q-rows" role="group" [attr.aria-label]="'Question from ' + from()" (keydown)="onRowKey($event)">
+    @if ((joined() || list()) && oneChoice(); as f) {
+      <div class="q-rows" [class.list]="list()" role="group" [attr.aria-label]="'Question from ' + from()" (keydown)="onRowKey($event)">
         <div class="q-ask">
           <span>{{ f.description || f.title || card().message }}</span>
           <button type="button" class="hmx-tb" (click)="skip.emit()">Skip</button>
         </div>
         @for (o of options(f); track o.value; let i = $index) {
           <button type="button" class="q-row" (focus)="focused.set({ key: f.key, value: o.value })" (mouseenter)="focused.set({ key: f.key, value: o.value })" (click)="pick(f, o.value)">
-            <span class="q-n">{{ i + 1 }}</span> <span>{{ o.title }}</span>
+            <span class="q-n">{{ i + 1 }}</span> <span class="q-name">{{ list() ? plain(o.title) : o.title }}</span>
+            @if (list() && plain(o.title) !== o.title) { <span class="q-pick">Claude’s pick</span> }
             @if (o.description) { <span class="q-rd">{{ o.description }}</span> }
           </button>
         }
@@ -214,6 +217,8 @@ export class QuestionCardComponent {
   readonly card = input.required<QuestionCard>();
   /** In the top of the message box, not a card of its own. */
   readonly joined = input(false);
+  /** At the end of a planning chat. */
+  readonly list = input(false);
   /** Who asks: Claude, or one of its subagents by name. */
   readonly from = input('Claude');
   /** Submit: the filled fields only. */
@@ -274,7 +279,21 @@ export class QuestionCardComponent {
     this.answer.emit({ [f.key]: value });
   }
 
+  /** A choice's name without the mark Claude puts on the one it would take. */
+  protected plain(title: string): string {
+    return title.replace(/\s*\(recommended\)\s*$/i, '');
+  }
+
   protected onRowKey(e: KeyboardEvent): void {
+    const f = this.oneChoice();
+    if (f && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const o = this.options(f)[Number(e.key) - 1];
+      if (o) {
+        e.preventDefault();
+        this.pick(f, o.value);
+      }
+      return;
+    }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     const row = (e.target as HTMLElement).closest('.q-row');
     if (!row) return;

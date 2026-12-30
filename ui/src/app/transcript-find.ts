@@ -35,6 +35,7 @@ export function segments(items: readonly Item[], src: SegmentSource): Segment[] 
       // The briefs of those who joined are searched one by one; leaving says nothing.
       it.members.forEach((m, n) => m.text && out.push({ key: `i${i}:${n}`, text: src.plain(m.text), at }));
     }
+    else if (it.type === 'answered') it.pairs.forEach((p, n) => out.push({ key: `i${i}:${n}`, text: `${p.question} ${p.answer ?? 'Skipped'}`, at }));
     else if (it.type === 'orphan_result') out.push({ key: `i${i}`, text: it.summary, at });
     else if (it.type === 'group') {
       const group = it.calls[0].id;
