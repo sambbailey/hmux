@@ -16,11 +16,21 @@ export const AUTO_PLAN_WORDS: Record<AutoPlanState, string> = {
   queued: 'Waiting to be planned',
   planning: 'Planning',
   asking: 'Needs your answer',
-  ready: 'Plan ready',
+  ready: 'Needs your approval',
   failed: 'Couldn’t plan',
 };
 /** Planning waits for the owner. */
-const planStuck = (s: AutoPlanState | null | undefined) => s === 'asking' || s === 'failed';
+const planStuck = (s: AutoPlanState | null | undefined) => s === 'asking' || s === 'ready' || s === 'failed';
+
+/** An unplanned ticket held back by the one it starts after, not by the planner's queue. */
+const waitsToBePlanned = (t: Pick<TicketDto, 'autoPlan' | 'waiting' | 'startsAfter'>) =>
+  t.autoPlan === 'queued' && !!t.waiting && t.startsAfter != null;
+
+/** What the card and page say about hmux's planning; '' when it isn't hmux's to plan. */
+export function autoPlanWords(t: Pick<TicketDto, 'autoPlan' | 'waiting' | 'startsAfter'>, after: TicketDto | null | undefined): string {
+  if (waitsToBePlanned(t)) return `Waiting for ${labelFor(t.startsAfter!, after)}`;
+  return t.autoPlan ? AUTO_PLAN_WORDS[t.autoPlan] : '';
+}
 
 /** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
 export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan' | 'checks'> & { subStatus?: string | null }): string {
@@ -194,7 +204,7 @@ export class TicketCardComponent {
   protected readonly status = computed<CardStatus | null>(() => {
     const t = this.ticket();
     if (t.state === 'blocked') return { text: 'Needs you', kind: 'needs' };
-    if (t.autoPlan && this.stuck()) return { text: AUTO_PLAN_WORDS[t.autoPlan], kind: 'needs' };
+    if (t.autoPlan && this.stuck()) return { text: autoPlanWords(t, this.waitsFor()), kind: 'needs' };
     // Before the problems: an earlier failure or retry must not hide what happens now.
     if (t.checks) return { text: checksLabel(t.checks), kind: 'plain', title: [this.problems(), ...this.conflicts()].filter(Boolean).join('\n') || undefined };
     if (waitsForSlot(t)) return { text: SENT_BACK_LINE, kind: 'plain' };
@@ -277,8 +287,8 @@ export class TicketCardComponent {
   protected readonly tags = computed(() => {
     const t = this.ticket();
     const out: string[] = [];
-    if (t.autoPlan) out.push(AUTO_PLAN_WORDS[t.autoPlan]);
-    if (t.waiting && t.startsAfter != null) out.push(`After ${labelFor(t.startsAfter, this.waitsFor())}`);
+    if (t.autoPlan) out.push(autoPlanWords(t, this.waitsFor()));
+    if (t.waiting && t.startsAfter != null && !waitsToBePlanned(t)) out.push(`After ${labelFor(t.startsAfter, this.waitsFor())}`);
     if (t.state === 'review' && t.reviewVerdict === 'pass') out.push('Reviewer passed');
     if (t.state === 'review' && t.reviewVerdict === 'gave_up') out.push('Reviewer gave up');
     if (t.state === 'review' && t.reviewVerdict === 'failed') out.push('Reviewer failed');

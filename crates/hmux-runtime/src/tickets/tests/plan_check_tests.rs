@@ -10,7 +10,7 @@ use crate::tickets::autoplan::engine_tests::{env, Env};
 use crate::tickets::engine::AgentEvent;
 use crate::tickets::fake_host::HostCall;
 use crate::tickets::plan::ticket_plan_approve;
-use crate::tickets::CreatedBy;
+use crate::tickets::{CreatedBy, TicketState};
 
 const P: &str = "p";
 
@@ -108,35 +108,164 @@ fn plan_check_nothing_missed_approves_and_closes_the_checker() {
     assert!(done(&e, &checker, json!([])).is_err(), "too late");
 }
 
-#[test]
-fn plan_check_a_find_asks_the_owner_and_a_second_waits_for_approve() {
-    let (e, t, checker) = checking(json!({}));
+/// The owner answers in the planner's chat and the planner ends its turn:
+/// the next check's agent.
+fn answer(e: &Env, t: u32, text: &str) -> String {
+    e.eng.on_owner_message(&e.planner(t).unwrap(), text);
+    e.end_turn(t);
+    e.plan(t).checker.expect("no checker")
+}
+
+fn card(e: &Env, t: u32) -> Value {
     let planner = e.planner(t).unwrap();
-    done(&e, &checker, find()).unwrap();
-    let a = e.plan(t);
-    assert_eq!(
-        (a.phase, a.checks, a.question.as_deref()),
-        (Phase::Asking, 1, Some("Start containers without asking?"))
-    );
+    let card = crate::tickets::commands::ticket_open_ask(&e.eng, &planner)
+        .unwrap()
+        .expect("no card");
+    serde_json::to_value(&card.plan).unwrap()
+}
+
+#[test]
+fn plan_check_every_find_is_asked_until_a_check_is_clean() {
+    let (e, t, mut checker) = checking(json!({}));
+    let planner = e.planner(t).unwrap();
+    for round in 1..=4 {
+        done(&e, &checker, find()).unwrap();
+        let a = e.plan(t);
+        assert_eq!(
+            (a.phase, a.checks, a.question.as_deref()),
+            (
+                Phase::Asking,
+                round,
+                Some("Start containers without asking?")
+            )
+        );
+        assert_eq!(
+            card(&e, t)[0]["question"],
+            "Start containers without asking?"
+        );
+        assert_eq!(e.planning_alerts().len(), round as usize);
+        assert_eq!(e.ticket(t).plan_approved_ms, None);
+        e.eng.after(P);
+        e.eng.idle();
+        assert_eq!(
+            checkers(&e),
+            round as usize,
+            "no check before the owner answers"
+        );
+        checker = answer(&e, t, "no");
+    }
     assert!(e.host.calls().contains(&HostCall::NeedsYou {
         agent: planner.clone(),
         on: true
     }));
     assert!(e.host.calls().iter().any(|c| matches!(c,
         HostCall::Note { agent, text } if *agent == planner
-            && text.contains("Start containers without asking?"))));
-    assert_eq!(e.planning_alerts().len(), 1);
-    assert_eq!(e.ticket(t).plan_approved_ms, None);
-    e.eng.on_owner_message(&planner, "no");
-    e.end_turn(t);
-    let second = e.plan(t).checker.unwrap();
-    assert_ne!(second, checker);
+            && text.contains("Start containers without asking?")
+            && text.contains("call plan_ask for it"))));
+    done(&e, &checker, json!([])).unwrap();
+    assert_eq!(e.phase(t), Phase::Done);
+    assert!(e.ticket(t).plan_approved_ms.is_some());
+}
+
+#[test]
+fn plan_check_finds_on_a_later_check_keep_all_their_choices() {
+    let (e, t, checker) = checking(json!({}));
+    done(&e, &checker, find()).unwrap();
+    let second = answer(&e, t, "no");
+    let missed = json!([
+        {"question": "Which layout?", "why": "w",
+         "choices": [{"name": "A section"}, {"name": "A line"}]},
+        {"question": "Which port?", "why": "",
+         "choices": [{"name": "80"}, {"name": "8080"}]}
+    ]);
+    done(&e, &second, missed).unwrap();
+    assert_eq!(e.phase(t), Phase::Asking);
+    assert_eq!(
+        card(&e, t),
+        json!([
+            {"question": "Which layout?", "detail": "w", "choices": [
+                {"name": "A section", "line": ""}, {"name": "A line", "line": ""}]},
+            {"question": "Which port?", "detail": "", "choices": [
+                {"name": "80", "line": ""}, {"name": "8080", "line": ""}]}
+        ])
+    );
+    let stored: Vec<Value> = e
+        .eng
+        .with_db(|db| db.events(P, t))
+        .unwrap()
+        .into_iter()
+        .filter(|ev| ev.kind == "plan_question")
+        .map(|ev| ev.payload["choices"].clone())
+        .collect();
+    assert_eq!(stored[1][1]["name"], "A line");
+}
+
+#[test]
+fn plan_check_question_survives_a_restart() {
+    let (e, t, checker) = checking(json!({}));
+    let planner = e.planner(t).unwrap();
+    done(&e, &checker, find()).unwrap();
+    let second = answer(&e, t, "no");
     done(&e, &second, find()).unwrap();
-    assert_eq!((e.phase(t), e.plan(t).checks), (Phase::Ready, 2));
-    assert_eq!(e.ticket(t).plan_approved_ms, None);
-    assert!(e.planning_alerts()[1]
-        .2
-        .contains("Start containers without asking?"));
+    let asks = e.plan(t).asks;
+    let before = e.host.calls().len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!((e.phase(t), e.plan(t).asks), (Phase::Asking, asks));
+    assert!(e.host.calls()[before..].contains(&HostCall::NeedsYou {
+        agent: planner,
+        on: true
+    }));
+}
+
+#[test]
+fn plan_check_approved_plan_follows_auto_start() {
+    for auto_start in [true, false] {
+        let cfg = if auto_start {
+            json!({})
+        } else {
+            json!({"auto_start": false})
+        };
+        let (e, t, checker) = checking(cfg);
+        done(&e, &checker, find()).unwrap();
+        let second = answer(&e, t, "no");
+        done(&e, &second, find()).unwrap();
+        let third = answer(&e, t, "no");
+        done(&e, &third, json!([])).unwrap();
+        let ticket = e.ticket(t);
+        assert!(ticket.plan_approved_ms.is_some());
+        let state = if auto_start {
+            TicketState::InProgress
+        } else {
+            TicketState::Backlog
+        };
+        assert_eq!(ticket.state, state, "auto_start {auto_start}");
+    }
+}
+
+#[test]
+fn plan_check_every_check_reads_the_whole_plan() {
+    let e = env(json!({}));
+    let t = e.chat();
+    e.save_plan(t, &[None, None]);
+    e.end_turn(t);
+    let first = e.plan(t).checker.unwrap();
+    done(&e, &first, find()).unwrap();
+    let second = answer(&e, t, "answer one");
+    done(&e, &second, find()).unwrap();
+    let third = answer(&e, t, "answer two");
+    let (one, three) = (e.prompts(&first).remove(0), e.prompts(&third).remove(0));
+    let instructions = |s: &str| s.split("\n# Ticket ").next().unwrap().to_string();
+    assert_eq!(instructions(&one), instructions(&three));
+    for s in [
+        "# Design\n\ndesign",
+        "1. s\n",
+        "2. s\n",
+        "answer one",
+        "answer two",
+    ] {
+        assert!(three.contains(s), "{s} in {three}");
+    }
 }
 
 #[test]
