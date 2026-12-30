@@ -73,10 +73,12 @@ const GROUPS: Group[] = [
     fields: [
       { key: 'model', label: 'Model', note: 'Set by the Advisor while it is on.', kind: 'select', models: 'any', disabledBy: 'advisor_enabled' },
       { key: 'effort', label: 'Effort', kind: 'select', options: EFFORT_OPTIONS },
-      { key: 'advisor_enabled', label: 'Opus 5.5 Advisor', note: 'Work on the base model below; switch to the advisor model only when a trigger below fires. Off: Model is used throughout.', kind: 'bool' },
+      { key: 'advisor_enabled', label: 'Opus 5.5 Advisor', note: 'Start on the base model, or the one the planner picks, and move to the escalation model when a trigger below fires. Off: Model is used throughout.', kind: 'bool' },
       { key: 'advisor_base_model', label: 'Advisor: base model', note: 'Default Sonnet 5.5. Used instead of Model.', kind: 'select', models: 'named' },
       { key: 'advisor_model', label: 'Advisor: escalation model', note: 'Default Opus 5.5.', kind: 'select', models: 'named' },
+      { key: 'advisor_planner_picks', label: 'Advisor: planner picks the model', note: 'The planner chooses the base or escalation model for each ticket. You can change it until the ticket starts.', kind: 'bool' },
       { key: 'advisor_escalate_after_check_failures', label: 'Advisor: escalate after failed checks', note: 'Failures in a run. 0 turns this trigger off.', kind: 'int' },
+      { key: 'advisor_escalate_on_send_back', label: 'Advisor: escalate when the reviewer sends it back', note: 'Moves a ticket on the base model to the escalation model, once.', kind: 'bool' },
       { key: 'advisor_escalate_on_ask', label: 'Advisor: escalate when the agent asks', note: 'When it uses ticket_ask. Each escalation shows in the ticket’s timeline.', kind: 'bool' },
       { key: 'permission_mode', label: 'Permission mode', kind: 'select', options: opt([['default', 'Ask first'], ['accept_edits', 'Accept edits'], ['bypass_permissions', 'Bypass permissions']]) },
       { key: 'allow_subagents', label: 'Allow subagents', kind: 'bool' },
