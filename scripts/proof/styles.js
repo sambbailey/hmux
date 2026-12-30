@@ -46,10 +46,15 @@
     if (el.closest('svg') && el.tagName.toLowerCase() !== 'svg') continue;
     if (!visible(el)) continue;
     const s = getComputedStyle(el);
-    use('color', colour(s.color), el);
-    use('background-color', colour(s.backgroundColor), el);
-    for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
-      if (parseFloat(s[`border${side}Width`]) > 0) use('border-color', colour(s[`border${side}Color`]), el);
+    // `style="--tint: var(--ident-3)"`: which token was picked depends on the
+    // item's data, so what CSS mixes from it can't be compared between runs.
+    const picks = [...el.style].some((p) => p.startsWith('--') && el.style.getPropertyValue(p).trim().startsWith('var(--'));
+    if (!picks) {
+      use('color', colour(s.color), el);
+      use('background-color', colour(s.backgroundColor), el);
+      for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+        if (parseFloat(s[`border${side}Width`]) > 0) use('border-color', colour(s[`border${side}Color`]), el);
+      }
     }
     use('font-family', family(s.fontFamily), el);
     use('font-size', s.fontSize, el);
