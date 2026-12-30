@@ -847,13 +847,20 @@ fn set_up_for_replies(f: &Fx, id: &str) {
     i.replies = true;
 }
 
+/// The state is Running from the first replayed prompt, before the rest of the log is in.
+fn wait_live_and_running(f: &Fx, to: &str) {
+    wait_for("live and running", || {
+        f.rt.state(to) == AcpTabState::Running && !lock(&f.rt.0.tabs)[to].quiet
+    });
+}
+
 fn busy_with(f: &Fx, to: &str, log: Vec<String>) -> Attached {
     set_up_for_replies(f, to);
     let mut lines = log;
     lines.push(LIVE.into());
     let mut h = attach(f, vec![(to.to_string(), lines)]);
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("running", || f.rt.state(to) == AcpTabState::Running);
+    wait_live_and_running(f, to);
     h.remove(to).unwrap()
 }
 
@@ -1042,7 +1049,7 @@ fn a_session_without_the_reply_tool_gets_the_question_after_its_turn() {
     lines.push(LIVE.into());
     let h = attach(&f, vec![(to.clone(), lines)]);
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("running", || f.rt.state(&to) == AcpTabState::Running);
+    wait_live_and_running(&f, &to);
     f.rt.ask_agent(&f.id, &to, "check").unwrap();
     assert_eq!(h[&to].written(), "");
     assert!(f.rt.queue(&to)[0].why.is_some());
