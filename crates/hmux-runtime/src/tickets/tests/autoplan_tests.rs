@@ -542,3 +542,187 @@ fn autoplan_owner_opening_the_planner_makes_it_manual() {
         assert_eq!(e.ticket(t).plan_approved_ms, None);
     }
 }
+
+mod plan_ask {
+    use super::*;
+    use crate::acp_runtime::TicketTools;
+
+    fn ask(e: &Env, agent: &str, args: Value) -> Result<String, String> {
+        e.eng.plan_call(agent, "plan_ask", &args)
+    }
+
+    fn args(level: u32) -> Value {
+        json!({
+            "question": "Which port?",
+            "detail": "d",
+            "level": level,
+            "decision": "8080",
+            "effects": "nothing"
+        })
+    }
+
+    fn planning(cfg: Value) -> (Env, u32, String) {
+        let e = env(cfg);
+        let t = e.chat();
+        let agent = e.planner(t).unwrap();
+        (e, t, agent)
+    }
+
+    fn events(e: &Env, t: u32, kind: &str) -> Vec<Value> {
+        e.eng
+            .with_db(|db| db.events(P, t))
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.kind == kind)
+            .map(|x| x.payload)
+            .collect()
+    }
+
+    #[test]
+    fn plan_ask_within_the_level_is_the_planners_and_recorded() {
+        let (e, t, agent) = planning(json!({"agents_decide_up_to": 6}));
+        let out = ask(&e, &agent, args(6)).unwrap();
+        assert!(out.contains("yours to decide"), "{out}");
+        assert_eq!(
+            events(&e, t, "plan_decided"),
+            [
+                json!({"question": "Which port?", "detail": "d", "decision": "8080",
+                    "effects": "nothing", "level": 6})
+            ]
+        );
+        assert_eq!(e.phase(t), Phase::Running);
+        assert!(e.planning_alerts().is_empty());
+    }
+
+    #[test]
+    fn plan_ask_needs_effects_and_a_decision() {
+        let (e, _, agent) = planning(json!({"agents_decide_up_to": 6}));
+        let mut a = args(3);
+        a["effects"] = json!("  ");
+        assert!(ask(&e, &agent, a).unwrap_err().contains("effects"));
+        let mut a = args(3);
+        a["decision"] = json!("");
+        assert_eq!(
+            ask(&e, &agent, a).unwrap_err(),
+            "This one is yours to decide. Call again with decision: what you will do and why."
+        );
+    }
+
+    #[test]
+    fn plan_ask_above_the_level_waits_for_the_owner() {
+        let (e, t, agent) = planning(json!({"agents_decide_up_to": 6}));
+        let out = ask(&e, &agent, args(7)).unwrap();
+        assert!(
+            out.contains("Write the question in the chat") && out.contains("end your turn"),
+            "{out}"
+        );
+        let a = e.plan(t);
+        assert_eq!(
+            (a.phase, a.question.as_deref()),
+            (Phase::Asking, Some("Which port?"))
+        );
+        assert!(e.host.calls().contains(&HostCall::NeedsYou {
+            agent: agent.clone(),
+            on: true
+        }));
+        assert_eq!(e.planning_alerts().len(), 1);
+        assert_eq!(
+            ask(&e, &agent, args(7)).unwrap_err(),
+            "You already have a question open."
+        );
+        e.eng.on_owner_message(&agent, "80, please");
+        assert_eq!(
+            events(&e, t, "plan_answer"),
+            [json!({"question": "Which port?", "answer": "80, please"})]
+        );
+    }
+
+    #[test]
+    fn plan_ask_level_11_always_asks_and_keeps_its_reason() {
+        let (e, t, agent) = planning(json!({"unattended": true, "check_command": "true"}));
+        let err = ask(&e, &agent, args(11)).unwrap_err();
+        assert_eq!(err, hmux_core::must_ask::refusal());
+        assert_eq!(e.phase(t), Phase::Running);
+        let mut a = args(11);
+        a["must_ask_reason"] = json!("interrupt");
+        ask(&e, &agent, a).unwrap();
+        assert_eq!(e.phase(t), Phase::Asking);
+        assert_eq!(
+            events(&e, t, "plan_question")[0]["must_ask_reason"],
+            "interrupt"
+        );
+    }
+
+    #[test]
+    fn plan_ask_unattended_decides_a_9() {
+        let (e, t, agent) = planning(json!({"unattended": true, "check_command": "true"}));
+        assert!(ask(&e, &agent, args(9))
+            .unwrap()
+            .contains("yours to decide"));
+        assert_eq!(e.phase(t), Phase::Running);
+    }
+
+    #[test]
+    fn plan_ask_is_refused_in_the_owners_planning() {
+        let (e, t, agent) = planning(json!({}));
+        e.set_phase(t, Phase::Manual);
+        assert_eq!(
+            ask(&e, &agent, args(3)).unwrap_err(),
+            "Ask the owner in the chat."
+        );
+        let own = e.add(CreatedBy::User, |n| n.proposed = true);
+        let agent = ticket_plan_open(&e.eng, P, own, PlanOpen::default()).unwrap();
+        assert_eq!(
+            ask(&e, &agent, args(3)).unwrap_err(),
+            "Ask the owner in the chat."
+        );
+    }
+
+    #[test]
+    fn plan_ask_brief_is_sent_to_a_new_auto_planner() {
+        let (e, t, agent) = planning(json!({}));
+        let brief = e.prompts(&agent).remove(0);
+        assert!(brief.contains(&format!("T-{t}")), "{brief}");
+        assert!(brief.contains("plan_ask"), "{brief}");
+        assert!(brief.contains(&hmux_core::must_ask::must_ask_text()));
+    }
+
+    #[test]
+    fn plan_ask_prompt_says_what_an_auto_planner_needs() {
+        use crate::tickets::prompt::AUTO_PLAN_PROMPT;
+        for s in [
+            "plan_ask",
+            "plan_save_design",
+            "plan_save_steps",
+            "plan_save_mock",
+            "## Decided",
+            "Do not use AskUserQuestion",
+            "without opening or launching any app",
+            "{{level_scale}}",
+        ] {
+            assert!(AUTO_PLAN_PROMPT.contains(s), "{s}");
+        }
+        assert!(!AUTO_PLAN_PROMPT.contains("press Approve"));
+        for r in &hmux_core::must_ask::REASONS {
+            assert!(!AUTO_PLAN_PROMPT.contains(r.covers), "{}", r.key);
+        }
+    }
+
+    #[test]
+    fn plan_ask_creating_agents_hear_the_ticket_is_planned_first() {
+        for (mode, says) in [
+            ("auto", "It is planned first, then starts on its own."),
+            (
+                "hold",
+                "It is planned first, then waits for the user to approve the plan.",
+            ),
+        ] {
+            let e = env(json!({"agent_ticket_mode": mode}));
+            let out = e
+                .eng
+                .board_call("chat-1", P, "board_create", &json!({"title": "x"}))
+                .unwrap();
+            assert!(out.contains(says), "{out}");
+        }
+    }
+}

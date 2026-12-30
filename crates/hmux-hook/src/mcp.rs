@@ -179,7 +179,7 @@ fn ticket_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ticket_create",
-            "description": "Create a follow-up ticket for work you found but should not do now. The number you may create per run is limited.",
+            "description": "Create a follow-up ticket for work you found but should not do now. The number you may create per run is limited. hmux plans it before it can start.",
             "inputSchema": {"type": "object", "properties": {
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
@@ -344,6 +344,18 @@ fn plan_tools() -> Vec<Value> {
                 "n": {"type": "integer", "description": "The step number to remove."}
             }, "required": ["n"]}
         }),
+        json!({
+            "name": "plan_ask",
+            "description": "Put a choice the ticket and code do not settle, while you plan it on your own. Rate it with level: up to the owner's limit it is yours, and it is recorded with your decision; above it, the owner is asked. One question at a time.",
+            "inputSchema": {"type": "object", "properties": {
+                "question": {"type": "string", "description": "One short line."},
+                "detail": {"type": "string", "description": "Background (optional)."},
+                "level": level_prop(),
+                "must_ask_reason": must_ask_prop(),
+                "decision": {"type": "string", "description": "What you would do, and why. Needed when the choice is yours."},
+                "effects": {"type": "string", "description": "What the owner would notice if the decision goes ahead (speed, interruptions, cost, anything lost), or \"nothing\"."}
+            }, "required": ["question", "level", "effects"]}
+        }),
     ]
 }
 
@@ -417,7 +429,7 @@ fn review_tools() -> Vec<Value> {
         }),
         json!({
             "name": "review_raise_ticket",
-            "description": "Raise a separate ticket for a real problem outside this ticket's scope. It is parked in the backlog for the owner; this does not change the verdict. The number you may raise is limited, and a title matching an open ticket is skipped.",
+            "description": "Raise a separate ticket for a real problem outside this ticket's scope. It is planned first, then parked in the backlog for the owner; this does not change the verdict. The number you may raise is limited, and a title matching an open ticket is skipped.",
             "inputSchema": {"type": "object", "properties": {
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What is wrong or needs doing."},
@@ -458,7 +470,7 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_create",
-            format!("Create a ticket in Backlog. If it has to wait for another ticket, pass after: it then starts once that one is Done, so never ask the user to come back and say when. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. For a plan, put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover what the ticket builds. A sub-task waits for the previous one unless you pass after or parallel. {SPLIT_RULES}"),
+            format!("Create a ticket in Backlog. If it has to wait for another ticket, pass after: it then starts once that one is Done, so never ask the user to come back and say when. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. For a plan, put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover what the ticket builds. A sub-task waits for the previous one unless you pass after or parallel. hmux plans the ticket before it can start, and asks the user only about decisions above their level. {SPLIT_RULES}"),
             json!({
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
@@ -494,7 +506,7 @@ fn board_tools() -> Vec<Value> {
             json!({"id": id_prop(), "text": {"type": "string", "description": "The answer."}}),
             &["id", "text"],
         ),
-        board_tool("board_start", asks("Start a Backlog ticket: an agent begins work on it."), json!({"id": id_prop()}), &["id"]),
+        board_tool("board_start", asks("Start a Backlog ticket: an agent begins work on it. A ticket an agent made cannot be started before its plan is approved."), json!({"id": id_prop()}), &["id"]),
         board_tool(
             "board_resume",
             asks("Resume a blocked ticket's agent, with an optional note for it."),
@@ -1410,6 +1422,7 @@ mod tests {
             "plan_add_step",
             "plan_update_step",
             "plan_remove_step",
+            "plan_ask",
         ];
         assert_eq!(names(&listed("lead", "plan")), want);
         // A planner never gets more, whatever else is switched on.
@@ -1433,8 +1446,19 @@ mod tests {
                 "plan_save_steps",
                 "plan_add_step",
                 "plan_update_step",
-                "plan_remove_step"
+                "plan_remove_step",
+                "plan_ask"
             ]
+        );
+        let ask = t.iter().find(|t| t["name"] == "plan_ask").unwrap();
+        assert_eq!(
+            ask["inputSchema"]["required"],
+            json!(["question", "level", "effects"])
+        );
+        assert_eq!(ask["inputSchema"]["properties"]["level"], level_prop());
+        assert_eq!(
+            ask["inputSchema"]["properties"]["must_ask_reason"],
+            must_ask_prop()
         );
         let steps = t.iter().find(|t| t["name"] == "plan_save_steps").unwrap();
         assert_eq!(steps["inputSchema"]["required"], json!(["steps"]));

@@ -320,7 +320,10 @@ fn create_without_flag_is_unchanged() {
         json!({"title": "child", "after_this": false}),
     )
     .unwrap();
-    assert_eq!(out, "Created T-2.");
+    assert_eq!(
+        out,
+        "Created T-2. It is planned first, then starts on its own."
+    );
     call(&e, "ticket_create", json!({"title": "other"})).unwrap();
     approve_plans(&e);
     assert_eq!(ticket(&e, 2).starts_after, None);
@@ -339,7 +342,7 @@ fn create_with_after_this_in_hold_mode_is_still_proposed_and_waiting() {
         json!({"title": "c", "after_this": true}),
     )
     .unwrap();
-    assert!(out.contains("held in the backlog"), "{out}");
+    assert!(out.contains("waits for the user to approve"), "{out}");
     assert!(out.contains("It will start after T-1 is done."), "{out}");
     let t = ticket(&e, 2);
     assert!(t.proposed);

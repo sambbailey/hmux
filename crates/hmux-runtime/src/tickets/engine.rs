@@ -1249,7 +1249,7 @@ impl TicketEngine {
     /// the answer (`ask` block) or the nudge to carry on (any other block).
     /// Only the owner's typed messages come here, never the engine's prompts.
     pub fn on_owner_message(&self, agent_id: &str, text: &str) {
-        if self.on_planner_message(agent_id) {
+        if self.on_planner_message(agent_id, text) {
             return;
         }
         let run = match self.with_db(|db| db.run_by_agent(agent_id)) {

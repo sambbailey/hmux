@@ -2,13 +2,22 @@
 //! one stands and drives the planner chat.
 
 use anyhow::{anyhow, Result};
+use hmux_core::must_ask::LEVEL_SCALE;
+use serde_json::{json, Value};
 
 use super::config::{self, AgentTicketMode};
 use super::engine::{AgentEvent, TicketEngine};
 use super::plan::{auto_approve, check_plan, open_planner};
+use super::tools::{level_arg, must_ask_arg, within_limit, NEEDS_DECISION_TEXT};
 use super::{is_waiting, CreatedBy, Ticket, TicketState};
 use crate::acp_runtime::subagents::StartPicks;
 use crate::eventlog;
+
+/// A decision the planner took itself.
+pub(super) const DECIDED_EVENT: &str = "plan_decided";
+/// A question it put to the owner, and the owner's reply.
+pub(super) const QUESTION_EVENT: &str = "plan_question";
+pub(super) const ANSWER_EVENT: &str = "plan_answer";
 
 const CARRY_ON: &str = "Carry on planning this ticket.";
 const OWNER_JOINED: &str =
@@ -225,8 +234,8 @@ impl TicketEngine {
         if self.auto_phase(project, id) != Some(Phase::Running) {
             return Ok(());
         }
-        let brief = super::prompt::DEFAULT_PLAN_PROMPT;
-        let (agent, new) = open_planner(self, project, id, StartPicks::default(), brief, &[])?;
+        let brief = super::prompt::auto_plan_prompt();
+        let (agent, new) = open_planner(self, project, id, StartPicks::default(), &brief, &[])?;
         if self.auto_phase(project, id) != Some(Phase::Running) {
             self.host().stop_agent(&agent);
         } else if !new {
@@ -378,14 +387,17 @@ impl TicketEngine {
     }
 
     /// The owner typed in a planner's chat; false when `agent_id` is no planner.
-    pub(super) fn on_planner_message(&self, agent_id: &str) -> bool {
+    pub(super) fn on_planner_message(&self, agent_id: &str, text: &str) -> bool {
         let Some((project, id, phase)) = self.planner_of(agent_id) else {
             return false;
         };
         match phase {
             Some(Phase::Asking) => {
+                let now = self.host().now_ms();
                 let done = self.with_db(|db| {
                     if let Some(mut a) = db.auto_plan(&project, id)? {
+                        let said = json!({"question": a.question, "answer": text});
+                        db.add_event(&project, id, ANSWER_EVENT, &said, now)?;
                         a.phase = Phase::Running;
                         a.question = None;
                         a.attempts = 0;
@@ -442,6 +454,97 @@ impl TicketEngine {
             eventlog::log(format!("auto plan {project}/T-{id} failed: {e:#}"));
         }
         self.after(project);
+    }
+
+    /// The planner's `plan_ask`: decided here when the board lets agents
+    /// decide it, else put to the owner.
+    pub(super) fn plan_ask(
+        &self,
+        agent_id: &str,
+        project: &str,
+        id: u32,
+        args: &Value,
+    ) -> Result<String, String> {
+        let text = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim();
+        let asked = match self.auto_phase(project, id) {
+            Some(Phase::Running) => false,
+            Some(Phase::Asking) => true,
+            _ => return Err("Ask the owner in the chat.".into()),
+        };
+        if asked {
+            return Err("You already have a question open.".into());
+        }
+        let (question, effects) = (text("question"), text("effects"));
+        if question.is_empty() {
+            return Err("plan_ask needs a question".into());
+        }
+        if effects.is_empty() {
+            return Err(
+                "plan_ask needs effects: what the owner would notice if it goes ahead, or \
+                 nothing."
+                    .into(),
+            );
+        }
+        let Some(level) = level_arg(args)? else {
+            return Err("plan_ask needs a level".into());
+        };
+        let reason = must_ask_arg(args, Some(level))?;
+        let e = |e: anyhow::Error| e.to_string();
+        let limit = self
+            .with_db(|db| config::load(db, project))
+            .map_err(e)?
+            .resolved()
+            .agents_decide_up_to;
+        let now = self.host().now_ms();
+        let (detail, decision) = (text("detail"), text("decision"));
+        // `plan_ask` is new: its levels are always today's.
+        if within_limit(level, limit, LEVEL_SCALE) {
+            if decision.is_empty() {
+                return Err(NEEDS_DECISION_TEXT.into());
+            }
+            let payload = json!({"question": question, "detail": detail, "decision": decision,
+                                 "effects": effects, "level": level});
+            self.with_db(|db| db.add_event(project, id, DECIDED_EVENT, &payload, now))
+                .map_err(e)?;
+            return Ok(format!(
+                "This one is yours to decide. Go with your decision and carry on: {decision}"
+            ));
+        }
+        let payload = json!({"question": question, "detail": detail, "decision": decision,
+                             "effects": effects, "level": level,
+                             "must_ask_reason": reason.map(|r| r.key())});
+        let ticket = self
+            .with_db(|db| {
+                db.add_event(project, id, QUESTION_EVENT, &payload, now)?;
+                if let Some(mut a) = db.auto_plan(project, id)? {
+                    a.phase = Phase::Asking;
+                    a.question = Some(question.to_string());
+                    db.set_auto_plan(project, id, &a)?;
+                }
+                db.ticket(project, id)
+            })
+            .map_err(e)?
+            .ok_or("no such ticket")?;
+        self.ask_owner(project, &ticket, agent_id, question);
+        self.after(project);
+        Ok(
+            "This is the owner's to decide. Write the question in the chat, in plain words with \
+             the choices and what you would pick, then end your turn. The answer arrives as a \
+             message."
+                .into(),
+        )
+    }
+
+    /// Mark the planner's tab as waiting on the owner, and alert them.
+    pub(super) fn ask_owner(&self, project: &str, ticket: &Ticket, agent: &str, body: &str) {
+        self.host().set_needs_you(agent, true);
+        self.host().notify_planning(
+            project,
+            ticket,
+            Some(agent),
+            format!("{} needs your answer", ticket.label()),
+            body.to_string(),
+        );
     }
 
     pub(super) fn finish_auto_plan(&self, project: &str, id: u32) {

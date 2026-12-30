@@ -608,7 +608,10 @@ impl TicketEngine {
             )
             .map_err(err)?;
         let backlog = column_name(&cfg.columns, TicketState::Backlog);
-        let mut out = if t.proposed {
+        let mut out = if t.parent_id.is_none() {
+            let planned = super::tools::planned_first(t.proposed);
+            format!("Created {} in {backlog}. {planned}", t.label())
+        } else if t.proposed {
             format!("Created {} in {backlog}. It is parked (proposed) until the user starts it or you call board_start.", t.label())
         } else {
             format!("Created {} in {backlog}. It starts on its own when a slot is free (auto-start); no board_start needed.", t.label())

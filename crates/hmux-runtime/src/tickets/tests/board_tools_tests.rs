@@ -189,7 +189,7 @@ fn board_create_is_parked_in_hold_mode_even_with_auto_start() {
     .unwrap();
     e.eng.idle();
     assert!(
-        out.contains("Created T-1") && out.contains("parked"),
+        out.contains("Created T-1") && out.contains("waits for the user to approve"),
         "{out}"
     );
     let t = ticket(&e, 1).unwrap();
