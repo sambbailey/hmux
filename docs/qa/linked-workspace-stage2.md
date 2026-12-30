@@ -1,6 +1,18 @@
 # Linked workspaces, stage 2: checks in the running app
 
-**None of these have been run** (the ticket forbids opening the app). Automated tests cover the behaviour with fake remotes; nothing was checked against a real remote or looked at next to the mocks.
+## Checked in the browser mock (2026-12-30)
+
+`npx ng serve`, then `?mock=1&link=ready` (or `link=offline`) in headless Chromium, at 1280×800 and 760×700, against `devbox-busy-mock.html`. The mock's devbox has two chats, a terminal and a split.
+
+- Sidebar: open, collapsed, folded, collapsed and folded, offline (open and collapsed).
+- Overview: remote section open and folded, scrolled into view; collapsed list (wide); offline; Needs you card says "tallycsv · devbox".
+- Board of the remote with the This Mac / devbox switch; Git side pane opened and closed beside it without leaving it.
+- Light theme was forced with `data-theme`, so terminals stay dark there.
+- Seen, not from this change: in a narrow window the chat footer draws over the Git pane's last line (an unlinked workspace does the same).
+
+## Not checked
+
+**Nothing below has been run in the real app or against a real remote** (the ticket forbids opening the app). Automated tests cover the behaviour with fake remotes.
 
 Set-up: a remote connected in Settings › Remotes, a Mac workspace linked to it (Settings › Board › Machines › Also runs on), with two or three tabs on each (an agent, a terminal, a split of two, an open ticket tab). Mocks: `docs/design/devbox-clickable-mock.html`, `devbox-busy-mock.html`.
 

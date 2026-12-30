@@ -348,11 +348,11 @@
     }
     @if (paneDiffShown(); as dp) {
       @defer (on immediate) {
-        <hmx-git-file-diff [workspaceId]="workspace()!.id" [path]="dp" (back)="paneDiff.set(null)" (step)="paneDiff.set({ ws: workspace()!.id, path: $event })" />
+        <hmx-git-file-diff [workspaceId]="paneWs()!.id" [path]="dp" (back)="paneDiff.set(null)" (step)="paneDiff.set({ ws: paneWs()!.id, path: $event })" />
       }
     } @else if (paneCommitShown(); as pc) {
       @defer (on immediate) {
-        <hmx-git-commit-view [workspaceId]="workspace()!.id" [commit]="pc" (closed)="paneCommit.set(null)" />
+        <hmx-git-commit-view [workspaceId]="paneWs()!.id" [commit]="pc" (closed)="paneCommit.set(null)" />
       }
     }
     @if (ticketTabOpen() !== null && workspace(); as tw) {
@@ -436,7 +436,7 @@
       }
     }
   </main>
-  @if (gitPaneShown() && workspace(); as pw) {
+  @if (gitPaneShown() && paneWs(); as pw) {
     @for (k of [pw.id]; track k) {
       <hmx-git-pane [workspaceId]="k" [claude]="offered().includes('claude')" [openPath]="paneDiffShown()" [openHash]="paneCommitShown()?.hash ?? null" (openFile)="paneCommit.set(null); paneDiff.set({ ws: k, path: $event })" (openCommit)="paneDiff.set(null); paneCommit.set({ ws: k, commit: $event })" (openGit)="openGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
     }

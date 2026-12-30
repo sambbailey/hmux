@@ -96,7 +96,7 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
       />
       }
     } @else if (!view.narrow() && nobody()) {
-      <hmx-overview-empty [workspaces]="listedWorkspaces()" [selected]="selected()" [agents]="agents()" (create)="create.emit($event)" />
+      <hmx-overview-empty [workspaces]="listedWorkspaces()" [selected]="listedSelected()" [agents]="agents()" (create)="create.emit($event)" />
     }
     @if (confirming(); as c) {
       <hmx-confirm-dialog [title]="mergeTitle(c)" [body]="c.title" confirmLabel="Merge" (confirmed)="merge(c)" (cancelled)="confirming.set(null)" />
@@ -195,6 +195,11 @@ export class OverviewComponent {
   private start: string | null = null;
   /** The agent looked at last in each workspace, since Overview opened. */
   private readonly lastIn = new Map<string, string>();
+  /** The selected workspace as listed: a twin's is its Mac workspace. */
+  protected readonly listedSelected = computed(() => {
+    const id = this.selected();
+    return this.workspaces().find((ws) => this.host().twinOf?.(ws)?.ws.id === id)?.id ?? id;
+  });
   /** A linked pair is listed once, as its Mac workspace. */
   protected readonly listedWorkspaces = computed(() => {
     const twins = new Set(this.workspaces().flatMap((ws) => this.host().twinOf?.(ws)?.ws.id ?? []));

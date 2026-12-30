@@ -273,6 +273,8 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly sideRail = signal(readFlag(SIDE_RAIL_KEY));
   /** Shown while open, for a git project, unless a full-window view covers the tabs. */
   readonly gitPaneShown = computed(() => this.gitPaneOpen() && this.gitAvailable() && !this.fullViewOpen() && !this.overview.visible() && !this.settingsOpen() && !this.usageHistoryOpen());
+  /** The project the Git pane is of: the tab's machine, but the Mac's beside either board. */
+  protected readonly paneWs = computed(() => (this.boardOpen() ? (this.home() ?? this.workspace()) : this.workspace()));
   /** The file (and its project) whose diff the Git pane opened over the tabs. */
   readonly paneDiff = signal<{ ws: string; path: string } | null>(null);
   /** The commit (and its project) the Git pane's History opened over the tabs. */
@@ -280,12 +282,12 @@ export class AppComponent implements OnInit, OnDestroy {
   /** That commit, while the pane is up on the same project. */
   readonly paneCommitShown = computed(() => {
     const c = this.paneCommit();
-    return c && this.gitPaneShown() && c.ws === this.workspace()?.id ? c.commit : null;
+    return c && this.gitPaneShown() && c.ws === this.paneWs()?.id ? c.commit : null;
   });
   /** That diff, while the pane is up on the same project. */
   readonly paneDiffShown = computed(() => {
     const d = this.paneDiff();
-    return d && this.gitPaneShown() && d.ws === this.workspace()?.id ? d.path : null;
+    return d && this.gitPaneShown() && d.ws === this.paneWs()?.id ? d.path : null;
   });
   /** The ticket board replaces the tab area while open. */
   protected readonly boardSvc = inject(BoardService);
@@ -293,7 +295,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly boardCounter = inject(BoardCountService);
   protected readonly boardCount = this.boardCounter.count;
   /** Changed files in the current project, for the git side-pane icon's badge. */
-  protected readonly gitChanged = computed(() => this.gitView.changed()[this.workspace()?.id ?? ''] ?? 0);
+  protected readonly gitChanged = computed(() => this.gitView.changed()[this.paneWs()?.id ?? ''] ?? 0);
   private readonly ticketTabs = inject(TicketTabsService);
   private readonly ticketEditor = inject(TicketEditorService);
   private readonly chatDrafts = inject(ChatDrafts);
@@ -1398,7 +1400,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.newTicket();
   }
 
-  /** The + of a remote's section. */
+  /** Folds or opens the remote's section; Overview shares the fold. */
   protected toggleTwinFold(): void {
     const t = this.twin();
     if (t) this.overview.setFold(t.id, !this.overview.isFolded(t.id));
@@ -1843,7 +1845,6 @@ export class AppComponent implements OnInit, OnDestroy {
   /** ⇧⌘G: the Git side pane on or off. */
   toggleGitPane(): void {
     if (!this.gitAvailable()) return;
-    this.leaveFarBoard();
     const on = !this.gitPaneShown();
     if (on) {
       this.overview.close();
@@ -3073,7 +3074,6 @@ export class AppComponent implements OnInit, OnDestroy {
     const i = list.findIndex((w) => w.id === id);
     if (i < 0) return;
     const shown = this.workspace()?.id === id;
-    const next = list[i + 1] ?? list[i - 1] ?? null;
     this.store.forgetLastAgent(id);
     delete this.boardWas[id];
     if (this.editingWsId() === id) this.editingWsId.set(null);
@@ -3081,9 +3081,11 @@ export class AppComponent implements OnInit, OnDestroy {
     for (const a of list[i].agents) this.notifications.forgetAgent(a.id);
     // A twin kept from memory goes with its link: it was never this Mac's to list by itself.
     const gone = this.linked.twins().get(id);
-    this.workspaces.set(list.filter((w) => w.id !== id && !(gone && w.id === gone.id && this.linked.offline(gone.id))));
+    const left = list.filter((w) => w.id !== id && !(gone && w.id === gone.id && this.linked.offline(gone.id)));
+    this.workspaces.set(left);
     if (!shown) return;
     // The backend selected the same neighbour when it removed the workspace.
+    const next = list.slice(i + 1).find((w) => left.includes(w)) ?? left.at(-1) ?? null;
     this.selectedWorkspaceId.set(next?.id ?? null);
     this.selectedId.set(this.shownAgent(next?.id ?? null));
   }

@@ -35,7 +35,8 @@ import { MachineNameComponent } from './machine-name.component';
  */
 @Component({
   selector: 'hmx-agent-cell',
-  imports: [MachineNameComponent, 
+  imports: [
+    MachineNameComponent,
     TerminalPaneComponent,
     ChatPaneComponent,
     SubagentPanelComponent,

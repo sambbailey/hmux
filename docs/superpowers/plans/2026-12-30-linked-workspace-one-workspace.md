@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - Stage 2 only: no joined board, Runs on, numbering, shared settings (3), no splits across machines (4).
-- Devbox board (owner-approved A): `This Mac | <remote>` `.hmx-seg` in the board header; ⌘B opens the board of the selected tab's machine.
+- Devbox board (option A of `docs/design/linked-board-mock.html`; the owner has not picked yet): `This Mac | <remote>` `.hmx-seg` in the board header; ⌘B opens the board of the selected tab's machine.
 - Workspaces that are not linked render and behave as before.
 - Theme tokens only; component styles ≤ ~7 kB (shared CSS in `ui/src/styles.css`).
 - Copy: heading says `offline`; open remote tab: `Can’t reach <name>. This tab carries on there and comes back when it reconnects.`

@@ -8107,4 +8107,26 @@ describe('AppComponent with a linked workspace', () => {
     app.onRepo(true);
     expect(app.gitOpen()).toBe(true);
   });
+
+  it('the Git pane opens and closes beside the remote’s board without leaving it, showing the Mac’s', async () => {
+    const { f } = await open();
+    const app = f.componentInstance as any;
+    app.toggleBoard();
+    app.showBoardOf(true);
+    await settle(f);
+    app.gitRepo.set(true);
+    for (const shown of [!app.gitPaneShown(), app.gitPaneShown()]) {
+      app.toggleGitPane();
+      expect([app.gitPaneShown(), app.workspace().id, app.boardOpen(), app.paneWs().id]).toEqual([shown, 'far', true, 'w1']);
+    }
+    localStorage.removeItem('hmux.gitPane');
+  });
+
+  it('removing the Mac workspace while the remote is away selects one that remains', async () => {
+    const other = { id: 'w0', name: 'other', path: '/o', groups: [], agents: [agent('o1')] };
+    const { f } = await open({ workspaces: [other, mac, far], selectedWorkspaceId: 'w1' } as unknown as StateDto, false);
+    const app = f.componentInstance as any;
+    app.dropWorkspace('w1');
+    expect([app.workspaces().map((w: any) => w.id), app.workspace().id, app.selectedId()]).toEqual([['w0'], 'w0', 'o1']);
+  });
 });

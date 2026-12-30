@@ -1210,7 +1210,6 @@ nav.agent-side .new-term:focus-visible { outline: 2px solid var(--accent); outli
 nav.agent-side.rail .side-line { width: 28px; margin: 6px auto; }
 /* A linked remote's section: dimmed while it is away; collapsed, its heading stays in view. */
 nav.agent-side .side-remote.off hmx-side-tab { opacity: .45; }
-nav.agent-side.rail .side-remote { align-items: center; }
 nav.agent-side.rail .new-term { align-self: center; width: 30px; height: 30px; }
 nav.agent-side.rail hmx-new-agent-menu .new { margin: 0; }
 /* margin-left: in the rail the button is centred (x 10.5); expanded it sits at the
