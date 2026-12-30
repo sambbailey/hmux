@@ -25,6 +25,10 @@ const startPicks = new Map<string, Record<string, string>>();
 export function clearStartPicks(): void {
   startPicks.clear();
 }
+/** What an agent that is only starting was opened with, so its pills say so until it reports. */
+export function openedWith(agentId: string, { model, effort }: { model: string | null; effort: string | null }): void {
+  startPicks.set(agentId, { ...(model && { model }), ...(effort && { thought_level: effort }) });
+}
 /** localStorage key for the model/effort names the adapter last resolved (what "Default" turned out to be). */
 export const RESOLVED_KEY = 'hmux.resolvedDefaults';
 

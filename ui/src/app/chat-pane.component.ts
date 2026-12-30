@@ -22,7 +22,6 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { NgTemplateOutlet } from '@angular/common';
 import { BoardService } from './board/board.service';
 import { OverviewViewService } from './overview/overview-view.service';
 import { claimPaneFocus, isRemount, releasePaneFocus, typingOutsidePanes } from './pane-focus';
@@ -54,10 +53,7 @@ import { SubagentPeekComponent } from './subagent-peek.component';
 import { SubagentNames } from './subagent-names.service';
 import { VERBS, formatElapsed } from './transcript-status';
 import { formatWhen } from './usage';
-import { agentNote, buildView, withAnswers, categoryOf } from './transcript-view';
-import { clickedLink, renderMarkdown } from './markdown';
-import { MarkdownDirective } from './markdown.directive';
-import { formatElapsed as clock } from './elapsed';
+import { agentNote, buildView, withAnswers } from './transcript-view';
 import { BgTasks, bgEnds } from './bg-tasks';
 import { RestartLineComponent } from './restart-line.component';
 import { RestartWait, restartLabel } from './restart-wait';
@@ -74,38 +70,6 @@ const OLLAMA_DOWNLOAD = 'https://ollama.com/download';
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 export { ChatDrafts } from './chat-drafts';
 
-/** The last message of the conversation (a subagent's brief is not one). */
-const lastPrompt = (blocks: ChatBlock[]): number => blocks.map((b) => b.kind === 'prompt' && !b.parent).lastIndexOf(true);
-
-const replyParts = (blocks: ChatBlock[]): string[] =>
-  blocks.slice(lastPrompt(blocks) + 1).flatMap((b) => (b.kind === 'text' && !b.parent && b.text.trim() ? [b.text.trim()] : []));
-
-/** What Claude itself has written since the last message. */
-export function latestReply(blocks: ChatBlock[]): string {
-  return replyParts(blocks).join('\n\n');
-}
-
-const foldOf = (blocks: ChatBlock[]) => {
-  const parts = replyParts(blocks);
-  return { at: lastPrompt(blocks), parts: parts.length, length: parts.join('').length };
-};
-
-/** What Claude is doing right now, from the tool call it is waiting on. */
-function activity(blocks: ChatBlock[]): string {
-  const last = blocks.filter((b) => !b.parent).at(-1);
-  if (last?.kind !== 'tool_use') return 'Working';
-  switch (categoryOf(last.name)) {
-    case 'read':
-      return `Reading ${last.arg.split('/').filter(Boolean).pop() ?? 'a file'}`;
-    case 'search':
-      return 'Searching';
-    case 'shell':
-      return 'Running a command';
-    default:
-      return 'Working';
-  }
-}
-
 /**
  * hmux's own "Claude" tab (ACP): the conversation, drawn with the same blocks
  * as the subagent view, a permission card when Claude asks, and a composer.
@@ -119,24 +83,9 @@ function cannotRun(type: AcpTabState['type']): boolean {
 @Component({
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '[attr.data-layout]': "dock() ? 'dock' : null", '(window:focus)': 'checkHarnessLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [RestartLineComponent, MessageBoxComponent, MarkdownDirective, NgTemplateOutlet, TranscriptBlocksComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, MateIconComponent, PartyComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
+  host: { '[class.embedded]': 'embedded()', '[class.box-only]': 'boxOnly()', '(window:focus)': 'checkHarnessLogin()', '(keydown)': 'onPaneKey($event)' },
+  imports: [RestartLineComponent, MessageBoxComponent, TranscriptBlocksComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, MateIconComponent, PartyComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
   template: `
-    <ng-template #ask>
-      @if (permission(); as p) {
-        <div class="permission" role="group" aria-label="Permission request">
-          <div class="p-head">
-            <span class="p-dot" aria-hidden="true"></span>
-            <span class="p-text">Allow {{ who() }} to <b>{{ p.title }}</b>?</span>
-          </div>
-          <div class="p-actions">
-            @for (o of p.options; track o.id; let i = $index) {
-              <button type="button" [class.primary]="i === 0" [class.secondary]="i !== 0" [class.reject]="isReject(o)" (click)="answer(p.request_id, o)">{{ o.label }}</button>
-            }
-          </div>
-        </div>
-      }
-    </ng-template>
     @if (hasTeammates()) {
       <hmx-tasks-toggle [agentId]="agent().id" />
     }
@@ -168,8 +117,20 @@ function cannotRun(type: AcpTabState['type']): boolean {
       @for (p of pending(); track $index) {
         <div class="pending mono" aria-label="Sending">{{ p.shown }}</div>
       }
-      @if (!dock()) { <ng-container [ngTemplateOutlet]="ask" /> }
-      @if (embedded() && !dock() && question(); as qc) {
+      @if (permission(); as p) {
+        <div class="permission" role="group" aria-label="Permission request">
+          <div class="p-head">
+            <span class="p-dot" aria-hidden="true"></span>
+            <span class="p-text">Allow {{ who() }} to <b>{{ p.title }}</b>?</span>
+          </div>
+          <div class="p-actions">
+            @for (o of p.options; track o.id; let i = $index) {
+              <button type="button" [class.primary]="i === 0" [class.secondary]="i !== 0" [class.reject]="isReject(o)" (click)="answer(p.request_id, o)">{{ o.label }}</button>
+            }
+          </div>
+        </div>
+      }
+      @if (embedded() && question(); as qc) {
         <hmx-question-card [list]="true" [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
       }
     </div>
@@ -208,21 +169,6 @@ function cannotRun(type: AcpTabState['type']): boolean {
     }
     @if (!readOnly()) {
     <div class="composer" [class.wide]="expanded()">
-      @if (dock()) {
-        @if (reply(); as html) { <div class="hmx-reply md" role="region" aria-label="Claude’s latest reply" tabindex="0" [hmxMarkdown]="html" (click)="onLink($event)"></div> }
-        @if (line(); as l) {
-          <div class="hmx-dockline">
-            @if (l.text) {
-              <span class="dot" [attr.data-kind]="l.kind"></span>
-              <span class="t" role="status">{{ l.text }}</span>
-              @if (l.time) { <span class="mono">{{ l.time }}</span> }
-            } @else { <span class="t"></span> }
-            @if (hasChat()) { <button type="button" class="hmx-tb" [attr.aria-expanded]="chatShown()" (click)="toggleChat()">{{ chatShown() ? 'Hide chat' : 'Show chat' }}</button> }
-            @if (stoppable()) { <button type="button" class="hmx-tb" (click)="cancel()">Stop</button> }
-          </div>
-        }
-        <ng-container [ngTemplateOutlet]="ask" />
-      }
       @if (subNames().length) {
         <hmx-subagent-cards [names]="subNames()" />
       }
@@ -234,7 +180,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
         <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [options]="a.options ?? []" [source]="a" [busy]="askBusy()" [error]="askError()"
           (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
       }
-      @if (!embedded() && !dock() && question(); as qc) {
+      @if (!embedded() && question(); as qc) {
         <hmx-question-card [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
       }
       @if (handoff() === 'review') {
@@ -262,13 +208,11 @@ function cannotRun(type: AcpTabState['type']): boolean {
       @if (restartWait.waits(agent().id)) {
         <hmx-restart-line [label]="restartText()" (now)="restartNow()" (cancelled)="cancelRestart()" />
       }
+      <ng-content />
       <hmx-message-box [ownerKey]="agent().id" [agentId]="agent().id" [placeholder]="boxPlaceholder()" [label]="'Message ' + who()" [active]="active()" [takesDrops]="takesDrops" [keepDictation]="!peek()"
-        [away]="viewing() !== null" [covered]="beneath()" [joined]="queue().length > 0" [busy]="busy()" [stoppable]="stoppable()" [leaveCmdEnter]="dock() && !queue().length" [commands]="slashFor" [dock]="dock()"
+        [away]="viewing() !== null" [covered]="beneath()" [joined]="queue().length > 0" [busy]="busy()" [stoppable]="stoppable()" [leaveCmdEnter]="embedded() && !queue().length" [commands]="slashFor"
         (sent)="send($event)" (stop)="cancel()" (command)="runAction($any($event))" (typed)="clearFailure()" (engaged)="unpin()" (draftChange)="draftChange.emit($event)" (keydown)="onBoxKey($event)">
         <ng-container boxTop>
-        @if (dock() && question(); as qc) {
-          <hmx-question-card [joined]="true" [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
-        }
         @if (queue().length) {
           <div class="queue" [class.open]="queueOpen()">
             @if (queue().length > 1) {
@@ -317,7 +261,6 @@ function cannotRun(type: AcpTabState['type']): boolean {
         }
         </ng-container>
       </hmx-message-box>
-      @if (!dock()) {
       <hmx-chat-footer [style.display]="viewing() ? 'none' : null" [agent]="agent()" [modes]="!embedded()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" [canCompact]="canCompact()" (compact)="compact()" (handoff)="startHandoff()" />
       <div #foot class="foot mono">
         @if (pinned()) {
@@ -334,7 +277,6 @@ function cannotRun(type: AcpTabState['type']): boolean {
         <!-- Unseen, not gone: the party measures it to know when it fits again. -->
         <span class="f-hint" [style]="noHint() && party().length ? 'position: absolute; right: 0; visibility: hidden; white-space: nowrap' : null">{{ footHint() }}</span>
       </div>
-      }
     </div>
     }
   `,
@@ -346,7 +288,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
     .body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 28px; outline: none; display: flex; flex-direction: column; }
     /* One centred column, nearly the full width like Claude Code; capped only on very wide windows. */
     .body { align-items: center; }
-    hmx-transcript-blocks, .welcome, .pending, .permission, .notice, .composer { width: 100%; max-width: min(100%, 1600px); box-sizing: border-box; }
+    hmx-transcript-blocks, .body > hmx-question-card, .welcome, .pending, .permission, .notice, .composer { width: 100%; max-width: min(100%, var(--chat-column, 1600px)); box-sizing: border-box; }
     .notice, .composer { margin-left: auto; margin-right: auto; }
     hmx-transcript-blocks { font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.5; }
     /* Empty conversation */
@@ -459,12 +401,10 @@ export class ChatPaneComponent implements OnInit, Findable {
   readonly peek = input(false);
   /** Composer placeholder; null keeps "Message <who>…". */
   readonly placeholder = input<string | null>(null);
-  /** `dock`: under a ticket. The conversation is folded away; the latest reply, one line and the box remain. */
-  readonly layout = input<'pane' | 'dock'>('pane');
-  /** The dock's line while Claude is idle ("Plan ready"). */
-  readonly readyLine = input('');
-  /** The owner is editing the ticket: fold the reply they have read, until a new one. */
-  readonly foldReply = input(false);
+  /** Hide the conversation; everything from the box down stays, with its text and caret. */
+  readonly boxOnly = input(false);
+  /** The owner has scrolled away from the end of the conversation. */
+  readonly scrolledUp = output<boolean>();
   /** A message or an answer is about to go to Claude. */
   readonly sent = output<void>();
   /** Whether the box holds something unsent. */
@@ -540,41 +480,13 @@ export class ChatPaneComponent implements OnInit, Findable {
   });
   /** The one kept on screen by a click: a read-only line stands in for the message box. */
   protected readonly viewing = computed(() => (this.pinned() ? this.peeked() : null));
-  protected readonly dock = computed(() => this.layout() === 'dock');
-  private readonly chatOpen = signal(false);
-  protected readonly chatShown = computed(() => !this.dock() || this.chatOpen() || this.peeked() !== null);
-  /** There is more than hmux's own brief to show. */
-  protected readonly hasChat = computed(() => this.items().some((i) => i.type !== 'orphan_result'));
-  /** The reply the owner folded away by editing the ticket: its message, and how much of it there was. */
-  private readonly folded = signal<{ at: number; parts: number; length: number } | null>(null);
-  /** Claude has said more since: a new paragraph, or the rest of one once the turn is over. */
-  private readonly foldHolds = computed(() => {
-    const was = this.folded();
-    if (!was) return false;
-    const now = foldOf(this.blocks());
-    return now.at === was.at && now.parts === was.parts && (this.state().type === 'running' || now.length === was.length);
-  });
-  protected readonly reply = computed(() => {
-    if (this.chatShown() || this.foldHolds()) return '';
-    const text = latestReply(this.blocks());
-    return text && renderMarkdown(text);
-  });
+  protected readonly chatShown = computed(() => !this.boxOnly() || this.peeked() !== null);
   /** A ticket's chat: what is typed while Claude asks is the answer. */
-  private readonly answers = computed(() => this.dock() || this.embedded());
+  private readonly answers = computed(() => this.embedded());
   /** The field a typed answer fills, when Claude's question takes one. */
   protected readonly typedKey = computed(() => {
     const q = this.question();
     return q && typedAnswerKey(q);
-  });
-  protected readonly line = computed<{ kind: 'run' | 'ask' | 'ready'; text: string; time: string } | null>(() => {
-    const type = this.state().type;
-    if (this.question() || this.permission() || this.confirms().length || this.ticketAsk()) return { kind: 'ask', text: `${this.who()} has a question`, time: '' };
-    if (type === 'starting') return { kind: 'run', text: `Starting ${this.who()}`, time: '' };
-    if (type === 'running') {
-      const since = this.agent().status === 'running' ? this.agent().statusChangedMs : null;
-      return { kind: 'run', text: activity(this.blocks()), time: since ? clock(this.now() - since) : '' };
-    }
-    return this.readyLine() || this.hasChat() ? { kind: 'ready', text: this.readyLine(), time: '' } : null;
   });
   private readonly back = viewChild<ElementRef<HTMLElement>>('back');
   protected readonly adapterCommands = signal<AcpCommand[]>([]);
@@ -611,7 +523,6 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly boxPlaceholder = computed(() => {
     if (this.peeked()) return 'Message lead…';
     if (this.answers() && this.typedKey()) return 'Or type your own answer';
-    if (this.dock()) return this.placeholder() ?? `Message ${this.who()}`;
     return this.placeholder() ?? `Message ${this.who()}…`;
   });
   /** Files dropped on the window go to one chat: in a split the focused one, not each of them. */
@@ -741,6 +652,10 @@ export class ChatPaneComponent implements OnInit, Findable {
   private readonly destroyRef = inject(DestroyRef);
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
   private stick = true;
+  /** Where the owner left the conversation, and whether it has been hidden since. */
+  private scrollAt = 0;
+  private hidden = false;
+  private wasUp = false;
   private readonly chatJump = inject(ChatJump);
   private readonly transcript = viewChild(TranscriptBlocksComponent);
   readonly findState = computed(() => this.transcript()?.findState() ?? NO_MATCH);
@@ -752,12 +667,6 @@ export class ChatPaneComponent implements OnInit, Findable {
 
   constructor() {
     this.watchOllama();
-    effect(() => {
-      if (!this.foldReply()) return;
-      untracked(() => {
-        if (latestReply(this.blocks())) this.folded.set(foldOf(this.blocks()));
-      });
-    });
     // ⌘K Model… / Effort… / Mode… for this tab: open the picker once the palette has closed.
     const shortcuts = inject(PickerShortcuts);
     const injector = inject(Injector);
@@ -798,10 +707,16 @@ export class ChatPaneComponent implements OnInit, Findable {
       this.permission();
       this.question();
       this.pending();
-      this.chatShown();
+      if (!this.chatShown()) {
+        this.hidden = true;
+        return;
+      }
       const el = this.scroller()?.nativeElement;
       // A match being looked at holds the view still.
       if (el && this.stick && untracked(this.findState).index < 0) el.scrollTop = el.scrollHeight;
+      // Hidden, it lost its place.
+      else if (el && this.hidden) el.scrollTop = this.scrollAt;
+      this.hidden = false;
     });
     // "Open chat" on a stop: show the place it happened, once the chat has it.
     afterRenderEffect(() => {
@@ -943,9 +858,9 @@ export class ChatPaneComponent implements OnInit, Findable {
     this.destroyRef.onDestroy(() => subs.forEach((p) => void p.then((un) => un())));
     setTimeout(() => {
       // An unfocused cell of a split must not take the keyboard: that would make it the focused one.
-      // Docked under a ticket, the caret may be in one of its fields: leave it there.
+      // On a ticket's page the caret may be in one of its fields: leave it there.
       const at = document.activeElement;
-      const free = !this.dock() || !at || at === document.body;
+      const free = !this.embedded() || !at || at === document.body;
       if (this.active() && free && !(remount && typingOutsidePanes())) this.box()?.focus();
     });
   }
@@ -1244,7 +1159,10 @@ export class ChatPaneComponent implements OnInit, Findable {
   /** Follow the reply only while the user is at the bottom. */
   protected onScroll(): void {
     const el = this.scroller()?.nativeElement;
-    if (el) this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    if (!el || !this.chatShown()) return;
+    this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    this.scrollAt = el.scrollTop;
+    if (this.wasUp === this.stick) this.scrolledUp.emit((this.wasUp = !this.stick));
   }
 
   /** Scrolling up wins at once, even if a reply chunk renders before the scroll event. */
@@ -1356,18 +1274,6 @@ export class ChatPaneComponent implements OnInit, Findable {
     if (!kept && text?.trim()) {
       this.giveBack(text, []);
     }
-  }
-
-  protected onLink(e: MouseEvent): void {
-    const href = clickedLink(e);
-    if (href) void this.api.openUrl(href).catch(() => {});
-  }
-
-  protected toggleChat(): void {
-    const open = !this.chatShown();
-    this.unpin();
-    this.stick = true;
-    this.chatOpen.set(open);
   }
 
   protected readonly baseName = baseName;

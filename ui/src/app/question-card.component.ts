@@ -25,8 +25,6 @@ export function typedAnswerKey(card: QuestionCard): string | null {
  * the owner filled (nothing is required); Skip declines. ↑/↓ move between a
  * question's options, Enter goes to the next question (submits on the last).
  * The chevron in the header collapses the card to its header and expands it again.
- * `joined`: it sits in the top of the message box (a ticket's docked chat), and
- * one choice is plain rows that answer on a pick.
  * `list`: one choice is an amber list, each trade-off under its name; anything
  * else is the card.
  * All text is interpolated, never rendered as HTML.
@@ -35,23 +33,23 @@ export function typedAnswerKey(card: QuestionCard): string | null {
   selector: 'hmx-question-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if ((joined() || list()) && oneChoice(); as f) {
-      <div class="q-rows" [class.list]="list()" role="group" [attr.aria-label]="'Question from ' + from()" (keydown)="onRowKey($event)">
+    @if (list() && oneChoice(); as f) {
+      <div class="q-rows" role="group" [attr.aria-label]="'Question from ' + from()" (keydown)="onRowKey($event)">
         <div class="q-ask">
           <span>{{ f.description || f.title || card().message }}</span>
           <button type="button" class="hmx-tb" (click)="skip.emit()">Skip</button>
         </div>
         @for (o of options(f); track o.value; let i = $index) {
           <button type="button" class="q-row" (focus)="focused.set({ key: f.key, value: o.value })" (mouseenter)="focused.set({ key: f.key, value: o.value })" (click)="pick(f, o.value)">
-            <span class="q-n">{{ i + 1 }}</span> <span class="q-name">{{ list() ? plain(o.title) : o.title }}</span>
-            @if (list() && plain(o.title) !== o.title) { <span class="q-pick">Claude’s pick</span> }
+            <span class="q-n">{{ i + 1 }}</span> <span class="q-name">{{ plain(o.title) }}</span>
+            @if (plain(o.title) !== o.title) { <span class="q-pick">Claude’s pick</span> }
             @if (o.description) { <span class="q-rd">{{ o.description }}</span> }
           </button>
         }
         @if (preview(f); as p) { <pre class="q-preview">{{ p }}</pre> }
       </div>
     } @else {
-    <form class="q" [class.joined]="joined()" role="group" [attr.aria-label]="'Question from ' + from()" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
+    <form class="q" role="group" [attr.aria-label]="'Question from ' + from()" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
       <div class="q-head">
         <svg class="q-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>
         <span class="q-head-title">{{ from() }} has a question</span>
@@ -215,8 +213,6 @@ export function typedAnswerKey(card: QuestionCard): string | null {
 })
 export class QuestionCardComponent {
   readonly card = input.required<QuestionCard>();
-  /** In the top of the message box, not a card of its own. */
-  readonly joined = input(false);
   /** At the end of a planning chat. */
   readonly list = input(false);
   /** Who asks: Claude, or one of its subagents by name. */

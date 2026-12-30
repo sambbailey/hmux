@@ -1,25 +1,31 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { vi } from 'vitest';
 import { AgentDto, HmuxApi, PlanStepDto, TicketDto } from '../api.service';
+import { clearStartPicks } from '../chat-footer.component';
 import { ChatDrafts, ChatPaneComponent } from '../chat-pane.component';
+import { setClaudeModels } from '../model';
+import { DEFAULT_SETTINGS } from '../settings';
 import { WorkspaceStore } from '../workspace-store';
 import { BacklogPageComponent } from './backlog-page.component';
 import { AUTOSAVE_MS } from './ticket-editor.service';
 import { TICKET_TABS_STORAGE, TicketTabsService } from './ticket-tabs.service';
 
-@Component({ selector: 'hmx-chat-pane', template: '' })
+@Component({ selector: 'hmx-chat-pane', template: '<ng-content />' })
 class StubChat {
   agent = input.required<AgentDto>();
   active = input(true);
   embedded = input(false);
-  layout = input('pane');
+  boxOnly = input(false);
   placeholder = input<string | null>(null);
-  readyLine = input('');
-  foldReply = input(false);
   sent = output<void>();
   draftChange = output<boolean>();
+  scrolledUp = output<boolean>();
+  taken = { text: '', files: [] as string[] };
+  takeDraft = () => this.taken;
+  focused = 0;
+  focus = () => void this.focused++;
 }
 
 const step = (n: number): PlanStepDto => ({ n, title: `Step ${n}`, files: ['a.rs'], newFiles: [], change: '', check: '', sub: null, status: 'todo', note: '' }) as PlanStepDto;
@@ -44,7 +50,8 @@ async function setup(opts: Opts = {}) {
   localStorage.clear();
   const t = opts.t === undefined ? ticket() : opts.t;
   const store: Record<string, string> = {};
-  const agents = opts.agents ?? [];
+  const workspaces = signal([{ id: 'w', agents: opts.agents ?? [] }]);
+  const setAgents = (...agents: AgentDto[]) => workspaces.set([{ id: 'w', agents }]);
   const calls: string[] = [];
   const log = <T>(name: string, value: T) => vi.fn(async (..._a: unknown[]) => (calls.push(name), value));
   const api = {
@@ -62,13 +69,17 @@ async function setup(opts: Opts = {}) {
     boardState: vi.fn(async () => ({ tickets: t ? [t] : [] })),
     onBoardChanged: vi.fn(async () => () => {}),
     onFileDrop: vi.fn(async () => () => {}),
+    getSettings: vi.fn(async () => ({ ...DEFAULT_SETTINGS })),
+    onSettingsChanged: vi.fn(async () => () => {}),
+    onAcpConfigError: vi.fn(async () => () => {}),
+    boardConfigGet: vi.fn(async () => ({ effective: { planner_model: 'claude-opus-5-5', planner_effort: 'high' }, overridden: [] })),
     imagePreview: vi.fn(async () => ''),
     ...opts.api,
   };
   TestBed.configureTestingModule({
     providers: [
       { provide: HmuxApi, useValue: api },
-      { provide: WorkspaceStore, useValue: { workspaces: () => [{ id: 'w', agents }] } },
+      { provide: WorkspaceStore, useValue: { workspaces, workspaceOf: () => workspaces()[0], agentById: (id: string) => workspaces()[0].agents.find((a) => a.id === id) ?? null } },
       { provide: TICKET_TABS_STORAGE, useValue: { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => (store[k] = v), removeItem: (k: string) => delete store[k] } },
     ],
   });
@@ -99,7 +110,7 @@ async function setup(opts: Opts = {}) {
     field(name).dispatchEvent(new Event('input'));
   };
   const chat = () => f.debugElement.query(By.directive(StubChat))?.componentInstance as StubChat | undefined;
-  const cmdEnter = (from: Element = field('Title')) => from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+  const cmdEnter = (from: Element = field('Title') ?? el.querySelector('hmx-ticket-bar')) => from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
   const line = () => el.querySelector('.hmx-dockline')?.textContent?.trim() ?? '';
   const status = () => el.querySelector('hmx-ticket-bar .st')?.textContent?.trim();
   const show = async (next: TicketDto) => {
@@ -107,22 +118,44 @@ async function setup(opts: Opts = {}) {
     f.componentRef.setInput('ticket', next);
     await settle();
   };
-  return { f, el, api, tabs, calls, settle, button, field, write, chat, cmdEnter, line, status, show };
+  const view = () => el.querySelector('.page')!.getAttribute('data-view');
+  const click = async (name: string) => {
+    button(name).click();
+    await settle();
+  };
+  return { f, el, api, tabs, calls, settle, button, click, field, write, chat, cmdEnter, line, status, show, view, setAgents };
 }
 
 describe('BacklogPageComponent', () => {
+  beforeEach(() => clearStartPicks());
   afterEach(() => {
     document.body.replaceChildren();
     vi.useRealTimers();
   });
 
-  it('a blank page: New ticket, nothing to start yet, caret in the title', async () => {
-    const { status, button, field, el } = await setup({ t: null });
+  it('a blank page asks what needs to happen, with the caret in Claude’s box', async () => {
+    const { status, button, field, el, view } = await setup({ t: null });
+    expect(view()).toBe('start');
     expect(status()).toBe('New ticket');
+    expect(el.querySelector('h1')!.textContent).toBe('What needs to happen?');
     expect(el.textContent).not.toContain('T-0');
     expect(button('Start').disabled).toBe(true);
+    expect(button('Send').disabled).toBe(true);
     expect(button('More')).toBeUndefined();
+    expect(button('Write it myself')).toBeDefined();
+    expect(field('Title')).toBeNull();
+    expect(document.activeElement).toBe(field('Message Claude'));
+  });
+
+  it('Write it myself: the title has the caret, and what was said is the detail', async () => {
+    const { write, click, field, view, settle } = await setup({ t: null });
+    write('Message Claude', 'snooze a toast');
+    await settle();
+    await click('Write it myself');
+    expect(view()).toBe('ticket');
     expect(document.activeElement).toBe(field('Title'));
+    expect(field('Detail').value).toBe('snooze a toast');
+    expect(field('Message Claude').value).toBe('');
   });
 
   it('names a sub-task T-<epic>.<n> in its header', async () => {
@@ -131,7 +164,8 @@ describe('BacklogPageComponent', () => {
   });
 
   it('becomes T-42 without losing the field, its focus or its caret', async () => {
-    const { f, el, field, write, settle, status, tabs, api, show } = await setup({ t: null });
+    const { f, el, field, write, settle, status, tabs, api, show, click } = await setup({ t: null });
+    await click('Write it myself');
     const title = field('Title');
     write('Title', 'Snooze a toast');
     title.setSelectionRange(3, 3);
@@ -222,13 +256,12 @@ describe('BacklogPageComponent', () => {
     expect(button('Start').disabled).toBe(false);
   });
 
-  it('a start that has to wait shows on the chat line while planning', async () => {
-    const { button, settle, chat } = await setup({ agents: [agent()], t: ticket({ plan: [step(1)] }), api: { ticketPlanApprove: vi.fn(async () => 'Queued behind T-3') } });
-    expect(chat()!.readyLine()).toBe('Plan ready');
-    expect(chat()!.placeholder()).toBe('Ask for a change');
-    button('Approve and start').click();
-    await settle();
-    expect(chat()!.readyLine()).toBe('Queued behind T-3');
+  it('a start that has to wait shows in place of Plan ready', async () => {
+    const { click, chat, line } = await setup({ agents: [agent()], t: ticket({ plan: [step(1)] }), api: { ticketPlanApprove: vi.fn(async () => 'Queued behind T-3') } });
+    expect(line()).toContain('Plan ready');
+    expect(chat()!.placeholder()).toBe('Ask for a change…');
+    await click('Approve and start');
+    expect(line()).toContain('Queued behind T-3');
   });
 
   it('a start that fails says why', async () => {
@@ -241,7 +274,8 @@ describe('BacklogPageComponent', () => {
 
   it.each([[[]], [[agent()]]])('a failed save says so, with Try again', async (agents) => {
     const ticketUpdate = vi.fn().mockRejectedValueOnce(new Error('disk full')).mockResolvedValue(undefined);
-    const { write, field, settle, line, button, calls } = await setup({ agents, api: { ticketUpdate } });
+    const { write, field, settle, line, button, click, calls } = await setup({ agents, api: { ticketUpdate } });
+    if (agents.length) await click('Open ticket');
     write('Detail', 'more');
     field('Detail').blur();
     await settle();
@@ -255,17 +289,19 @@ describe('BacklogPageComponent', () => {
   });
 
   it('planning from a blank page makes the message the detail, not a chat message', async () => {
-    const { write, button, settle, api, calls, chat, field, f } = await setup({ t: null });
+    const { write, button, click, settle, api, calls, chat, field, f, el } = await setup({ t: null });
     write('Message Claude', 'let me snooze a toast');
     await settle();
-    button('Plan with Claude').click();
+    button('Send').click();
     await settle();
     expect(calls).toEqual(['create', 'planOpen']);
     expect(api.ticketCreate.mock.calls[0]).toEqual(['w', 'let me snooze a toast', 'let me snooze a toast', '', [], true, 'task', undefined, true]);
     f.componentRef.setInput('ticketId', 42);
     await settle();
     expect(chat()!.agent().id).toBe('pl1');
-    expect(chat()!.layout()).toBe('dock');
+    expect(chat()!.boxOnly()).toBe(false);
+    expect(el.querySelector('.tline')!.textContent).toContain('Naming…');
+    await click('Open ticket');
     expect(field('Title').placeholder).toBe('Naming…');
     expect(field('Title').value).toBe('');
   });
@@ -275,7 +311,7 @@ describe('BacklogPageComponent', () => {
     write('Detail', 'more');
     write('Message Claude', 'keep it small');
     await settle();
-    button('Plan with Claude').click();
+    button('Send').click();
     await settle();
     expect(calls).toEqual(['update', 'planOpen', 'prompt']);
     expect(api.acpPrompt).toHaveBeenCalledWith('pl1', 'keep it small', []);
@@ -284,7 +320,7 @@ describe('BacklogPageComponent', () => {
 
   it('planning with no message sends none', async () => {
     const { button, settle, calls } = await setup();
-    button('Plan with Claude').click();
+    button('Send').click();
     await settle();
     expect(calls).toEqual(['planOpen']);
   });
@@ -294,7 +330,7 @@ describe('BacklogPageComponent', () => {
     const { write, button, settle, line, field, api, chat } = await setup({ api: { ticketPlanOpen } });
     write('Message Claude', 'keep it small');
     await settle();
-    button('Plan with Claude').click();
+    button('Send').click();
     await settle();
     expect(line()).toContain('Claude couldn’t start. Your ticket is saved.');
     expect(field('Message Claude').value).toBe('keep it small');
@@ -308,7 +344,7 @@ describe('BacklogPageComponent', () => {
     const { write, button, settle, field, el } = await setup({ t: null, api: { ticketPlanOpen: vi.fn().mockRejectedValue(new Error('x')) } });
     write('Message Claude', 'snooze a toast');
     await settle();
-    button('Plan with Claude').click();
+    button('Send').click();
     await settle();
     expect(el.textContent).not.toContain('Naming');
     expect(field('Title').placeholder).not.toContain('Naming');
@@ -337,7 +373,7 @@ describe('BacklogPageComponent', () => {
     const { write, button, settle, api, chat } = await setup({ api: { ticketPlanOpen: vi.fn(() => new Promise<string>((r) => (open = r))) } });
     write('Message Claude', 'keep it small');
     await settle();
-    button('Plan with Claude').click();
+    button('Send').click();
     await settle();
     write('Message Claude', 'keep it small and quiet');
     await settle();
@@ -353,7 +389,7 @@ describe('BacklogPageComponent', () => {
     const { write, button, settle } = await setup({ t: null, api: { ticketPlanOpen: vi.fn(() => new Promise<string>((r) => (open = r))) } });
     write('Message Claude', 'snooze a toast');
     await settle();
-    button('Plan with Claude').click();
+    button('Send').click();
     await settle();
     write('Message Claude', 'ten minutes');
     await settle();
@@ -373,14 +409,14 @@ describe('BacklogPageComponent', () => {
     const { write, button, settle } = await setup({ api: { acpPrompt: vi.fn().mockRejectedValue(new Error('x')) } });
     write('Message Claude', 'keep it small');
     await settle();
-    button('Plan with Claude').click();
+    button('Send').click();
     await settle();
     expect(TestBed.inject(ChatDrafts).get('pl1')).toBe('keep it small');
   });
 
   it('planning or messaging Claude takes a queued ticket out of the queue first', async () => {
     const a = await setup({ t: ticket({ proposed: false }) });
-    a.button('Plan with Claude').click();
+    a.button('Send').click();
     await a.settle();
     expect(a.calls).toEqual(['park', 'planOpen']);
     TestBed.resetTestingModule();
@@ -437,14 +473,134 @@ describe('BacklogPageComponent', () => {
     expect(tabs.tabs('w')).toEqual([]);
   });
 
-  it('stays editable while Claude works, and folds the reply on the first edit', async () => {
-    const { chat, write, field, settle } = await setup({ agents: [agent('running')] });
-    expect(chat()!.foldReply()).toBe(false);
-    write('Detail', 'mine');
+  it('planning: one line of the ticket over the chat', async () => {
+    const { el, view, chat, show, field } = await setup({ agents: [agent('running')] });
+    const tline = () => [...el.querySelector('.tline')!.children].map((c) => c.textContent!.trim()).join(' ');
+    expect(view()).toBe('planning');
+    expect(chat()!.boxOnly()).toBe(false);
+    expect(field('Title')).toBeNull();
+    expect(tline()).toBe('Fix it No checks yet Open ticket');
+    await show(ticket({ acceptance: 'One\n\n  \n', updatedMs: 2 }));
+    expect(tline()).toBe('Fix it 1 check Open ticket');
+    await show(ticket({ acceptance: 'One\nTwo\nThree', updatedMs: 3 }));
+    expect(tline()).toBe('Fix it 3 checks Open ticket');
+  });
+
+  it('Open ticket unfolds it over the same chat; Esc folds it and stops nothing', async () => {
+    const { chat, click, field, write, settle, view, button } = await setup({ agents: [agent('running')] });
+    const pane = chat();
+    await click('Open ticket');
+    expect(view()).toBe('planning');
+    write('Done when', 'It works');
     await settle();
-    expect(chat()!.foldReply()).toBe(true);
-    field('Detail').blur();
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    field('Done when').dispatchEvent(esc);
     await settle();
-    expect(chat()!.foldReply()).toBe(false);
+    expect(esc.defaultPrevented).toBe(true);
+    expect(field('Done when')).toBeNull();
+    expect(chat()).toBe(pane);
+    expect(pane!.focused).toBe(1);
+    await click('Open ticket');
+    expect(field('Done when').value).toBe('It works');
+    expect(button('Close ticket')).toBeDefined();
+  });
+
+  it('the plan is saved and Claude is done: the ticket, with the way back', async () => {
+    const { chat, click, line, view, show, setAgents, settle, el, button } = await setup({ agents: [agent('running')] });
+    const pane = chat();
+    await show(ticket({ plan: [step(1)], updatedMs: 2 }));
+    expect(view()).toBe('planning');
+    expect(line()).toBe('');
+    setAgents(agent());
+    await settle();
+    expect(view()).toBe('ticket');
+    expect(chat()).toBe(pane);
+    expect(pane!.boxOnly()).toBe(true);
+    expect(el.querySelector('hmx-plan-steps')).not.toBeNull();
+    expect(button('Approve and start')).toBeDefined();
+    expect(line()).toContain('Plan ready');
+    await click('Back to planning');
+    expect(view()).toBe('planning');
+    await click('Open ticket');
+    expect(view()).toBe('ticket');
+  });
+
+  it('the plan is saved mid-sentence: the page stays, and says so', async () => {
+    const { chat, click, line, view, show, setAgents, settle } = await setup({ agents: [agent('running')] });
+    chat()!.draftChange.emit(true);
+    await show(ticket({ plan: [step(1)], updatedMs: 2 }));
+    setAgents(agent());
+    await settle();
+    expect(view()).toBe('planning');
+    expect(line()).toContain('Plan ready');
+    chat()!.draftChange.emit(false);
+    await settle();
+    expect(view()).toBe('planning');
+    await click('Open ticket');
+    expect(view()).toBe('ticket');
+  });
+
+  it('asking for a change goes back to planning until Claude is done', async () => {
+    const { chat, view, setAgents, settle } = await setup({ agents: [agent()], t: ticket({ plan: [step(1)] }) });
+    expect(view()).toBe('ticket');
+    chat()!.sent.emit();
+    await settle();
+    expect(view()).toBe('planning');
+    setAgents(agent('running'));
+    await settle();
+    expect(view()).toBe('planning');
+    setAgents(agent());
+    await settle();
+    expect(view()).toBe('ticket');
+  });
+
+  it('a question Claude has is announced where the chat is not shown', async () => {
+    const { click, line, view, setAgents, settle } = await setup({ agents: [agent('running')], t: ticket({ plan: [step(1)] }) });
+    await click('Open ticket');
+    expect(view()).toBe('ticket');
+    expect(line()).toContain('Claude is working');
+    setAgents(agent('needs_you'));
+    await settle();
+    expect(line()).toContain('Claude has a question');
+  });
+
+  it('a planner opens with what was picked, or with nothing when nothing was', async () => {
+    setClaudeModels([{ value: 'claude-opus-5-5', name: 'Opus 5.5' }, { value: 'claude-sonnet-5-5', name: 'Sonnet 5.5' }] as Parameters<typeof setClaudeModels>[0]);
+    const a = await setup({ t: null });
+    const pills = () => [...a.el.querySelectorAll<HTMLElement>('hmx-option-picker')];
+    expect(pills().map((p) => p.textContent)).toEqual([expect.stringContaining('Opus 5.5'), expect.stringContaining('High')]);
+    pills()[0].querySelector('button')!.click();
+    await a.settle();
+    [...a.el.querySelectorAll<HTMLElement>('[role=option]')].find((o) => o.textContent!.includes('Sonnet'))!.click();
+    await a.settle();
+    expect(pills()[0].textContent).toContain('Sonnet 5.5');
+    a.write('Message Claude', 'snooze a toast');
+    await a.settle();
+    await a.click('Send');
+    expect(a.api.ticketPlanOpen.mock.calls).toEqual([['w', 42, { model: 'claude-sonnet-5-5' }]]);
+    TestBed.resetTestingModule();
+    const b = await setup();
+    await b.click('Send');
+    expect(b.api.ticketPlanOpen.mock.calls).toEqual([['w', 7]]);
+    setClaudeModels([]);
+  });
+
+  it('a page saved mid-sentence keeps Claude’s box as it is', async () => {
+    const { f, click, write, field, settle, show, el, tabs } = await setup({ t: null });
+    await click('Write it myself');
+    write('Title', 'Snooze a toast');
+    write('Message Claude', 'and keep it small');
+    TestBed.inject(ChatDrafts).setFiles(tabs.keyOf('w', 0), ['/r/x.ts']);
+    await settle();
+    const box = field('Message Claude');
+    box.setSelectionRange(3, 3);
+    await new Promise((r) => setTimeout(r, AUTOSAVE_MS + 50));
+    f.componentRef.setInput('ticketId', 42);
+    await settle();
+    await show(ticket({ id: 42, title: 'Snooze a toast' }));
+    expect(field('Message Claude')).toBe(box);
+    expect(document.activeElement).toBe(box);
+    expect([box.value, box.selectionStart]).toEqual(['and keep it small', 3]);
+    expect(el.querySelectorAll('.file').length).toBe(1);
   });
 });

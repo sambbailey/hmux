@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { BoardDto, HmuxApi, TicketDto, TicketState } from '../api.service';
+import { DEFAULT_SETTINGS } from '../settings';
 import { BoardService } from './board.service';
 import { TicketTabsService } from './ticket-tabs.service';
 import { TicketPageComponent } from './ticket-page.component';
@@ -26,6 +27,9 @@ async function setup(tickets: TicketDto[], id: number) {
     acpState: vi.fn(async () => ({ type: 'running' })),
     onFileDrop: vi.fn(async () => () => {}),
     imagePreview: vi.fn(async () => ''),
+    getSettings: vi.fn(async () => ({ ...DEFAULT_SETTINGS })),
+    onSettingsChanged: vi.fn(async () => () => {}),
+    onAcpConfigError: vi.fn(async () => () => {}),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const f = TestBed.createComponent(TicketPageComponent);

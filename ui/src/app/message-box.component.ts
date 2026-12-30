@@ -4,14 +4,12 @@ import { FoundFileDto, HmuxApi } from './api.service';
 import { agentChip, agentsFor, chipAgent } from './at-agents';
 import { atQuery, baseName, chipNames, withoutAt } from './at-mention';
 import { ChatDrafts } from './chat-drafts';
-import { ClaudeMarkComponent } from './claude-mark.component';
 import { CommandMenuComponent, MenuRow, MenuSection } from './command-menu.component';
 import { FileIconComponent } from './file-icon.component';
 import { ago } from './notifications.service';
 import { ServerCalls } from './overview/server-calls.service';
 import { tabStatusLabel } from './status';
 import { isVoiceHotkey, joinVoiceText, spliceDraft } from './voice';
-import { VoicePillComponent } from './voice-pill.component';
 import { VoiceService } from './voice.service';
 import { WorkspaceStore } from './workspace-store';
 
@@ -36,7 +34,7 @@ export interface BoxMessage {
 @Component({
   selector: 'hmx-message-box',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentIconComponent, ClaudeMarkComponent, CommandMenuComponent, FileIconComponent, VoicePillComponent],
+  imports: [AgentIconComponent, CommandMenuComponent, FileIconComponent],
   template: `
     @if (menuShown() && !away()) {
       <div class="slash">
@@ -70,8 +68,7 @@ export interface BoxMessage {
           }
         </div>
       }
-      <div class="row" [class.hmx-msgrow]="dock()">
-      @if (dock()) { <hmx-claude-mark /> }
+      <div class="row">
       <textarea
         #field
         data-app-shortcuts
@@ -94,12 +91,6 @@ export interface BoxMessage {
         (paste)="onPaste($event)"
       ></textarea>
       <div class="actions">
-      @if (dock()) {
-        <button type="button" class="hmx-ib" aria-label="Add screenshot" title="Add screenshot" (click)="pickImages()">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="5.6" cy="6" r="1"/><path d="M2.5 12 6.4 8.6l2.6 2.2 2.1-1.7 2.6 2.4"/></svg>
-        </button>
-        <hmx-voice-pill [agentId]="ownerKey()" />
-      } @else {
       <button
         type="button"
         class="expand"
@@ -114,8 +105,7 @@ export interface BoxMessage {
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 1.5h3v3M4.5 10.5h-3v-3M10.5 1.5 7 5M1.5 10.5 5 7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
         }
       </button>
-      }
-      @if (stoppable() && !hasDraft() && !dock()) {
+      @if (stoppable() && !hasDraft()) {
         <button type="button" class="stop" title="Stop (Esc)" aria-label="Stop" (click)="stop.emit()">
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" fill="currentColor"/></svg>
         </button>
@@ -222,8 +212,6 @@ export class MessageBoxComponent implements OnInit {
   readonly leaveCmdEnter = input(false);
   /** The rows after a `/`; null: there is no such list. */
   readonly commands = input<((query: string) => MenuSection[]) | null>(null);
-  /** Under a ticket: one line that grows. */
-  readonly dock = input(false);
   readonly sent = output<BoxMessage>();
   readonly stop = output<void>();
   /** An `action:` row was picked. */
@@ -691,11 +679,6 @@ export class MessageBoxComponent implements OnInit {
     for (const p of paths) if (!next.some((f) => bare(f) === bare(p))) next.push(p);
     this.setFiles(next);
     this.focus();
-  }
-
-  protected async pickImages(): Promise<void> {
-    const picked = await this.api.pickImages().catch(() => [] as string[]);
-    if (picked.length) this.attach(picked);
   }
 
   protected removeFile(path: string): void {

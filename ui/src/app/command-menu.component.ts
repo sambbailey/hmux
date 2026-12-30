@@ -117,7 +117,7 @@ export interface MenuSection {
     .wrap { display: flex; align-items: flex-start; gap: 8px; }
     .panel {
       position: static; flex: 0 1 auto; width: fit-content; min-width: min(200px, 100%); max-width: 50%;
-      max-height: 50vh; overflow-y: auto; padding: 4px; outline: 0; box-sizing: border-box;
+      max-height: var(--menu-room, 50vh); overflow-y: auto; padding: 4px; outline: 0; box-sizing: border-box;
     }
     /* No row has details (the ⋯ menu): the list fills the menu, as before the card existed. */
     .wrap.plain .panel { width: 100%; max-width: 100%; }

@@ -7,7 +7,7 @@ import { BoardService } from './board/board.service';
 import { Component, signal, viewChild } from '@angular/core';
 import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpSubagentDto, AcpTabState, AgentDto, AboutYouDto, BoardConfirmDto, RuleSuggestionDto, WorkspaceDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
 import { OverviewViewService } from './overview/overview-view.service';
-import { ChatDrafts, ChatPaneComponent, latestReply } from './chat-pane.component';
+import { ChatDrafts, ChatPaneComponent } from './chat-pane.component';
 import { BRIEF_PROMPT } from './handoff';
 import { ServerCalls } from './overview/server-calls.service';
 import { WorkspaceStore } from './workspace-store';
@@ -20,7 +20,7 @@ const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status
 
 @Component({
   imports: [ChatPaneComponent],
-  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [readOnly]="readOnly()" [embedded]="embedded()" [peek]="peek()" [layout]="layout()" [readyLine]="readyLine()" [foldReply]="foldReply()" (sent)="sends = sends + 1" (draftChange)="holds = $event" (login)="logins = logins + 1" />`,
+  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [readOnly]="readOnly()" [embedded]="embedded()" [peek]="peek()" [boxOnly]="boxOnly()" (scrolledUp)="up = $event" (sent)="sends = sends + 1" (draftChange)="holds = $event" (login)="logins = logins + 1" />`,
 })
 class Host {
   agent = signal(agent());
@@ -30,9 +30,8 @@ class Host {
   readOnly = signal(false);
   embedded = signal(false);
   peek = signal(false);
-  layout = signal<'pane' | 'dock'>('pane');
-  readyLine = signal('');
-  foldReply = signal(false);
+  boxOnly = signal(false);
+  up = false;
   sends = 0;
   holds = false;
   logins = 0;
@@ -208,7 +207,7 @@ describe('ChatPaneComponent embedded (a ticket planning chat)', () => {
   it('a question is a list at the end of the chat', async () => {
     const { el, api } = await planning(speed);
     expect(q(el, '.composer hmx-question-card')).toBeNull();
-    expect(qa(el, '.q-rows.list').length).toBe(1);
+    expect(qa(el, '.q-rows').length).toBe(1);
     qa(el, '.q-row')[1].click();
     expect(api.acpAnswerQuestion).toHaveBeenCalledExactlyOnceWith('a1', '41', 'accept', { q0: 'L' });
   });
@@ -250,94 +249,64 @@ describe('ChatPaneComponent embedded (a ticket planning chat)', () => {
   });
 });
 
-describe('latestReply', () => {
-  it("is Claude's own words since the last message", () => {
-    const tool = { kind: 'tool_use', id: 't', name: 'Read', arg: 'a.ts', ts_ms: null } as ChatBlock;
-    const sub = { kind: 'text', text: 'from a helper', parent: 't' } as ChatBlock;
-    expect(latestReply([prompt('a'), text('old'), prompt('b'), { kind: 'thinking', text: 'hm' }, text('One.'), tool, sub, { kind: 'note', text: 'n' }, text('Two.')])).toBe('One.\n\nTwo.');
-    expect(latestReply([prompt('a'), text('old'), prompt('b')])).toBe('');
-    expect(latestReply([])).toBe('');
-  });
-});
-
-describe('ChatPaneComponent docked under a ticket', () => {
+describe('ChatPaneComponent in a ticket', () => {
   afterEach(() => document.body.replaceChildren());
 
-  async function dock(state: AcpTabState = { type: 'ready' }, blocks: ChatBlock[] = [], over: Record<string, unknown> = {}) {
+  async function ticket(state: AcpTabState = { type: 'ready' }, blocks: ChatBlock[] = [], over: Record<string, unknown> = {}) {
     const t = setup(state, blocks, over);
     t.f.componentInstance.embedded.set(true);
-    t.f.componentInstance.layout.set('dock');
     document.body.appendChild(t.el);
     t.f.detectChanges();
     await flush(t.f);
     const button = (name: string) => qa(t.el, 'button').find((b) => b.textContent!.trim() === name) as HTMLButtonElement | undefined;
-    const line = () => q(t.el, '.hmx-dockline')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
     const chat = () => q(t.el, '.view')!.style.display !== 'none';
-    return { ...t, host: t.f.componentInstance, button, line, chat };
+    return { ...t, host: t.f.componentInstance, button, chat };
   }
   const brief = prompt('You are planning ticket T-9');
 
-  it('shows the latest reply, and the whole chat on request', async () => {
-    const { f, el, button, chat } = await dock({ type: 'ready' }, [brief, text('Old'), prompt('b'), text('A **bold** plan')]);
+  it('boxOnly hides the conversation and keeps the box, its text and its caret', async () => {
+    const { f, el, host, chat } = await ticket({ type: 'ready' }, [brief, text('A plan')]);
+    expect(chat()).toBe(true);
+    type(el, 'and keep it small');
+    const box = input(el);
+    box.setSelectionRange(3, 3);
+    host.boxOnly.set(true);
+    await flush(f);
     expect(chat()).toBe(false);
-    expect(q(el, '.hmx-reply strong')!.textContent).toBe('bold');
-    expect(q(el, '.hmx-reply')!.textContent).not.toContain('Old');
-    button('Show chat')!.click();
+    expect(input(el)).toBe(box);
+    expect([box.value, box.selectionStart]).toEqual(['and keep it small', 3]);
+    expect(q(el, 'hmx-chat-footer')).not.toBeNull();
+    host.boxOnly.set(false);
     await flush(f);
     expect(chat()).toBe(true);
-    expect(q(el, '.hmx-reply')).toBeNull();
-    expect(q(el, '.view')!.textContent).toContain('Old');
-    button('Hide chat')!.click();
-    await flush(f);
-    expect(chat()).toBe(false);
-    expect(q(el, '.hmx-reply')).not.toBeNull();
   });
 
-  it('has no Show chat before there is a chat', async () => {
-    const { button } = await dock({ type: 'ready' }, [brief]);
-    expect(button('Show chat')).toBeUndefined();
-  });
-
-  it('folds the reply while the ticket is edited, until a new one arrives', async () => {
-    const { f, el, host, api, pushBlocks } = await dock({ type: 'ready' }, [brief, text('First')]);
-    host.foldReply.set(true);
+  it('says when the owner has scrolled up, and keeps the place while hidden', async () => {
+    const { f, el, host } = await ticket({ type: 'ready' }, [brief, text('A plan')]);
+    const body = q(el, '.body')!;
+    let height = 1000;
+    Object.defineProperty(body, 'scrollHeight', { get: () => height, configurable: true });
+    Object.defineProperty(body, 'clientHeight', { get: () => (height ? 300 : 0), configurable: true });
+    body.scrollTop = 100;
+    body.dispatchEvent(new Event('scroll'));
+    expect(host.up).toBe(true);
+    host.boxOnly.set(true);
+    height = 0;
     await flush(f);
-    expect(q(el, '.hmx-reply')).toBeNull();
-    api.acpBlocks.mockResolvedValue({ blocks: [prompt('more'), text('Second')], next: 4 });
-    pushBlocks(2);
+    body.scrollTop = 0;
+    body.dispatchEvent(new Event('scroll'));
+    expect(host.up).toBe(true);
+    height = 1000;
+    host.boxOnly.set(false);
     await flush(f);
-    expect(q(el, '.hmx-reply')!.textContent).toContain('Second');
-  });
-
-  it('a folded reply comes back when Claude says more in the same turn', async () => {
-    const { f, el, host, api, pushBlocks, pushState } = await dock({ type: 'running' }, [brief, text('I will read')]);
-    host.foldReply.set(true);
-    await flush(f);
-    host.foldReply.set(false);
-    await flush(f);
-    expect(q(el, '.hmx-reply')).toBeNull();
-    // Still writing the folded part: it stays away until the turn ends.
-    api.acpBlocks.mockResolvedValue({ blocks: [text('I will read the code. Which list?')], next: 2 });
-    pushBlocks(1);
-    await flush(f);
-    expect(q(el, '.hmx-reply')).toBeNull();
-    pushState({ type: 'ready' });
-    await flush(f);
-    expect(q(el, '.hmx-reply')!.textContent).toContain('Which list?');
-  });
-
-  it('a new paragraph after a folded one shows at once', async () => {
-    const { f, el, host, api, pushBlocks } = await dock({ type: 'running' }, [brief, text('First')]);
-    host.foldReply.set(true);
-    await flush(f);
-    api.acpBlocks.mockResolvedValue({ blocks: [text('Second')], next: 3 });
-    pushBlocks(2);
-    await flush(f);
-    expect(q(el, '.hmx-reply')!.textContent).toContain('Second');
+    expect(body.scrollTop).toBe(100);
+    body.scrollTop = 700;
+    body.dispatchEvent(new Event('scroll'));
+    expect(host.up).toBe(false);
   });
 
   it('the ↵ that confirms an input method\'s word does not send', async () => {
-    const { f, el, api } = await dock({ type: 'ready' }, [brief]);
+    const { f, el, api } = await ticket({ type: 'ready' }, [brief]);
     const box = q(el, 'textarea') as HTMLTextAreaElement;
     box.value = 'はい';
     box.dispatchEvent(new Event('input'));
@@ -347,42 +316,12 @@ describe('ChatPaneComponent docked under a ticket', () => {
     expect(api.acpPrompt).not.toHaveBeenCalled();
   });
 
-  it('opens a link in the browser', async () => {
-    const openUrl = vi.fn().mockResolvedValue(undefined);
-    const { el } = await dock({ type: 'ready' }, [brief, text('[site](https://example.com/)')], { openUrl });
-    const e = new MouseEvent('click', { bubbles: true, cancelable: true });
-    q(el, '.hmx-reply a')!.dispatchEvent(e);
-    expect(e.defaultPrevented).toBe(true);
-    expect(openUrl).toHaveBeenCalledWith('https://example.com/');
-  });
-
-  it('says what Claude is doing', async () => {
-    const read = { kind: 'tool_use', id: 't', name: 'Read', arg: '/x/toasts.service.ts', ts_ms: null } as ChatBlock;
-    const { f, el, line, button, api, pushBlocks, pushState, host } = await dock({ type: 'running' }, [brief, read]);
-    expect(line()).toContain('Reading toasts.service.ts');
-    expect(q(el, '.hmx-dockline .dot')!.dataset['kind']).toBe('run');
-    api.acpBlocks.mockResolvedValue({ blocks: [{ kind: 'tool_result', tool_use_id: 't', is_error: false, summary: '', text: '', ts_ms: null }], next: 3 });
-    pushBlocks(2);
-    await flush(f);
-    expect(line()).toContain('Working');
-    button('Stop')!.click();
-    expect(api.acpCancel).toHaveBeenCalledWith('a1');
-    pushState({ type: 'ready' });
-    host.readyLine.set('Plan ready');
-    await flush(f);
-    expect(line()).toContain('Plan ready');
-    expect(button('Stop')).toBeUndefined();
-  });
-
-  it('permission and board cards still show with the chat folded', async () => {
-    const { f, el, line, pushConfirms, chat } = await dock({ type: 'permission', request_id: 'r', title: 'read x', options: [{ id: 'o', label: 'Allow', kind: 'allow_once' }] }, [brief]);
+  it('board cards still show with the chat hidden', async () => {
+    const { f, el, host, pushConfirms } = await ticket({ type: 'ready' }, [brief]);
+    host.boxOnly.set(true);
     pushConfirms([{ id: 5, agentId: 'a1', title: 'Create a ticket', detail: '' } as unknown as BoardConfirmDto]);
     await flush(f);
-    expect(chat()).toBe(false);
-    expect(qa(el, '.permission').length).toBe(1);
-    expect(q(el, '.permission')!.closest('.view')).toBeNull();
-    expect(q(el, 'hmx-board-confirm-card')).not.toBeNull();
-    expect(line()).toContain('Claude has a question');
+    expect(q(el, 'hmx-board-confirm-card')!.closest('.view')).toBeNull();
   });
 
   const choice: AcpTabState = {
@@ -395,20 +334,16 @@ describe('ChatPaneComponent docked under a ticket', () => {
     ],
   };
 
-  it('a question joins the box: pick a row', async () => {
-    const { f, el, api, line, host } = await dock(choice, [brief]);
+  it('answering a question counts as a message', async () => {
+    const { f, el, api, host } = await ticket(choice, [brief]);
     await flush(f);
-    expect(q(el, '.box hmx-question-card')).not.toBeNull();
-    expect(qa(el, 'hmx-question-card').length).toBe(1);
-    expect(line()).toContain('Claude has a question');
-    expect(input(el).placeholder).toBe('Or type your own answer');
     qa(el, '.q-row')[1].click();
     expect(api.acpAnswerQuestion).toHaveBeenCalledExactlyOnceWith('a1', '41', 'accept', { q0: 'ask' });
     expect(host.sends).toBe(1);
   });
 
   it('or type the answer; it is given back if it does not go through', async () => {
-    const { f, el, api } = await dock(choice, [brief], { acpAnswerQuestion: vi.fn().mockRejectedValue(new Error('gone')) });
+    const { f, el, api } = await ticket(choice, [brief], { acpAnswerQuestion: vi.fn().mockRejectedValue(new Error('gone')) });
     type(el, 'an hour');
     key(el, 'Enter');
     expect(api.acpAnswerQuestion).toHaveBeenCalledExactlyOnceWith('a1', '41', 'accept', { q0_custom: 'an hour' });
@@ -418,8 +353,8 @@ describe('ChatPaneComponent docked under a ticket', () => {
   });
 
   it('typing during any other question queues a message, as before', async () => {
-    const { el, api } = await dock({ ...choice, fields: [...choice.fields, { key: 'q1', kind: 'multi', options: [{ value: 'a', title: 'A' }] }] } as AcpTabState, [brief]);
-    expect(input(el).placeholder).toBe('Message Claude');
+    const { el, api } = await ticket({ ...choice, fields: [...choice.fields, { key: 'q1', kind: 'multi', options: [{ value: 'a', title: 'A' }] }] } as AcpTabState, [brief]);
+    expect(input(el).placeholder).toBe('Message Claude…');
     type(el, 'wait');
     key(el, 'Enter');
     expect(api.acpPrompt).toHaveBeenCalledWith('a1', 'wait', []);
@@ -430,7 +365,7 @@ describe('ChatPaneComponent docked under a ticket', () => {
     document.body.appendChild(field);
     field.focus();
     const t = setup({ type: 'ready' });
-    t.f.componentInstance.layout.set('dock');
+    t.f.componentInstance.embedded.set(true);
     document.body.appendChild(t.el);
     t.f.detectChanges();
     await new Promise((r) => setTimeout(r));
@@ -438,13 +373,13 @@ describe('ChatPaneComponent docked under a ticket', () => {
   });
 
   it('takes focus when the page has none', async () => {
-    const { el } = await dock();
+    const { el } = await ticket();
     await new Promise((r) => setTimeout(r));
     expect(document.activeElement).toBe(input(el));
   });
 
   it('⌘↵ with an empty box is for the page; with text it is not', async () => {
-    const { f, el, host } = await dock();
+    const { f, el, host } = await ticket();
     const page = vi.fn();
     document.body.addEventListener('keydown', page);
     const press = () => {
@@ -462,18 +397,10 @@ describe('ChatPaneComponent docked under a ticket', () => {
   });
 
   it('⇧Tab goes back to the ticket', async () => {
-    const { el } = await dock();
+    const { el } = await ticket();
     const e = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
     input(el).dispatchEvent(e);
     expect(e.defaultPrevented).toBe(false);
-  });
-
-  it('adds a screenshot and offers dictation in the box', async () => {
-    const { f, el } = await dock({ type: 'ready' }, [], { pickImages: vi.fn().mockResolvedValue(['/a.png']) });
-    expect(q(el, '.box hmx-voice-pill')).not.toBeNull();
-    q(el, 'button[aria-label="Add screenshot"]')!.click();
-    await flush(f);
-    expect(q(el, '.f-name')!.textContent).toBe('a.png');
   });
 });
 
