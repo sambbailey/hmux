@@ -106,6 +106,17 @@ describe('UsageMeterComponent forecast', () => {
     expect(row(t, 'session').querySelector('.forecast, .bar-ahead')).toBeNull();
   });
 
+  it('shows only the week when Claude has no 5-hour limit', async () => {
+    const t = await setup(sample({ fiveHour: null }), verdicts({ kind: 'hitsLimit', atMs: NOW + 30 * MIN, resetsAtMs: SESSION_END }));
+    await t.settle();
+    expect([...t.pill()!.querySelectorAll<HTMLElement>('.gauge')].map((g) => g.dataset['key'])).toEqual(['week']);
+    expect(t.pill()!.querySelector('.out, .sep')).toBeNull();
+    t.pill()!.click();
+    await t.settle();
+    expect(row(t, 'week')).not.toBeNull();
+    expect(row(t, 'session')).toBeNull();
+  });
+
   it('early in a window it shows the usual end, never red', async () => {
     const t = await setup(sample(), verdicts({ kind: 'usual', projectedPct: 55.4, resetsAtMs: SESSION_END }));
     await t.settle();
@@ -463,6 +474,12 @@ describe('UsageMeterComponent on Overview', () => {
     await t.settle();
     expect(t.card()!.querySelectorAll('.account[data-account="claude"] .forecast').length).toBe(1);
     expect(t.card()!.querySelectorAll('.account[data-account="codex"] .forecast').length).toBe(0);
+  });
+
+  it('uses the week’s figure when Claude has no 5-hour limit', async () => {
+    const t = await every(sample({ fiveHour: null }), [], { claude: 1 }, verdicts({ kind: 'hitsLimit', atMs: NOW + 30 * MIN, resetsAtMs: SESSION_END }));
+    expect(t.figures().map((f) => f.slice(0, 2))).toEqual([['claude', '71%']]);
+    expect(t.pill()!.querySelector('.out')).toBeNull();
   });
 
   it('the card has each account’s windows and agents, and says which machine', async () => {
