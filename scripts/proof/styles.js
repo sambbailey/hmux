@@ -46,9 +46,12 @@
     if (el.closest('svg') && el.tagName.toLowerCase() !== 'svg') continue;
     if (!visible(el)) continue;
     const s = getComputedStyle(el);
-    // `style="--tint: var(--ident-3)"`: which token was picked depends on the
-    // item's data, so what CSS mixes from it can't be compared between runs.
-    const picks = [...el.style].some((p) => p.startsWith('--') && el.style.getPropertyValue(p).trim().startsWith('var(--'));
+    // `style="--tint: #7aa2f7"`: a colour the page picks from the item's data (a
+    // tint per workspace), so what CSS mixes from it can't be compared between runs.
+    const picks = [...el.style].some((p) => {
+      const v = el.style.getPropertyValue(p).trim();
+      return p.startsWith('--') && (v.startsWith('var(--') || CSS.supports('color', v));
+    });
     if (!picks) {
       use('color', colour(s.color), el);
       use('background-color', colour(s.backgroundColor), el);

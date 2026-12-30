@@ -38,7 +38,7 @@ test('hidden elements are not reported', { skip }, () => {
   assert.ok(!styles.used.some((u) => u.value === 'rgb(0, 255, 0)' || u.value === 'rgb(0, 255, 255)'));
 });
 
-// A theme token picked per item (a colour per workspace) differs run to run.
-test('colours mixed from a token the element picks are not reported', { skip }, () => {
+// A colour or theme token picked per item (a colour per workspace) differs run to run.
+test('colours mixed from a colour the element picks are not reported', { skip }, () => {
   assert.ok(!styles.used.some((u) => u.selector === 'p.tile' && u.prop.endsWith('color')), JSON.stringify(styles.used));
 });
