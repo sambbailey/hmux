@@ -12,7 +12,8 @@ use super::db::Db;
 use super::engine::TicketEngine;
 use super::machine::{
     block_kind, Input, BLOCK_ASK, BLOCK_CHECKS, BLOCK_ERROR, BLOCK_MERGE, BLOCK_PERMISSION,
-    BLOCK_STOPPED, SUB_APPLY, SUB_MERGE_WAIT, SUB_MERGING, SUB_REVIEWING, SUB_WAITING_SLOT,
+    BLOCK_STOPPED, SUB_APPLY, SUB_MERGE_WAIT, SUB_MERGING, SUB_PROVING, SUB_REVIEWING,
+    SUB_WAITING_SLOT,
 };
 use super::{Ticket, TicketState};
 
@@ -30,6 +31,11 @@ pub enum StopKind {
     Checks,
     ReviewRounds,
     ReviewerFailed,
+    ProofRounds,
+    /// Proof couldn't run.
+    ProofFailed,
+    /// Proof waits for the owner.
+    ProofHeld,
     MergeWaiting,
     MergeFailed,
     /// The merger's result waits for the owner to apply it.
@@ -45,7 +51,7 @@ pub enum EndedBy {
 }
 
 impl StopKind {
-    const ALL: [StopKind; 10] = [
+    const ALL: [StopKind; 13] = [
         StopKind::Question,
         StopKind::Permission,
         StopKind::Stopped,
@@ -53,6 +59,9 @@ impl StopKind {
         StopKind::Checks,
         StopKind::ReviewRounds,
         StopKind::ReviewerFailed,
+        StopKind::ProofRounds,
+        StopKind::ProofFailed,
+        StopKind::ProofHeld,
         StopKind::MergeWaiting,
         StopKind::MergeFailed,
         StopKind::MergerResult,
@@ -67,6 +76,9 @@ impl StopKind {
             StopKind::Checks => "checks",
             StopKind::ReviewRounds => "review_rounds",
             StopKind::ReviewerFailed => "reviewer_failed",
+            StopKind::ProofRounds => "proof_rounds",
+            StopKind::ProofFailed => "proof_failed",
+            StopKind::ProofHeld => "proof_held",
             StopKind::MergeWaiting => "merge_waiting",
             StopKind::MergeFailed => "merge_failed",
             StopKind::MergerResult => "merger_result",
@@ -99,7 +111,8 @@ impl StopKind {
         let merging = matches!(sub, Some(SUB_MERGING | SUB_MERGE_WAIT));
         // Sent back and waiting for a slot: nothing for the owner to do.
         let back = sub == Some(SUB_WAITING_SLOT);
-        let waits_in_review = review && !merging && !back && sub != Some(SUB_REVIEWING);
+        let waits_in_review =
+            review && !merging && !back && sub != Some(SUB_REVIEWING) && sub != Some(SUB_PROVING);
         match self {
             StopKind::Question => blocked(BLOCK_ASK),
             StopKind::Permission => blocked(BLOCK_PERMISSION),
@@ -108,7 +121,11 @@ impl StopKind {
             StopKind::Checks => blocked(BLOCK_CHECKS),
             StopKind::MergeWaiting => review && merging,
             StopKind::MergeFailed => blocked(BLOCK_MERGE) || (review && !merging && !back),
-            StopKind::ReviewRounds | StopKind::ReviewerFailed => waits_in_review,
+            StopKind::ReviewRounds
+            | StopKind::ReviewerFailed
+            | StopKind::ProofRounds
+            | StopKind::ProofFailed
+            | StopKind::ProofHeld => waits_in_review,
             StopKind::MergerResult => review && sub == Some(SUB_APPLY),
         }
     }
@@ -238,6 +255,9 @@ pub(super) fn settle(db: &mut Db, c: Change) -> Result<()> {
             "merger_held" => new(StopKind::MergerResult, None, text("why")),
             "review_gave_up" => new(StopKind::ReviewRounds, None, text("notes")),
             "reviewer_failed" => new(StopKind::ReviewerFailed, None, text("error")),
+            "proof_gave_up" => new(StopKind::ProofRounds, None, text("notes")),
+            "proof_failed" => new(StopKind::ProofFailed, None, text("error")),
+            "proof_held" => new(StopKind::ProofHeld, None, text("why")),
             "recovered" => {
                 // Settled by hmux at once: a closed stop with its try number.
                 let Some(kind) = StopKind::parse(text("kind")) else {
@@ -505,4 +525,62 @@ pub fn debug_report(eng: &TicketEngine, project: &str, id: u32) -> Result<String
         }
         Ok(out)
     })
+}
+
+#[cfg(test)]
+mod proof_tests {
+    use super::*;
+    use crate::tickets::{CreatedBy, NewTicket, TicketKind};
+
+    #[test]
+    fn each_proof_stop_opens_and_closes() {
+        for (event, payload, kind) in [
+            ("proof_gave_up", "notes", StopKind::ProofRounds),
+            ("proof_failed", "error", StopKind::ProofFailed),
+            ("proof_held", "why", StopKind::ProofHeld),
+        ] {
+            let mut db = Db::open_in_memory().unwrap();
+            db.create_ticket(
+                "A",
+                NewTicket {
+                    title: "one".into(),
+                    description: String::new(),
+                    acceptance: String::new(),
+                    created_by: CreatedBy::User,
+                    proposed: false,
+                    screenshots: Vec::new(),
+                    starts_after: None,
+                    kind: TicketKind::Task,
+                    parent_id: None,
+                },
+                1,
+            )
+            .unwrap();
+            let before = db.ticket("A", 1).unwrap().unwrap();
+            let mut after = before.clone();
+            after.state = TicketState::Review;
+            after.sub_status = None;
+            let events = [(event.to_string(), serde_json::json!({ payload: "because" }))];
+            let change = |before, after, events| Change {
+                before,
+                after,
+                events,
+                by: EndedBy::Owner,
+                outcome: "approved",
+                run_id: None,
+                agent_id: None,
+                chat_mark: None,
+                now_ms: 5,
+            };
+            settle(&mut db, change(&before, &after, &events)).unwrap();
+            let open = db.open_stops("A", 1).unwrap();
+            assert_eq!((open.len(), open[0].kind), (1, kind));
+            assert_eq!(open[0].reason, "because");
+            // Proving again: nothing waits for the owner.
+            let mut proving = after.clone();
+            proving.sub_status = Some(SUB_PROVING.into());
+            settle(&mut db, change(&after, &proving, &[])).unwrap();
+            assert!(db.open_stops("A", 1).unwrap().is_empty(), "{kind:?}");
+        }
+    }
 }

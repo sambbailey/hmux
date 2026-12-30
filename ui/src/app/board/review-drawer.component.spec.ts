@@ -285,4 +285,16 @@ describe('ReviewDrawerComponent', () => {
     expect(btn(el.querySelector('hmx-ticket-bar .acts') as HTMLElement, 'Approve & merge')).toBeTruthy();
     expect(el.querySelector('.rail-actions, .hero .title')).toBeNull();
   });
+
+  it('a ticket being proved can be approved without proof', async () => {
+    const { el } = await setup(ticket({ subStatus: 'proving', proof: 'proving' }));
+    expect((btn(el, 'Approve without proof') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('shows what Proof found, after the reviewer', async () => {
+    const ticketProofGet = vi.fn(async () => ({ proofId: 1, sha: 'abcdef012', startedMs: 0, endedMs: 1000, round: 0, maxRounds: 2, outcome: 'nothing_to_run', reason: 'Only documents changed.', criteria: [], findings: [], notes: [] }));
+    const { el, f } = await setup(ticket(), { ticketProofGet });
+    await flush(f);
+    expect(el.querySelector('hmx-proof-section')!.textContent).toContain('Only documents changed.');
+  });
 });

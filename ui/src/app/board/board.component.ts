@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { NeedsClaudeComponent } from '../needs-claude.component';
-import { HmuxApi, TicketDto, StopDto, TicketState, TriggerDto } from '../api.service';
+import { HmuxApi, TicketDto, StopDto, ProofCheckDto, TicketState, TriggerDto } from '../api.service';
 import { WorkspaceStore } from '../workspace-store';
 import { isPlanning, plannerOf } from './planning';
 import { BoardService } from './board.service';
@@ -30,10 +30,11 @@ function errText(e: unknown): string {
  */
 import { ChatJump } from '../chat-jump.service';
 import { ChatPlace, StopsViewComponent } from './stops-view.component';
+import { ProofChecksViewComponent } from './proof-checks-view.component';
 
 @Component({
   selector: 'hmx-board',
-  imports: [StopsViewComponent, NeedsClaudeComponent, TicketCardComponent, SchedulesMenuComponent, ScheduleDialogComponent],
+  imports: [ProofChecksViewComponent, StopsViewComponent, NeedsClaudeComponent, TicketCardComponent, SchedulesMenuComponent, ScheduleDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', '[class.modal]': 'form()' },
   template: `
@@ -56,6 +57,9 @@ import { ChatPlace, StopsViewComponent } from './stops-view.component';
         <div class="hmx-seg view-seg" role="group" aria-label="View">
           <button type="button" [attr.aria-pressed]="view() === 'board'" (click)="view.set('board')">Board</button>
           <button type="button" [attr.aria-pressed]="view() === 'stops'" (click)="view.set('stops')">Stops@if (openStops()) { · {{ openStops() }}}</button>
+          @if (proofOn() || checks().length) {
+            <button type="button" [attr.aria-pressed]="view() === 'checks'" (click)="view.set('checks')">To check@if (checks().length) { · {{ checks().length }}}</button>
+          }
         </div>
       }
       @if (hasEpics()) {
@@ -87,6 +91,8 @@ import { ChatPlace, StopsViewComponent } from './stops-view.component';
         } @else {
           @if (view() === 'stops') {
             <hmx-stops-view [workspaceId]="workspaceId()" [stops]="stops()" [agentIds]="agentIds()" [now]="now()" (openChat)="openChat($event)" (notify)="notify.emit($event)" />
+          } @else if (view() === 'checks') {
+            <hmx-proof-checks-view [workspaceId]="workspaceId()" [checks]="checks()" (openTicket)="openTicketTab.emit($event)" (changed)="loadChecks()" />
           } @else {
           <div class="work">
             <div class="cols">
@@ -232,8 +238,10 @@ export class BoardComponent implements OnInit {
   });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly chatJump = inject(ChatJump);
-  /** Which of the header's two views is showing. */
-  protected readonly view = signal<'board' | 'stops'>('board');
+  /** Which of the header's views is showing. */
+  protected readonly view = signal<'board' | 'stops' | 'checks'>('board');
+  protected readonly checks = signal<ProofCheckDto[]>([]);
+  protected readonly proofOn = signal(false);
   protected readonly stops = signal<StopDto[]>([]);
   protected readonly openStops = computed(() => this.stops().filter((s) => s.closedMs === null).length);
   protected readonly agentIds = computed(
@@ -250,7 +258,11 @@ export class BoardComponent implements OnInit {
     });
     // The stops change when the board does.
     effect(() => {
-      if (this.board()) untracked(() => void this.loadStops());
+      if (this.board())
+        untracked(() => {
+          void this.loadStops();
+          void this.loadChecks();
+        });
     });
     // Keyboard focus moves in from the (inert) panes underneath.
     afterNextRender(() => this.host.nativeElement.focus());
@@ -362,6 +374,18 @@ export class BoardComponent implements OnInit {
     try {
       const stops = await this.api.ticketStops(ws);
       if (ws === this.workspaceId()) this.stops.set(stops);
+    } catch {
+      /* the list keeps what it had */
+    }
+  }
+
+  protected async loadChecks(): Promise<void> {
+    const ws = this.workspaceId();
+    try {
+      const [checks, config] = await Promise.all([this.api.ticketProofChecks(ws), this.api.boardConfigGet(ws)]);
+      if (ws !== this.workspaceId()) return;
+      this.checks.set(checks);
+      this.proofOn.set(config.effective['proof_enabled'] === true);
     } catch {
       /* the list keeps what it had */
     }

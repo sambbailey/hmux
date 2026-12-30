@@ -260,6 +260,9 @@ fn changes_since_review_uses_reviewed_sha() {
         submitted_sha: None,
         recoveries: Default::default(),
         level_scale: hmux_core::must_ask::LEVEL_SCALE,
+        proof_agent_id: None,
+        proof_rounds: 0,
+        proved_sha: None,
     };
     let rid = eng.with_db(|db| db.insert_run(&run)).unwrap();
     run.id = rid;
@@ -332,6 +335,9 @@ fn commits_list_and_commit_changes() {
         submitted_sha: None,
         recoveries: Default::default(),
         level_scale: hmux_core::must_ask::LEVEL_SCALE,
+        proof_agent_id: None,
+        proof_rounds: 0,
+        proved_sha: None,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
 
@@ -774,6 +780,9 @@ fn moved_base_does_not_inflate_diff_or_stats() {
         submitted_sha: None,
         recoveries: Default::default(),
         level_scale: hmux_core::must_ask::LEVEL_SCALE,
+        proof_agent_id: None,
+        proof_rounds: 0,
+        proved_sha: None,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
     eng.with_db(|db| {
@@ -835,6 +844,9 @@ fn run_for(ticket_id: u32, branch: &str, base_sha: &str, config: &str, wt: &Path
         submitted_sha: None,
         recoveries: Default::default(),
         level_scale: hmux_core::must_ask::LEVEL_SCALE,
+        proof_agent_id: None,
+        proof_rounds: 0,
+        proved_sha: None,
     }
 }
 
@@ -1012,6 +1024,9 @@ fn ticket_dto_carries_review_round_and_cap() {
         submitted_sha: None,
         recoveries: Default::default(),
         level_scale: hmux_core::must_ask::LEVEL_SCALE,
+        proof_agent_id: None,
+        proof_rounds: 0,
+        proved_sha: None,
     };
     let d = ticket_dto(&t, Some(&run), false, None);
     assert_eq!((d.review_round, d.review_max_rounds), (2, 3));
@@ -1042,6 +1057,9 @@ fn review_queue_position_counts_only_runs_without_a_reviewer() {
         submitted_sha: None,
         recoveries: Default::default(),
         level_scale: hmux_core::must_ask::LEVEL_SCALE,
+        proof_agent_id: None,
+        proof_rounds: 0,
+        proved_sha: None,
     };
     let runs = vec![run(1, Some("r")), run(2, None), run(3, None)];
     assert_eq!(review_queue_position(&runs, 1), None);
@@ -3097,6 +3115,125 @@ fn an_epic_counts_its_merged_sub_tasks() {
     );
     let sub = all.iter().find(|t| t.id == 2).unwrap();
     assert_eq!((sub.label.as_str(), sub.parent_id), ("T-1.1", Some(1)));
+}
+
+// ---- Proof ----
+
+fn a_proof(eng: &TicketEngine, id: u32, dir: &Path) -> i64 {
+    use crate::tickets::proof::{Criterion, CriterionResult, ProofOutcome, ProofReport};
+    let criterion = |text: &str, result, script: Option<&str>| Criterion {
+        text: text.into(),
+        own_reading: false,
+        result,
+        saw: "seen".into(),
+        expected: None,
+        script: script.map(String::from),
+        keeps: false,
+        shots: vec![],
+        output: String::new(),
+        looked_ms: None,
+    };
+    let submission = serde_json::from_value(
+        json!({"scripts": [{"id": "a", "kind": "command", "body": "true"}]}),
+    )
+    .unwrap();
+    eng.with_db(|db| {
+        db.add_proof(&crate::tickets::db::NewProof {
+            project_id: P.into(),
+            ticket_id: id,
+            run_id: 1,
+            title: "x".into(),
+            sha: "abc".into(),
+            base_sha: "def".into(),
+            dir: dir.to_path_buf(),
+            report: ProofReport {
+                outcome: ProofOutcome::Partly,
+                reason: None,
+                criteria: vec![
+                    criterion("one", CriterionResult::Proved, Some("a")),
+                    criterion("feels fast", CriterionResult::NeedsYou, None),
+                ],
+                findings: vec![],
+                notes: vec![],
+            },
+            submission,
+            started_ms: 1,
+            ended_ms: 2,
+        })
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_proof_is_shown_with_its_scripts_and_only_its_own_pictures() {
+    let (eng, _wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    assert!(ticket_proof_get(&eng, P, t.id).unwrap().is_none());
+    let dir = tempfile::tempdir().unwrap();
+    a_proof(&eng, t.id, dir.path());
+    let view = ticket_proof_get(&eng, P, t.id).unwrap().unwrap();
+    assert_eq!(view.criteria[0].script.as_deref(), Some("true"));
+    std::fs::write(dir.path().join("a.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let url = ticket_proof_picture(&eng, P, t.id, "a.png").unwrap();
+    assert!(url.starts_with("data:"), "{url}");
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("b.png"), "x").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("b.png"), dir.path().join("l.png")).unwrap();
+    for bad in ["../a.png", "/etc/hosts", "..", "", "l.png"] {
+        assert!(ticket_proof_picture(&eng, P, t.id, bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_looked_at_check_leaves_the_list() {
+    let (eng, _wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let proof = a_proof(&eng, t.id, dir.path());
+    let checks = ticket_proof_checks(&eng, P).unwrap();
+    assert_eq!(
+        (checks.len(), checks[0].index, checks[0].deleted),
+        (1, 1, false)
+    );
+    assert!(ticket_proof_looked(&eng, "other", proof, 1).is_err());
+    assert!(ticket_proof_looked(&eng, P, proof, 0).is_err());
+    ticket_proof_looked(&eng, P, proof, 1).unwrap();
+    assert!(ticket_proof_checks(&eng, P).unwrap().is_empty());
+}
+
+#[test]
+fn a_ticket_says_where_its_proof_stands() {
+    let (eng, _wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    let after = |events: Vec<(&str, Value)>| {
+        review_with_events(&eng, t.id, events);
+        let proof = board_state(&eng, P).unwrap().tickets[0].proof.clone();
+        assert_eq!(ticket_detail(&eng, P, t.id).unwrap().ticket.proof, proof);
+        proof
+    };
+    let pass = json!({"outcome": "partly"});
+    assert_eq!(after(vec![("proof_pass", pass)]).as_deref(), Some("partly"));
+    assert_eq!(
+        after(vec![("proof_held", json!({}))]).as_deref(),
+        Some("held")
+    );
+    assert_eq!(
+        after(vec![("proof_failed", json!({}))]).as_deref(),
+        Some("failed")
+    );
+    assert_eq!(
+        after(vec![("proof_gave_up", json!({}))]).as_deref(),
+        Some("gave_up")
+    );
+    assert_eq!(after(vec![("submit", json!({}))]), None);
+    assert_eq!(
+        after(vec![("approve", json!({"without_proof": true}))]),
+        None
+    );
+    assert_eq!(
+        listed_criteria("- [ ] a\n* b\n3. c\nprose\n2026 is a year"),
+        3
+    );
 }
 
 #[test]

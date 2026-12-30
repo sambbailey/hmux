@@ -1,0 +1,167 @@
+{
+ "faults": [
+  {
+   "name": "overflow",
+   "rule": "layout: overflow",
+   "patch": "diff --git a/ui/src/app/board/board.component.ts b/ui/src/app/board/board.component.ts\nindex 7040e231..a7d2d11a 100644\n--- a/ui/src/app/board/board.component.ts\n+++ b/ui/src/app/board/board.component.ts\n@@ -154,6 +154,7 @@ import { ChatPlace, StopsViewComponent } from './stops-view.component';\n     .sched.open { background: var(--selected); color: var(--text); }\n     .sched.stuck { color: var(--st-needs-you); }\n     .new-btn {\n+      margin-right: -90px;\n       display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent;\n       color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));\n     }\n",
+   "submission": {
+    "criteria": [
+     {
+      "text": "The board opens",
+      "result": "proved",
+      "script": "a",
+      "keeps": true
+     }
+    ],
+    "scripts": [
+     {
+      "id": "a",
+      "kind": "browser",
+      "body": "await page.locator('hmx-project-menu button.trigger').click();\nawait page.getByText('Add workspace…').click();\nawait page.getByRole('button', { name: 'Trust folder' }).click();\nawait page.locator('.board-btn').click();\nawait page.locator('.new-btn').waitFor();\nawait screen('Board');\nexpect(true, 'the board is open');\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "sideways scroll",
+   "rule": "layout: sideways",
+   "patch": "diff --git a/ui/src/styles.css b/ui/src/styles.css\nindex b0c26d03..39c07be8 100644\n--- a/ui/src/styles.css\n+++ b/ui/src/styles.css\n@@ -1,4 +1,7 @@\n /* Design tokens (docs/design/top-tabs-reference.html). Spacing: 4 / 8 / 12 / 16 (+ 24). */\n+html, body { overflow-x: auto !important; }\n+body { min-width: 1700px !important; }\n+\n :root, [data-theme='dark'] {\n   /* Window and terminal background, shared so no seam shows.\n      Keep in sync with TERMINAL_THEMES in terminal-themes.ts (xterm's palettes). */\n",
+   "submission": {
+    "criteria": [
+     {
+      "text": "The board opens",
+      "result": "proved",
+      "script": "a",
+      "keeps": true
+     }
+    ],
+    "scripts": [
+     {
+      "id": "a",
+      "kind": "browser",
+      "body": "await page.locator('hmx-project-menu button.trigger').click();\nawait page.getByText('Add workspace…').click();\nawait page.getByRole('button', { name: 'Trust folder' }).click();\nawait page.locator('.board-btn').click();\nawait page.locator('.new-btn').waitFor();\nawait screen('Board');\nexpect(true, 'the board is open');\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "overlap",
+   "rule": "layout: overlap",
+   "patch": "diff --git a/ui/src/app/board/board.component.ts b/ui/src/app/board/board.component.ts\nindex 7040e231..c38585dc 100644\n--- a/ui/src/app/board/board.component.ts\n+++ b/ui/src/app/board/board.component.ts\n@@ -153,6 +153,7 @@ import { ChatPlace, StopsViewComponent } from './stops-view.component';\n     .sched { gap: 7px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }\n     .sched.open { background: var(--selected); color: var(--text); }\n     .sched.stuck { color: var(--st-needs-you); }\n+    .head > * + * { margin-left: -70px !important; }\n     .new-btn {\n       display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent;\n       color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));\n",
+   "submission": {
+    "criteria": [
+     {
+      "text": "The board opens",
+      "result": "proved",
+      "script": "a",
+      "keeps": true
+     }
+    ],
+    "scripts": [
+     {
+      "id": "a",
+      "kind": "browser",
+      "body": "await page.locator('hmx-project-menu button.trigger').click();\nawait page.getByText('Add workspace…').click();\nawait page.getByRole('button', { name: 'Trust folder' }).click();\nawait page.locator('.board-btn').click();\nawait page.locator('.new-btn').waitFor();\nawait screen('Board');\nexpect(true, 'the board is open');\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "off-theme colour",
+   "rule": "styles",
+   "patch": "diff --git a/ui/src/app/board/board.component.ts b/ui/src/app/board/board.component.ts\nindex 7040e231..9e00263b 100644\n--- a/ui/src/app/board/board.component.ts\n+++ b/ui/src/app/board/board.component.ts\n@@ -157,6 +157,7 @@ import { ChatPlace, StopsViewComponent } from './stops-view.component';\n       display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent;\n       color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));\n     }\n+    .head .new-btn { color: #ff00aa; }\n     .new-btn:hover { background: var(--hover); color: var(--text); }\n     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n     .show-sub { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); cursor: default; }\n",
+   "submission": {
+    "criteria": [
+     {
+      "text": "The board opens",
+      "result": "proved",
+      "script": "a",
+      "keeps": true
+     }
+    ],
+    "scripts": [
+     {
+      "id": "a",
+      "kind": "browser",
+      "body": "await page.locator('hmx-project-menu button.trigger').click();\nawait page.getByText('Add workspace…').click();\nawait page.getByRole('button', { name: 'Trust folder' }).click();\nawait page.locator('.board-btn').click();\nawait page.locator('.new-btn').waitFor();\nawait screen('Board');\nexpect(true, 'the board is open');\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a test that always passes",
+   "rule": "tests: the break did not fail the test",
+   "patch": "diff --git a/scripts/twice.mjs b/scripts/twice.mjs\nnew file mode 100644\nindex 00000000..377759c6\n--- /dev/null\n+++ b/scripts/twice.mjs\n@@ -0,0 +1,3 @@\n+export function twice(n) {\n+  return n * 2;\n+}\ndiff --git a/scripts/twice.test.mjs b/scripts/twice.test.mjs\nnew file mode 100644\nindex 00000000..bbd6da12\n--- /dev/null\n+++ b/scripts/twice.test.mjs\n@@ -0,0 +1,6 @@\n+import assert from 'node:assert/strict';\n+import { test } from 'node:test';\n+\n+test('doubles', () => {\n+  assert.ok(true);\n+});\n",
+   "submission": {
+    "criteria": [
+     {
+      "text": "The board opens",
+      "result": "proved",
+      "script": "a",
+      "keeps": true
+     }
+    ],
+    "scripts": [
+     {
+      "id": "a",
+      "kind": "browser",
+      "body": "await page.locator('hmx-project-menu button.trigger').click();\nawait page.getByText('Add workspace…').click();\nawait page.getByRole('button', { name: 'Trust folder' }).click();\nawait page.locator('.board-btn').click();\nawait page.locator('.new-btn').waitFor();\nawait screen('Board');\nexpect(true, 'the board is open');\n"
+     }
+    ],
+    "breaks": [
+     {
+      "behaviour": "twice doubles",
+      "testCommand": "node --test --test-reporter=tap scripts/twice.test.mjs",
+      "testName": "doubles",
+      "failLine": "not ok",
+      "patch": "--- a/scripts/twice.mjs\n+++ b/scripts/twice.mjs\n@@ -1,3 +1,3 @@\n export function twice(n) {\n-  return n * 2;\n+  return n * 3;\n }\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a skipped test",
+   "rule": "tests: added skip",
+   "patch": "diff --git a/ui/src/app/board/board.component.spec.ts b/ui/src/app/board/board.component.spec.ts\nindex 36161be7..8bf4f8d7 100644\n--- a/ui/src/app/board/board.component.spec.ts\n+++ b/ui/src/app/board/board.component.spec.ts\n@@ -67,7 +67,7 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {\n \n describe('BoardComponent', () => {\n   beforeEach(() => localStorage.clear());\n-  it('a card waiting for a hidden sub-task names it T-<epic>.<n>', async () => {\n+  xit('a card waiting for a hidden sub-task names it T-<epic>.<n>', async () => {\n     localStorage.clear();\n     const { el } = await setup(board([\n       ticket(1, 'in_progress', { kind: 'epic', subtaskIds: [2] }),\n",
+   "submission": {
+    "criteria": [
+     {
+      "text": "The board opens",
+      "result": "proved",
+      "script": "a",
+      "keeps": true
+     }
+    ],
+    "scripts": [
+     {
+      "id": "a",
+      "kind": "browser",
+      "body": "await page.locator('hmx-project-menu button.trigger').click();\nawait page.getByText('Add workspace…').click();\nawait page.getByRole('button', { name: 'Trust folder' }).click();\nawait page.locator('.board-btn').click();\nawait page.locator('.new-btn').waitFor();\nawait screen('Board');\nexpect(true, 'the board is open');\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a broken button",
+   "rule": "criterion failed",
+   "patch": "diff --git a/ui/src/app/board/board.component.ts b/ui/src/app/board/board.component.ts\nindex 7040e231..57756fae 100644\n--- a/ui/src/app/board/board.component.ts\n+++ b/ui/src/app/board/board.component.ts\n@@ -63,7 +63,7 @@ import { ChatPlace, StopsViewComponent } from './stops-view.component';\n       @if (board()?.isGit && !claude()) {\n         <hmx-needs-claude what=\"Tickets run on Claude.\" (add)=\"addClaude.emit()\" />\n       } @else if (board()?.isGit) {\n-        <button type=\"button\" class=\"new-btn\" (click)=\"newTicket.emit()\"><svg width=\"11\" height=\"11\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><path d=\"M6 1.5v9M1.5 6h9\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/></svg>New ticket</button>\n+        <button type=\"button\" class=\"new-btn\"><svg width=\"11\" height=\"11\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><path d=\"M6 1.5v9M1.5 6h9\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/></svg>New ticket</button>\n       }\n     </header>\n     <div class=\"page\">\n",
+   "submission": {
+    "criteria": [
+     {
+      "text": "New ticket opens a draft",
+      "result": "proved",
+      "script": "a",
+      "keeps": true
+     }
+    ],
+    "scripts": [
+     {
+      "id": "a",
+      "kind": "browser",
+      "body": "await page.locator('hmx-project-menu button.trigger').click();\nawait page.getByText('Add workspace…').click();\nawait page.getByRole('button', { name: 'Trust folder' }).click();\nawait page.locator('.board-btn').click();\nawait page.locator('.new-btn').waitFor();\nawait screen('Board');\nexpect(true, 'the board is open');\nawait page.locator('.new-btn').click();\nawait page.getByRole('textbox', { name: 'Title' }).waitFor({ timeout: 5000 }).catch(() => {});\nexpect(await page.getByRole('textbox', { name: 'Title' }).isVisible(), 'New ticket opens a draft with a Title box');\n"
+     }
+    ]
+   }
+  }
+ ]
+}

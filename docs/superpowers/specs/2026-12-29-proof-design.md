@@ -1,5 +1,7 @@
 # Proof: a ticket is shown working before it merges
 
+Superseded where it differs by the design on T-34; critics are left for later.
+
 Status: draft for the owner's approval, 2026-12-29. Size: project. Builds on `2026-12-29-unattended-board-design.md` (T-14) and starts after T-14 is merged.
 
 ## Intent

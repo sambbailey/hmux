@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Proof fixture</title>
+  </head>
+  <body>
+    <h1>Notes</h1>
+    <input id="note" aria-label="Note" />
+    <button id="save">Save</button>
+    <button id="boom">Boom</button>
+    <p id="saved"></p>
+    <script>
+      const saved = document.getElementById('saved');
+      saved.textContent = localStorage.getItem('note') ?? '';
+      document.getElementById('save').onclick = () => {
+        const v = document.getElementById('note').value.trim();
+        if (!v) return;
+        localStorage.setItem('note', v);
+        saved.textContent = v;
+      };
+      document.getElementById('boom').onclick = () => console.error('kaboom');
+    </script>
+  </body>
+</html>

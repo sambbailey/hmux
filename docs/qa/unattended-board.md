@@ -25,7 +25,7 @@ Merger trial on real conflicts: `docs/qa/merger-trial.md`.
 | 2 | A true clash: the merger settles it, the report reads well, Undo works | **Pass, through the API**: T-2 changed the same line. The merger rated it level 8 and held it for the owner. The report was clear: it kept "NINE (the last one)". Accept landed it: the file read "NINE (the last one)", HEAD had "nine (the last one)", and the edit stayed uncommitted. Undo put "NINE" back. Not looked at on screen. |
 | 3 | Unattended: a level 7 question is decided and logged; a level 10 one alerts | **Not checked** in the app. Covered by `tools_tests::level_10_still_asks`, `switching_it_off_reaches_a_running_ticket` and the machine `unattended` tests. |
 | 4 | A killed agent tab comes back by itself | **Not checked** in the app. Covered by the machine `unattended` tests (`TabExited`). |
-| 5 | The Stops view shows all of it, wide and narrow | **Not checked**: no screenshots possible. Through the API, `ticket_stops` listed the stops. That showed the gap now fixed: a merger result held for the owner was not a stop (now `merger_result`). |
+| 5 | The Stops view shows all of it, wide and narrow | **Partly** (2026-12-30, Proof, `docs/qa/proof.md`): the view and one stop seen at 700 to 1440 px, light and dark. Not checked: the stops of checks 1 to 4, Copy report, the merger result. Earlier, through the API, `ticket_stops` listed the stops. That showed the gap now fixed: a merger result held for the owner was not a stop (now `merger_result`). |
 | 6 | The same Stops view for a workspace on `hmux-daemon` | **Not checked**. |
 
 Also not checked in the real app:

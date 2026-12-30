@@ -20,6 +20,8 @@ Never stop processes by name (`pkill`, `killall`): all tickets share one build f
 
 `scripts/ticket-checks.sh` runs only the side that changed since the base branch: `ui/` the UI steps, `crates/` and `src-tauri/` the Rust steps, `docs/` neither. Everything else, a file the other side's tests read, and the base branch itself run everything; `--all` forces it. `npm test`, `scripts/ci-local.sh` and CI always run everything. Do a full run (`scripts/ticket-checks.sh --all`) before a push.
 
+Broken-copy tests in Proof use `scripts/proof/test.sh <command>`.
+
 ## Worktrees
 
 After merging a branch into master, remove its worktree and branch without asking. A git hook does it on `git merge`; when it says it kept one, or after a merge with conflicts, deal with the reason and run `scripts/clean-worktrees.sh`. Set the hook up in a new clone with `scripts/clean-worktrees.sh --install`.

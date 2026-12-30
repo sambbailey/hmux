@@ -118,6 +118,10 @@ import type {
   TriggerInput,
   TriggerLastDto,
   TriggersDto,
+  BrowserStateDto,
+  ProofCheckDto,
+  ProofCriterionDto,
+  ProofViewDto,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
@@ -416,6 +420,38 @@ function overviewState(scenario: MockScenario): StateDto {
   if (scenario === 'overview-many')
     for (let i = 6; i <= 20; i++) workspaces.push(ws(`w${i}`, `project ${i} with a rather long name`, [at(`m${i}`, `A long agent name that has to be cut somewhere, number ${i}`, i % 3 ? 'running' : 'done', i)]));
   return { selectedWorkspaceId: 'w1', heats, workspaces };
+}
+
+const PROOF_TITLE = 'Keep Push reachable in a narrow Git view';
+
+/** The two Proof results of docs' approved mock: merged, or sent back with Push cut off. */
+function mockProof(sentBack: boolean): ProofViewDto {
+  const now = Date.now();
+  const criterion = (text: string, saw: string, shots: string[], over: Partial<ProofCriterionDto> = {}): ProofCriterionDto => ({
+    text, ownReading: false, result: 'proved', saw, expected: null, script: "expect(await page.getByText('Push').isVisible(), 'Push is in view');",
+    keeps: false, shots, output: 'ok  Push is in view', lookedMs: null, ...over,
+  });
+  const first = sentBack
+    ? criterion('Push and Pull stay in view at 700 px', 'it is cut off by the toolbar, 26 px past its right edge.', ['a-1440.png', 'a-1000.png', 'a-700.png'], { result: 'failed', expected: 'Push can be clicked at 700 px.', output: 'FAIL Push is in view' })
+    : criterion('Push and Pull stay in view at 700 px', 'Clicked Push at 700 px. The commit reached the test remote, and the count was still 0 after a reload.', ['a-1440.png', 'a-1000.png', 'a-700.png']);
+  return {
+    proofId: sentBack ? 2 : 1,
+    sha: '94b0d74c1f2e8a9b3d5c6e7f8091a2b3c4d5e6f7',
+    startedMs: now - 11 * 60_000,
+    endedMs: now,
+    round: sentBack ? 1 : 0,
+    maxRounds: 2,
+    outcome: sentBack ? 'failed' : 'partly',
+    reason: null,
+    criteria: [
+      first,
+      criterion('A long branch name shortens first', 'A 60-character branch name ends in an ellipsis. No button moved.', ['b-700.png']),
+      criterion('Push with nothing to push says so', 'Clicked Push on an even branch. “Nothing to push” showed, and no request was sent.', ['c-1000.png']),
+      criterion('Resizing the window feels smooth', 'A judgement. Nothing errored while the window was resized 20 times.', [], { result: 'needs_you', script: null, output: '' }),
+    ],
+    findings: sentBack ? [{ rule: 'layout', what: 'overflow at 700 px: button “Push”', screen: 'Git view', shot: 'a-700.png', old: false }] : [],
+    notes: [],
+  };
 }
 
 function mockTickets(): OpenTicket[] {
@@ -1745,7 +1781,9 @@ export class MockHmuxApi implements Api {
       ...base, id: this.nextTicket++, title: 'Document the export button', state: 'backlog', position: 0, agentId: null,
       createdByLabel: `T-${parent.id}`, startsAfter: parent.id, waiting: true,
     };
-    const tickets = [parent, child, ...this.seedPlanTickets(base)];
+    const proved: TicketDto = { ...base, id: 41, title: PROOF_TITLE, state: 'done', position: 0, agentId: null, proof: 'partly' };
+    const sentBack: TicketDto = { ...base, id: 42, title: PROOF_TITLE, state: 'in_progress', position: 1, agentId: null };
+    const tickets = [parent, child, ...this.seedPlanTickets(base), proved, sentBack];
     if (this.limited) {
       parent.agentId = 'a13';
       for (const t of tickets) if (t.state === 'backlog' && t.kind !== 'epic' && !t.waiting) t.limitedUntil = MOCK_LIMIT_S;
@@ -1958,6 +1996,37 @@ export class MockHmuxApi implements Api {
       stop(3, 13, 'Find bar', 'stopped', 'agent stopped without finishing', { endedBy: 'hmux', outcome: 'resumed' }),
       stop(4, 4, 'Old spike', 'tab_exited', 'agent tab exited', { deleted: true, agentId: null, outcome: 'deleted' }),
     ];
+  }
+  /** What the owner has marked "Looks right", as `proofId:index`. */
+  private looked = new Set<string>();
+  async ticketProofGet(_workspaceId: string, id: number): Promise<ProofViewDto | null> {
+    if (id !== 41 && id !== 42) return null;
+    const proof = mockProof(id === 42);
+    proof.criteria.forEach((c, i) => (c.lookedMs = this.looked.has(`${proof.proofId}:${i}`) ? Date.now() : null));
+    return proof;
+  }
+  async ticketProofPicture(_w: string, _id: number, file: string): Promise<string> {
+    const width = Number(/(\d+)\.png$/.exec(file)?.[1] ?? 1000);
+    return `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="${width / 5}" height="120"><rect width="100%" height="100%" fill="gray" opacity="0.2"/></svg>`;
+  }
+  async ticketProofChecks(_workspaceId: string): Promise<ProofCheckDto[]> {
+    const proof = mockProof(false);
+    return proof.criteria.flatMap((c, index) =>
+      c.result === 'needs_you' && !this.looked.has(`${proof.proofId}:${index}`)
+        ? [{ proofId: proof.proofId, index, ticketId: 41, title: PROOF_TITLE, text: c.text, result: c.result, saw: c.saw, endedMs: proof.endedMs, deleted: false }]
+        : [],
+    );
+  }
+  async ticketProofLooked(workspaceId: string, proofId: number, index: number): Promise<void> {
+    this.looked.add(`${proofId}:${index}`);
+    this.boardChanged(workspaceId);
+  }
+  async proofBrowserState(_workspaceId: string): Promise<BrowserStateDto> {
+    return this.browser;
+  }
+  private browser: BrowserStateDto = { state: 'missing' };
+  async proofBrowserInstall(_workspaceId: string): Promise<void> {
+    this.browser = { state: 'ready' };
   }
   async ticketDebugReport(_workspaceId: string, id: number): Promise<string> {
     return `T-${id} debug report (mock)`;

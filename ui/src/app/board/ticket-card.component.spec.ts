@@ -275,6 +275,37 @@ describe('TicketCardComponent checks queue', () => {
   });
 });
 
+describe('TicketCardComponent with Proof', () => {
+  const card = (over: Partial<TicketDto>) => {
+    TestBed.resetTestingModule();
+    const el = render(over);
+    return {
+      line: el.querySelector('.line')?.textContent,
+      kind: el.querySelector('.line')?.getAttribute('data-kind'),
+      who: el.querySelector('.who')?.textContent,
+      dot: el.querySelector('.dot')?.getAttribute('data-status') ?? null,
+    };
+  };
+
+  it('waiting to prove, and proving with how far it is', () => {
+    expect(card({ state: 'review', subStatus: 'proving', proof: 'queued' })).toMatchObject({ line: 'Waiting to prove', who: 'Proof', dot: null });
+    expect(card({ state: 'review', subStatus: 'proving', proof: 'proving', proofProgress: [2, 5] })).toMatchObject({ line: 'Proving · 2 of 5', who: 'Proof', dot: 'running' });
+    expect(card({ state: 'review', subStatus: 'proving', proof: 'proving' }).line).toBe('Proving');
+  });
+
+  it('merged says how much was proved', () => {
+    expect(card({ state: 'done', proof: 'proved' })).toMatchObject({ line: 'Merged · proved', kind: 'ok' });
+    expect(card({ state: 'done', proof: 'partly' })).toMatchObject({ line: 'Merged · not fully proved', kind: 'plain' });
+    expect(card({ state: 'done', proof: 'nothing_to_run' }).line).toBe('Merged');
+  });
+
+  it('in Review says why Proof left it there', () => {
+    expect(card({ state: 'review', proof: 'held' }).line).toBe('Waits for you to check');
+    expect(card({ state: 'review', proof: 'failed' })).toMatchObject({ line: 'Proof couldn’t run', kind: 'err' });
+    expect(card({ state: 'review', proof: 'gave_up' }).line).toBe('Proof gave up');
+  });
+});
+
 describe('TicketCardComponent while hmux plans it', () => {
   const card = (autoPlan: TicketDto['autoPlan'], over: Partial<TicketDto> = {}, planning = false) =>
     render({ state: 'backlog', agentId: null, branch: null, proposed: true, createdByLabel: 'chat', autoPlan, ...over }, 100_000, null, planning);

@@ -7,6 +7,7 @@ import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
 import { MergeResultComponent } from './merge-result.component';
+import { ProofSectionComponent } from './proof-section.component';
 import { CopyReportComponent } from './copy-report.component';
 import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
 import { SENT_BACK_LINE, ticketLabel, waitsForSlot } from './ticket-card.component';
@@ -23,7 +24,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
  */
 @Component({
   selector: 'hmx-review-drawer',
-  imports: [CopyReportComponent, MergeResultComponent, TicketBarComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
+  imports: [CopyReportComponent, MergeResultComponent, ProofSectionComponent, TicketBarComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review " + label()', '(keydown.escape)': 'onEscape($event)', '[attr.data-layout]': '"page"' },
   template: `
@@ -43,7 +44,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
       } @else if (conflicts().length) {
         <button type="button" class="hmx-gbtn primary" [disabled]="busy() || isBusy(ticket())" (click)="rebase()">Rebase first</button>
       } @else {
-        <button type="button" class="hmx-gbtn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">{{ ticket().parentId != null ? 'Approve' : 'Approve &amp; merge' }}</button>
+        <button type="button" class="hmx-gbtn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">{{ ticket().subStatus === 'proving' ? 'Approve without proof' : ticket().parentId != null ? 'Approve' : 'Approve &amp; merge' }}</button>
       }
     </hmx-ticket-bar>
     <div class="cols">
@@ -85,6 +86,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
           </section>
         }
       }
+      <hmx-proof-section [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" (openTicket)="openTicket.emit($event)" />
       <section>
         <h3 class="sec-title">Agent summary</h3>
         @if (summary(); as s) {

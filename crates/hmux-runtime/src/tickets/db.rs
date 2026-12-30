@@ -13,6 +13,8 @@ use serde_json::Value;
 use super::autoplan::{AutoPlan, Phase};
 #[cfg(test)]
 use super::autoplan::{PlanChoice, PlanQuestion};
+use super::proof::{Criterion, ProofReport};
+use super::proof_replay::Submission;
 use super::trigger::{Fired, Trigger, TriggerInput};
 use super::{
     CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run, Ticket, TicketKind,
@@ -221,6 +223,25 @@ CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
         PRIMARY KEY (project_id, ticket_id)
     );",
     "ALTER TABLE ticket_autoplans ADD COLUMN asks TEXT NOT NULL DEFAULT '[]';",
+    "ALTER TABLE ticket_runs ADD COLUMN proof_agent_id TEXT;
+    ALTER TABLE ticket_runs ADD COLUMN proof_rounds INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ticket_runs ADD COLUMN proved_sha TEXT;
+    CREATE TABLE ticket_proofs (
+        id INTEGER PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        ticket_id INTEGER NOT NULL,
+        run_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        sha TEXT NOT NULL,
+        base_sha TEXT NOT NULL,
+        dir TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        report TEXT NOT NULL,
+        submission TEXT NOT NULL,
+        started_ms INTEGER NOT NULL,
+        ended_ms INTEGER NOT NULL
+    );
+    CREATE INDEX ticket_proofs_ticket ON ticket_proofs (project_id, ticket_id);",
 ];
 
 const AUTO_PLAN_COLS: &str =
@@ -270,10 +291,69 @@ const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
-     reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts, submitted_sha, recoveries, level_scale";
+     reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts, submitted_sha, recoveries, level_scale, \
+     proof_agent_id, proof_rounds, proved_sha";
 
 const TRIGGER_COLS: &str = "id, project_id, name, spec, description, acceptance, enabled, \
      next_run_ms, last_ticket_id, last_ms, skipped_ms";
+
+const PROOF_COLS: &str = "id, project_id, ticket_id, run_id, title, sha, base_sha, dir, \
+     report, submission, started_ms, ended_ms";
+
+/// A Proof run to store.
+#[derive(Debug, Clone)]
+pub struct NewProof {
+    pub project_id: String,
+    pub ticket_id: u32,
+    pub run_id: i64,
+    /// The ticket's title then, for a list that outlives the ticket.
+    pub title: String,
+    pub sha: String,
+    pub base_sha: String,
+    /// The run's folder, holding its pictures.
+    pub dir: PathBuf,
+    pub report: ProofReport,
+    pub submission: Submission,
+    pub started_ms: u64,
+    pub ended_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProofRow {
+    pub id: i64,
+    pub project_id: String,
+    pub ticket_id: u32,
+    pub run_id: i64,
+    pub title: String,
+    pub sha: String,
+    pub base_sha: String,
+    pub dir: PathBuf,
+    pub report: ProofReport,
+    pub submission: Submission,
+    pub started_ms: u64,
+    pub ended_ms: u64,
+}
+
+fn row_proof(r: &Row) -> rusqlite::Result<ProofRow> {
+    let report: String = r.get(8)?;
+    let submission: String = r.get(9)?;
+    let dir: String = r.get(7)?;
+    Ok(ProofRow {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        ticket_id: r.get(2)?,
+        run_id: r.get(3)?,
+        title: r.get(4)?,
+        sha: r.get(5)?,
+        base_sha: r.get(6)?,
+        dir: PathBuf::from(dir),
+        report: serde_json::from_str(&report).map_err(|_| bad("report", &report))?,
+        submission: serde_json::from_str(&submission)
+            .map_err(|_| bad("submission", &submission))?,
+        started_ms: r.get(10)?,
+        ended_ms: r.get(11)?,
+    })
+}
 
 pub struct Db {
     pub(super) conn: Connection,
@@ -358,6 +438,9 @@ fn row_run(r: &Row) -> rusqlite::Result<Run> {
         submitted_sha: r.get(19)?,
         recoveries: serde_json::from_str(&r.get::<_, String>(20)?).unwrap_or_default(),
         level_scale: r.get(21)?,
+        proof_agent_id: r.get(22)?,
+        proof_rounds: r.get(23)?,
+        proved_sha: r.get(24)?,
     })
 }
 
@@ -368,7 +451,8 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
          nudges = ?10, check_failures = ?11, created_count = ?12, reviewed_sha = ?13, \
          review_rounds = ?14, review_agent_id = ?15, review_raised = ?16, \
          conflict_attempts = ?17, submitted_sha = ?18, recoveries = ?19, \
-         level_scale = ?20 WHERE id = ?1",
+         level_scale = ?20, proof_agent_id = ?21, proof_rounds = ?22, proved_sha = ?23 \
+         WHERE id = ?1",
         params![
             run.id,
             run.agent_id,
@@ -390,6 +474,9 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
             run.submitted_sha,
             serde_json::to_string(&run.recoveries)?,
             run.level_scale,
+            run.proof_agent_id,
+            run.proof_rounds,
+            run.proved_sha
         ],
     )?;
     if n == 0 {
@@ -894,7 +981,8 @@ impl Db {
             &serde_json::json!({ "title": t.title }),
         )?;
         tx.execute(
-            "UPDATE ticket_runs SET ended_ms = ?3, outcome = 'deleted', review_agent_id = NULL \
+            "UPDATE ticket_runs SET ended_ms = ?3, outcome = 'deleted', review_agent_id = NULL, \
+             proof_agent_id = NULL \
              WHERE project_id = ?1 AND ticket_id = ?2 AND ended_ms IS NULL",
             params![project, id, now_ms],
         )?;
@@ -1237,6 +1325,139 @@ impl Db {
             .optional()?)
     }
 
+    /// Set (or clear) the live Proof agent's tab of a ticket's latest run.
+    pub fn set_proof_agent(&mut self, project: &str, id: u32, agent: Option<&str>) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE ticket_runs SET proof_agent_id = ?3 WHERE id = (SELECT id FROM ticket_runs \
+             WHERE project_id = ?1 AND ticket_id = ?2 ORDER BY id DESC LIMIT 1)",
+            params![project, id, agent],
+        )?;
+        if n == 0 {
+            bail!("no run for T-{id}");
+        }
+        Ok(())
+    }
+
+    /// Unended run whose live Proof agent is `agent_id`.
+    pub fn run_by_proof_agent(&self, agent_id: &str) -> Result<Option<Run>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {RUN_COLS} FROM ticket_runs WHERE proof_agent_id = ?1 \
+                     AND ended_ms IS NULL ORDER BY id DESC LIMIT 1"
+                ),
+                [agent_id],
+                row_run,
+            )
+            .optional()?)
+    }
+
+    /// Unended runs of tickets being proved, oldest first.
+    pub fn proving_runs(&self, project: &str) -> Result<Vec<Run>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {RUN_COLS} FROM ticket_runs WHERE project_id = ?1 AND ended_ms IS NULL \
+             AND ticket_id IN (SELECT id FROM tickets WHERE project_id = ?1 \
+             AND state = 'review' AND sub_status = 'proving') ORDER BY id"
+        ))?;
+        let rows = st.query_map([project], row_run)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_proved_sha(&mut self, run_id: i64, sha: Option<&str>) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE ticket_runs SET proved_sha = ?2 WHERE id = ?1",
+            params![run_id, sha],
+        )?;
+        if n == 0 {
+            bail!("no run {run_id}");
+        }
+        Ok(())
+    }
+
+    /// Store a Proof run. Proofs outlive the ticket they are about.
+    pub fn add_proof(&mut self, p: &NewProof) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO ticket_proofs (project_id, ticket_id, run_id, title, sha, base_sha, \
+             dir, outcome, report, submission, started_ms, ended_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                p.project_id,
+                p.ticket_id,
+                p.run_id,
+                p.title,
+                p.sha,
+                p.base_sha,
+                p.dir.to_string_lossy(),
+                p.report.outcome.as_str(),
+                serde_json::to_string(&p.report)?,
+                serde_json::to_string(&p.submission)?,
+                p.started_ms,
+                p.ended_ms
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn last_proof(&self, project: &str, ticket: u32) -> Result<Option<ProofRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {PROOF_COLS} FROM ticket_proofs \
+                     WHERE project_id = ?1 AND ticket_id = ?2 ORDER BY id DESC LIMIT 1"
+                ),
+                params![project, ticket],
+                row_proof,
+            )
+            .optional()?)
+    }
+
+    /// Each ticket's last proof that has a criterion for a Mac or the owner
+    /// which nobody has said "Looks right" to, newest first.
+    pub fn open_looks(&self, project: &str) -> Result<Vec<ProofRow>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {PROOF_COLS} FROM ticket_proofs WHERE id IN \
+             (SELECT MAX(id) FROM ticket_proofs WHERE project_id = ?1 GROUP BY ticket_id) \
+             ORDER BY ended_ms DESC, id DESC"
+        ))?;
+        let rows = st.query_map([project], row_proof)?;
+        let all: Vec<ProofRow> = rows.collect::<rusqlite::Result<_>>()?;
+        Ok(all
+            .into_iter()
+            .filter(|p| p.report.criteria.iter().any(Criterion::waits_for_a_look))
+            .collect())
+    }
+
+    /// Mark criterion `index` of a proof as looked at.
+    pub fn set_looked(&mut self, proof_id: i64, index: usize, now: u64) -> Result<()> {
+        let text: String = self.conn.query_row(
+            "SELECT report FROM ticket_proofs WHERE id = ?1",
+            [proof_id],
+            |r| r.get(0),
+        )?;
+        let mut report: ProofReport = serde_json::from_str(&text)?;
+        let criterion = report
+            .criteria
+            .get_mut(index)
+            .ok_or_else(|| anyhow!("no criterion {index} in that proof"))?;
+        criterion.looked_ms = Some(now);
+        self.set_report(proof_id, &report)
+    }
+
+    /// Replace a proof's report (the outcome column follows it).
+    pub fn set_report(&mut self, proof_id: i64, report: &ProofReport) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ticket_proofs SET report = ?2, outcome = ?3 WHERE id = ?1",
+            params![
+                proof_id,
+                serde_json::to_string(report)?,
+                report.outcome.as_str()
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Unended runs of tickets waiting in Review as `reviewing`, oldest first.
     pub fn reviewing_runs(&self, project: &str) -> Result<Vec<Run>> {
         let mut st = self.conn.prepare(&format!(
@@ -1531,6 +1752,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tickets::proof::{CriterionResult, ProofOutcome};
     use crate::tickets::trigger::Schedule;
     use crate::tickets::StepStatus;
     use hmux_core::must_ask::{LEVEL_SCALE, OLD_LEVEL_SCALE};
@@ -1852,6 +2074,9 @@ mod tests {
             submitted_sha: None,
             recoveries: Default::default(),
             level_scale: hmux_core::must_ask::LEVEL_SCALE,
+            proof_agent_id: None,
+            proof_rounds: 0,
+            proved_sha: None,
         };
         run.id = db.insert_run(&run).unwrap();
         let mut bumped = run.clone();
@@ -2146,6 +2371,9 @@ mod tests {
             submitted_sha: None,
             recoveries: Default::default(),
             level_scale: hmux_core::must_ask::LEVEL_SCALE,
+            proof_agent_id: None,
+            proof_rounds: 0,
+            proved_sha: None,
         }
     }
 
@@ -2220,6 +2448,122 @@ mod tests {
         db.set_review_agent("A", 1, None).unwrap();
         assert!(db.run_by_review_agent("rv-1").unwrap().is_none());
         assert!(db.set_review_agent("A", 9, Some("x")).is_err());
+    }
+
+    fn a_proof(ticket: u32, result: CriterionResult) -> NewProof {
+        NewProof {
+            project_id: "A".into(),
+            ticket_id: ticket,
+            run_id: 1,
+            title: "one".into(),
+            sha: "s".into(),
+            base_sha: "b".into(),
+            dir: "/proofs/1".into(),
+            report: ProofReport {
+                outcome: ProofOutcome::Partly,
+                reason: None,
+                criteria: vec![Criterion {
+                    text: "feels fast".into(),
+                    own_reading: false,
+                    result,
+                    saw: "quick".into(),
+                    expected: None,
+                    script: None,
+                    keeps: false,
+                    shots: vec![],
+                    output: String::new(),
+                    looked_ms: None,
+                }],
+                findings: vec![],
+                notes: vec!["n".into()],
+            },
+            submission: Submission::default(),
+            started_ms: 1,
+            ended_ms: 2,
+        }
+    }
+
+    #[test]
+    fn a_database_from_before_proof_migrates_and_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [(MIGRATIONS.len() - 1) as i64],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, worktree_path, \
+                 base_sha, config_json, started_ms, nudges, check_failures, created_count) \
+                 VALUES ('A', 1, 'old', 'b', '/w', 's', '{}', 1, 0, 0, 0);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        let r = db.last_run("A", 1).unwrap().unwrap();
+        assert_eq!(
+            (r.proof_rounds, r.proof_agent_id, r.proved_sha),
+            (0, None, None)
+        );
+        assert!(db.last_proof("A", 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn proof_fields_and_proofs_round_trip() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let run = db.insert_run(&run_for("A", 1, "ag")).unwrap();
+        db.set_proof_agent("A", 1, Some("pv-1")).unwrap();
+        assert_eq!(
+            db.run_by_proof_agent("pv-1").unwrap().unwrap().agent_id,
+            "ag"
+        );
+        db.set_proved_sha(run, Some("abc")).unwrap();
+        let mut r = db.active_run("A", 1).unwrap().unwrap();
+        assert_eq!(r.proved_sha.as_deref(), Some("abc"));
+        r.proof_rounds = 2;
+        db.update_run(&r).unwrap();
+        assert_eq!(db.active_run("A", 1).unwrap().unwrap().proof_rounds, 2);
+        assert!(db.proving_runs("A").unwrap().is_empty());
+        db.conn
+            .execute(
+                "UPDATE tickets SET state = 'review', sub_status = 'proving'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(db.proving_runs("A").unwrap().len(), 1);
+        let new = a_proof(1, CriterionResult::Proved);
+        let id = db.add_proof(&new).unwrap();
+        let got = db.last_proof("A", 1).unwrap().unwrap();
+        assert_eq!((got.id, &got.report), (id, &new.report));
+        assert_eq!(got.dir, new.dir);
+        db.delete_ticket("A", 1, 9).unwrap();
+        assert!(db.run_by_proof_agent("pv-1").unwrap().is_none());
+        assert!(db.last_proof("A", 1).unwrap().is_some(), "proofs stay");
+    }
+
+    #[test]
+    fn open_looks_uses_the_last_proof_and_drops_a_looked_at_one() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.add_proof(&a_proof(1, CriterionResult::NeedsYou))
+            .unwrap();
+        db.add_proof(&a_proof(1, CriterionResult::Proved)).unwrap();
+        db.add_proof(&a_proof(2, CriterionResult::Proved)).unwrap();
+        let second = db
+            .add_proof(&a_proof(2, CriterionResult::NeedsMac))
+            .unwrap();
+        let open: Vec<i64> = db.open_looks("A").unwrap().iter().map(|p| p.id).collect();
+        assert_eq!(open, [second]);
+        db.set_looked(second, 0, 5).unwrap();
+        assert!(db.open_looks("A").unwrap().is_empty());
+        assert!(db.set_looked(second, 3, 5).is_err());
     }
 
     #[test]
@@ -2336,6 +2680,9 @@ mod tests {
             submitted_sha: None,
             recoveries: Default::default(),
             level_scale: hmux_core::must_ask::LEVEL_SCALE,
+            proof_agent_id: None,
+            proof_rounds: 0,
+            proved_sha: None,
         };
         run.id = db.insert_run(&run).unwrap();
         assert_eq!(db.active_run("A", 1).unwrap().unwrap(), run);

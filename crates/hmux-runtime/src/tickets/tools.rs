@@ -1840,6 +1840,22 @@ impl TicketTools for TicketEngine {
         res
     }
 
+    fn is_proof_agent(&self, agent_id: &str) -> bool {
+        self.is_proof_tab(agent_id)
+    }
+
+    fn proof_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
+        let res = self.proof_tool(agent_id, tool, args);
+        if let Err(e) = &res {
+            eventlog::log(format!("proof tool {tool} failed ({} bytes)", e.len()));
+        }
+        res
+    }
+
+    fn proof_allowed_tools(&self, agent_id: &str) -> Vec<String> {
+        self.proof_tools_allowed(agent_id)
+    }
+
     fn reviewer_allowed_tools(&self, agent_id: &str) -> Vec<String> {
         let Ok(Some(run)) = self.with_db(|db| db.run_by_review_agent(agent_id)) else {
             return Vec::new();

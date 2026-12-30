@@ -50,6 +50,8 @@ pub fn auto_plan_prompt() -> String {
 pub const EXECUTE_PLAN_PROMPT: &str = include_str!("prompts/execute_plan.md");
 
 /// The merger agent's instructions.
+pub const DEFAULT_PROOF: &str = include_str!("prompts/proof.md");
+
 pub const DEFAULT_MERGER: &str = include_str!("prompts/merger.md");
 
 /// [`EXECUTE_PLAN_PROMPT`] with what levels 10 and 11 mean filled in.
@@ -1016,6 +1018,13 @@ mod tests {
         );
         assert!(out.contains("Notes from previous attempts or reviewers:"));
         assert!(!out.contains("{{plan_block}}"));
+    }
+
+    #[test]
+    fn proof_prompt_names_its_tools() {
+        for tool in ["proof_start", "proof_try", "proof_submit"] {
+            assert!(DEFAULT_PROOF.contains(tool), "{tool}");
+        }
     }
 
     #[test]

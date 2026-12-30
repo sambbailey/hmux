@@ -2380,6 +2380,9 @@ fn reconcile_skips_ticket_started_concurrently() {
         submitted_sha: None,
         recoveries: Default::default(),
         level_scale: hmux_core::must_ask::LEVEL_SCALE,
+        proof_agent_id: None,
+        proof_rounds: 0,
+        proved_sha: None,
     };
     e.eng.with_db(|db| db.insert_run(&run)).unwrap();
     drop(guard);
@@ -4486,6 +4489,8 @@ fn limit_tick_is_quiet_when_nothing_changed() {
     assert_eq!(e.host.calls().len(), before);
 }
 
+#[path = "proof_agent_tests.rs"]
+mod proof_agent_tests;
 #[path = "trigger_tests.rs"]
 mod trigger_tests;
 
