@@ -3,7 +3,7 @@ import { BgTaskDto } from './api.service';
 import { BgTasks, bgElapsed, bgLabel, bgMenuList, bgRunning } from './bg-tasks';
 
 /**
- * "2 in background ⌄" in a Claude tab's status line: the tab's background
+ * "2 in background ⌄" (or "1 finished ⌄" once nothing runs) in a Claude tab's status line: the tab's background
  * tasks, running first, recently ended ones faded below. Picking one opens it.
  */
 @Component({
@@ -14,7 +14,7 @@ import { BgTasks, bgElapsed, bgLabel, bgMenuList, bgRunning } from './bg-tasks';
     @if (list().length) {
       <button type="button" class="pill" [attr.aria-expanded]="open()" aria-haspopup="menu" (click)="open.set(!open())">
         <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 4.5l3.5 3.5L3 11.5M8.5 12H13" /></svg>
-        {{ running() ? running() + ' in background' : 'background' }}
+        {{ running() ? running() + ' in background' : list().length + ' finished' }}
         <span class="chev" aria-hidden="true">⌄</span>
       </button>
       @if (open()) {

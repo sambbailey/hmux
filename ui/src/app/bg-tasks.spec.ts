@@ -211,6 +211,17 @@ describe('BgTasksMenuComponent', () => {
     expect((f.nativeElement as HTMLElement).querySelector('button')).toBeNull();
   });
 
+  it('says how many finished once nothing runs', async () => {
+    const t = api({ acpBgTasks: vi.fn().mockResolvedValue([task({ state: 'done', endedMs: Date.now() })]) });
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: t.a }] });
+    await TestBed.inject(BgTasks).refresh('a1');
+    const f = TestBed.createComponent(MenuHost);
+    await flush(f);
+    const pill = (f.nativeElement as HTMLElement).querySelector('button')!;
+    expect(pill.textContent).toContain('1 finished');
+    expect(pill.textContent).not.toContain('background');
+  });
+
   it('shows the running count and opens a picked task', async () => {
     const t = api({ acpBgTasks: vi.fn().mockResolvedValue([task(), task({ id: 'k2', command: 'cargo test' })]) });
     TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: t.a }] });
