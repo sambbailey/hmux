@@ -20,6 +20,7 @@ pub mod overview;
 pub mod plan;
 pub mod prompt;
 pub mod proof;
+pub mod proof_browser;
 pub mod proof_diff;
 pub mod proof_env;
 pub mod reconcile;
