@@ -1,4 +1,5 @@
 /** The message box's text field, for specs: what a textarea's `value` and `input` were. */
+import { redo, undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 
 export function boxField(root: ParentNode) {
@@ -25,6 +26,8 @@ export function boxField(root: ParentNode) {
     select(from: number, to = from) {
       view().dispatch({ selection: { anchor: from, head: to } });
     },
+    undo: () => undo(view()),
+    redo: () => redo(view()),
   };
 }
 
