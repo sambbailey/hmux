@@ -24,7 +24,7 @@ function fixture(versionsWithBuild, newestWithout) {
     const pkg = join(root, 'pkg', name);
     mkdirSync(join(pkg, 'scripts'), { recursive: true });
     mkdirSync(join(pkg, 'crates/hmux-daemon/src/service'), { recursive: true });
-    for (const f of ['hmux-daemon', 'hmux-hook']) {
+    for (const f of ['hmux-daemon', 'hmux-hook', 'hmux-cli']) {
       writeFileSync(join(pkg, f), `#!/bin/sh\n[ "$1" = token-path ] && echo "$HOME/token-${ver}"\nexit 0\n`);
       chmodSync(join(pkg, f), 0o755);
     }
@@ -60,7 +60,8 @@ test('installs the newest release that has a build for this host', { skip: !targ
   const r = run(fx);
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.match(r.stdout, /hmux-daemon-0\.4\.7-/);
-  assert.ok(existsSync(join(r.bin, 'hmux-daemon')) && existsSync(join(r.bin, 'hmux-hook')));
+  // hmux-cli is what the daemon links as the agents' `hmux`.
+  for (const f of ['hmux-daemon', 'hmux-hook', 'hmux-cli']) assert.ok(existsSync(join(r.bin, f)), f);
   assert.match(r.stdout, /token file: .*token-0\.4\.7/);
 });
 
@@ -86,4 +87,12 @@ test('no build for this host says so', { skip: !target }, () => {
   const r = run(fx);
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /no hmux-daemon build for/);
+});
+
+test('the release tarball carries every binary the installer installs', () => {
+  const installed = readFileSync(join(here, 'install-daemon.sh'), 'utf8').match(/^for b in (.+); do$/m)[1].split(' ');
+  assert.ok(installed.includes('hmux-cli'), installed.join(' '));
+  const workflow = readFileSync(join(here, '../.github/workflows/release-daemon.yml'), 'utf8');
+  const copy = workflow.split('\n').find((l) => l.trim().startsWith('cp "target/$TARGET/release/'));
+  for (const b of installed) assert.ok(copy.includes(`/release/${b}"`), `${b} is not packaged`);
 });

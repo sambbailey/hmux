@@ -43,6 +43,9 @@ Linux turns on *linger* so it runs at boot without anyone logged in (if that nee
 root it tells you the `sudo loginctl enable-linger` line to run). It finishes by
 printing the path of the token file.
 
+Agents and terminals on the server have the `hmux` command (`hmux full-run`,
+`hmux term`): the daemon links it to the installed `hmux-cli`.
+
 Requirements: `tmux` (agents run in it), `git`, and the agent CLIs you use.
 
 ## Connect from the app
