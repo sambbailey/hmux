@@ -119,6 +119,12 @@ impl AcpRuntime {
             if s.request.is_some_and(|n| replayed.contains(&n)) {
                 continue;
             }
+            if let Some(Origin::Agent(n)) = Origin::parse(&s.origin) {
+                // Answered meanwhile: it must not reach the agent again.
+                if self.open_ask(agent_id, n).is_none() && s.sent {
+                    continue;
+                }
+            }
             tab.next_queued_id += 1;
             let id = tab.next_queued_id;
             if s.held || s.sent {
@@ -135,6 +141,7 @@ impl AcpRuntime {
                     origin: Origin::parse(&s.origin).unwrap_or_default(),
                     sent: false,
                     request: s.request,
+                    why: None,
                 },
             );
             at += 1;
@@ -153,6 +160,7 @@ impl AcpRuntime {
                     origin: std::mem::take(&mut tab.queued_origin),
                     sent: false,
                     request: None,
+                    why: None,
                 });
             }
         }

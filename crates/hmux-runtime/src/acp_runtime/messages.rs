@@ -485,6 +485,11 @@ impl AcpRuntime {
                     self.send_prompt(agent_id, tab, "/compact".to_string(), Vec::new());
                     return;
                 }
+                if hold {
+                    self.drop_asked(agent_id, tab, "it was stopped before it finished");
+                } else if !tab.owner_stopped && self.chase_asked(agent_id, tab) {
+                    return;
+                }
                 let last = own_turn::last_text(tab);
                 // The turn ends here (nothing queued or owed continues it): tell the board.
                 let top = tab.parent.is_none();

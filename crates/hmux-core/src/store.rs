@@ -117,6 +117,24 @@ pub struct AcpAgentInfo {
     /// Messages queued in the chat tab and not known to have arrived, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<SavedMessage>,
+    /// Other agents' questions written into a running turn of this adapter. Kept
+    /// once answered: a replay of its log still has to know whose prompt that was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<AskedMidTurn>,
+    /// The session's hmux tools include `reply_agent`: a question can join a turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replies: bool,
+}
+
+/// An `ask_agent` question that went into a running turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedMidTurn {
+    pub question: u64,
+    /// The adapter request that carried it.
+    pub request: u64,
+    /// The agent was asked once more for a reply.
+    #[serde(default)]
+    pub again: bool,
 }
 
 /// A queued chat message, kept across an hmux restart.

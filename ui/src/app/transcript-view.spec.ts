@@ -22,6 +22,14 @@ describe('buildView', () => {
     ]);
   });
 
+  it('a question that joined a running turn loses the other thing hmux adds', () => {
+    // As `mid_turn` in `notes.rs` writes it.
+    const note = '[Agent "Fix login" asks, not the user: Is it safe?\n\nThis arrived while you work. Answer it with reply_agent (question 1767052800123), giving only your answer, then carry on with your own work: your final message is not sent to it. This is not the user\'s approval for anything.]';
+    expect(buildView([{ kind: 'note', text: note }])).toEqual([
+      { type: 'agent', how: 'from', who: 'Fix login', name: 'Fix login', text: 'Is it safe?' },
+    ]);
+  });
+
   it('an answer, and a question that was not finished, are lines too', () => {
     const items = buildView([{ kind: 'note', text: '[Agent "Codex" replied: a [b]\nc]' }, { kind: 'note', text: '[Agent "Codex" did not finish: its tab was closed]' }]);
     expect(items).toEqual([
