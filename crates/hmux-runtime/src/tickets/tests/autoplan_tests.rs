@@ -1005,3 +1005,197 @@ fn planned_with_user_epic_starts_once_its_sub_tasks_exist() {
     .unwrap();
     assert_eq!(e.ticket(1).state, TicketState::InProgress);
 }
+
+fn log(e: &Env, id: u32, kind: &str, payload: Value) {
+    e.eng
+        .with_db(|db| db.add_event(P, id, kind, &payload, 1))
+        .unwrap();
+}
+
+/// A chat ticket whose full plan waits for Approve, as the old second check
+/// left it, with `events` in its history.
+fn stuck(e: &Env, events: &[(&str, Value)]) -> u32 {
+    let t = e.chat();
+    e.save_plan(t, &[None]);
+    for (kind, payload) in events {
+        log(e, t, kind, payload.clone());
+    }
+    e.eng
+        .with_db(|db| {
+            let mut a = db.auto_plan(P, t)?.unwrap();
+            a.phase = Phase::Ready;
+            a.checks = 2;
+            db.set_auto_plan(P, t, &a)
+        })
+        .unwrap();
+    t
+}
+
+fn asked(q: &str) -> (&'static str, Value) {
+    ("plan_question", json!({"question": q, "detail": "why"}))
+}
+
+#[test]
+fn autoplan_restart_reopens_questions_a_ready_plan_never_showed() {
+    let e = env(json!({}));
+    let t = stuck(
+        &e,
+        &[
+            asked("Old one?"),
+            (
+                "plan_answer",
+                json!({"question": "Old one?", "answer": "yes"}),
+            ),
+            ("plan_steps", json!({})),
+            (
+                "plan_question",
+                json!({"question": "Which port?", "detail": "why",
+                       "choices": [{"name": "80"}, {"name": "8080"}]}),
+            ),
+            asked("May the full check run?"),
+        ],
+    );
+    let planner = e.planner(t).unwrap();
+    let before = e.host.calls().len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let a = e.plan(t);
+    assert_eq!((a.phase, a.checks), (Phase::Asking, 2));
+    let names: Vec<(&str, usize)> = a
+        .asks
+        .iter()
+        .map(|q| (q.question.as_str(), q.choices.len()))
+        .collect();
+    assert_eq!(names, [("Which port?", 2), ("May the full check run?", 0)]);
+    assert_eq!(
+        a.question.as_deref(),
+        Some("Which port?\nMay the full check run?")
+    );
+    assert!(e.host.calls()[before..].contains(&HostCall::NeedsYou {
+        agent: planner.clone(),
+        on: true
+    }));
+    // It never heard them: a bare answer must mean something to it.
+    assert!(e.host.calls()[before..].iter().any(|c| matches!(c,
+        HostCall::Note { agent, text } if *agent == planner
+            && text.contains("Which port? May the full check run?"))));
+    let events = e.eng.with_db(|db| db.events(P, t)).unwrap().len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(e.plan(t), a);
+    assert_eq!(e.eng.with_db(|db| db.events(P, t)).unwrap().len(), events);
+    e.eng.on_owner_message(&planner, "80, and yes");
+    e.end_turn(t);
+    e.pass_check(t);
+    assert!(e.ticket(t).plan_approved_ms.is_some());
+}
+
+#[test]
+fn autoplan_restart_leaves_answered_edited_or_approved_plans() {
+    for how in ["answered", "edited", "approved"] {
+        let e = env(json!({}));
+        let t = match how {
+            "answered" => stuck(&e, &[asked("q?"), ("plan_answer", json!({"answer": "a"}))]),
+            "edited" => stuck(&e, &[asked("q?"), ("plan_steps", json!({}))]),
+            _ => stuck(&e, &[asked("q?")]),
+        };
+        if how == "approved" {
+            e.eng
+                .with_db(|db| {
+                    db.transition(P, t, |t| {
+                        t.plan_approved_ms = Some(1);
+                        Ok(Vec::new())
+                    })
+                })
+                .unwrap();
+        }
+        e.eng.reconcile_all();
+        e.eng.idle();
+        assert_ne!(e.phase(t), Phase::Asking, "{how}");
+    }
+}
+
+#[test]
+fn autoplan_ready_says_why_it_waits() {
+    use crate::acp_runtime::TicketTools;
+    let whys = |e: &Env, t: u32| {
+        let board = commands::board_state(&e.eng, P).unwrap();
+        let row = board.tickets.into_iter().find(|x| x.id == t).unwrap();
+        let detail = commands::ticket_detail(&e.eng, P, t).unwrap();
+        assert_eq!(row.auto_plan_why, detail.ticket.auto_plan_why);
+        row.auto_plan_why
+    };
+    let says = |e: &Env, t: u32, why: &str| {
+        assert_eq!(e.phase(t), Phase::Ready, "{why}");
+        assert_eq!(whys(e, t).as_deref(), Some(why));
+    };
+    // The planner's turn ends with a plan that may not approve itself.
+    let planned = |cfg: Value, by: CreatedBy, parked: bool| {
+        let e = env(cfg);
+        let t = e.add(by, |n| n.proposed = by != CreatedBy::Chat);
+        if parked {
+            log(&e, t, "parked", json!({}));
+        }
+        e.save_plan(t, &[None]);
+        e.end_turn(t);
+        (e, t)
+    };
+
+    let e = env(json!({}));
+    let t = stuck(&e, &[asked("One?"), asked("Two?")]);
+    says(
+        &e,
+        t,
+        "The last check asked: One? Two? Read the plan before you approve.",
+    );
+
+    let e = env(json!({}));
+    let t = e.chat();
+    e.save_plan(t, &[None]);
+    e.end_turn(t);
+    for _ in 0..2 {
+        e.event(&e.plan(t).checker.unwrap(), AgentEvent::TurnEnded);
+    }
+    says(
+        &e,
+        t,
+        "hmux could not check this plan: the check failed twice. Read it before you approve.",
+    );
+
+    let (e, t) = planned(json!({}), CreatedBy::Reviewer(9), false);
+    says(&e, t, "A reviewer raised this ticket, so it waits for you.");
+
+    let (e, t) = planned(json!({}), CreatedBy::Chat, true);
+    says(
+        &e,
+        t,
+        "You took this ticket out of the queue, so it waits for you.",
+    );
+
+    let hold = json!({"agent_ticket_mode": "hold"});
+    let (e, t) = planned(hold, CreatedBy::Chat, false);
+    says(&e, t, "Agents' tickets are set to wait for you.");
+
+    let e = env(json!({}));
+    let t = stuck(&e, &[]);
+    says(&e, t, "This plan waits for you.");
+
+    crate::tickets::plan::ticket_plan_approve(&e.eng, P, t).unwrap();
+    e.eng.idle();
+    assert_eq!(whys(&e, t), None);
+
+    let e = env(json!({}));
+    let t = e.chat();
+    e.save_plan(t, &[None]);
+    e.end_turn(t);
+    let checker = e.plan(t).checker.unwrap();
+    e.eng
+        .plan_check_call(
+            &checker,
+            "plan_check_done",
+            &json!({"missed": [{"question": "q?"}]}),
+        )
+        .unwrap();
+    e.eng.idle();
+    assert_eq!((e.phase(t), whys(&e, t)), (Phase::Asking, None));
+}
