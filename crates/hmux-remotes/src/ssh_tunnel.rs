@@ -566,17 +566,25 @@ mod tests {
     /// `exited` can end up waiting for someone who wants the status.
     #[test]
     fn the_status_is_free_while_a_tunnel_is_checked() {
-        struct Asks(Arc<Mutex<Status>>);
+        /// Only the supervisor may lock the status while it runs: the checks
+        /// would also catch this test holding it. They count the looks once up.
+        struct Asks(Arc<Mutex<Status>>, Arc<AtomicUsize>);
         impl Proc for Asks {
             fn exited(&mut self) -> bool {
-                assert!(self.0.try_lock().is_ok(), "locked while asking the process");
+                let now = self.0.try_lock().map(|s| *s);
+                assert!(now.is_ok(), "locked while asking the process");
+                if matches!(now, Ok(Status::Up)) {
+                    self.1.fetch_add(1, Ordering::SeqCst);
+                }
                 false
             }
             fn kill(&mut self) {}
         }
         let status = Arc::new(Mutex::new(Status::Connecting));
-        let (at_spawn, at_probe) = (status.clone(), status.clone());
-        let spawn: Spawn = Arc::new(move |_| Ok(Box::new(Asks(at_spawn.clone())) as Box<dyn Proc>));
+        let looks = Arc::new(AtomicUsize::new(0));
+        let (at_spawn, at_probe, seen) = (status.clone(), status.clone(), looks.clone());
+        let spawn: Spawn =
+            Arc::new(move |_| Ok(Box::new(Asks(at_spawn.clone(), seen.clone())) as Box<dyn Proc>));
         let probe: Probe = Arc::new(move |_| {
             assert!(at_probe.try_lock().is_ok(), "locked while probing");
             true
@@ -588,7 +596,8 @@ mod tests {
             std::thread::spawn(move || supervise(&[], &spawn, &probe, 1, ms(5), ms(5), &st, &sp));
         // Waits for what must happen are long: they are there to catch a hang, not load.
         let end = std::time::Instant::now() + Duration::from_secs(60);
-        while *status.lock().unwrap() != Status::Up && !t.is_finished() {
+        // Up, and looked at again since.
+        while looks.load(Ordering::SeqCst) < 2 && !t.is_finished() {
             assert!(std::time::Instant::now() < end, "never up");
             std::thread::sleep(ms(5));
         }
