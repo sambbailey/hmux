@@ -116,8 +116,8 @@ pub struct BoardConfig {
     pub agent_ticket_mode: AgentTicketMode,
     pub max_created_per_run: u32,
     pub max_nudges: u32,
-    /// Questions and plan changes the agent rates at or below this level (1 to
-    /// 10) are its own to decide. Level 10 always goes to the owner.
+    /// Questions and plan changes the agent rates at or below this level (0 to
+    /// 10) are its own to decide. Level 11 (must ask) always goes to the owner.
     pub agents_decide_up_to: u32,
     pub ask_timeout_secs: u64,
     /// Seconds a chat tab's asking board tool waits for the owner's Allow.
@@ -132,7 +132,8 @@ pub struct BoardConfig {
     /// Uncommitted edits in the checkout to a file the merge changes are
     /// combined with it; off, the merge waits for them.
     pub combine_local_edits: bool,
-    /// Tickets run and merge with nobody stepping in: agents decide up to 9,
+    /// Tickets run and merge with nobody stepping in: agents decide up to at
+    /// least 9,
     /// the reviewer is on and merges, and a restart resumes. Read live; what
     /// is saved keeps its own values (see `resolved`).
     pub unattended: bool,
@@ -300,7 +301,7 @@ impl BoardConfig {
     /// The settings in force: with `unattended` on, it lays over what is saved.
     pub fn resolved(mut self) -> BoardConfig {
         if self.unattended {
-            self.agents_decide_up_to = 9;
+            self.agents_decide_up_to = self.agents_decide_up_to.max(9);
             self.reviewer_enabled = true;
             self.reviewer_auto_merge = true;
             self.on_restart = OnRestart::AutoResume;
@@ -308,10 +309,11 @@ impl BoardConfig {
         self
     }
 
-    /// The highest level the merger settles itself.
+    /// The highest level the merger settles itself. Its scale stops at 10, which
+    /// always goes to the owner, so "Same as agents" is at most 9.
     pub fn merger_limit(&self) -> u32 {
         self.merger_decides_up_to
-            .unwrap_or(self.agents_decide_up_to)
+            .unwrap_or_else(|| self.agents_decide_up_to.min(9))
     }
 
     /// Every merger key (and `unattended`) is read live: a change reaches tickets already running.
@@ -407,10 +409,10 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
     if c.check_timeout_secs < 1 {
         bad("check_timeout_secs", "must be at least 1");
     }
-    if c.agents_decide_up_to > 9 {
+    if c.agents_decide_up_to > 10 {
         bad(
             "agents_decide_up_to",
-            "must be 0 to 9; level 10 always asks you",
+            "must be 0 to 10; must-ask questions (level 11) always come to you",
         );
     }
     if c.unattended && c.check_command.trim().is_empty() {
@@ -618,6 +620,11 @@ mod tests {
         // Off changes nothing.
         let off = BoardConfig::default();
         assert_eq!(off.clone().resolved(), off);
+        let ten = BoardConfig {
+            agents_decide_up_to: 10,
+            ..saved
+        };
+        assert_eq!(ten.resolved().agents_decide_up_to, 10);
     }
 
     #[test]
@@ -875,14 +882,16 @@ mod tests {
     }
 
     #[test]
-    fn agents_decide_up_to_six_and_never_ten() {
+    fn agents_decide_up_to_takes_0_to_10() {
         assert_eq!(BoardConfig::default().agents_decide_up_to, 6);
         let at = |n| BoardConfig {
             agents_decide_up_to: n,
             ..Default::default()
         };
-        assert!(validate(&at(0)).is_ok() && validate(&at(9)).is_ok());
-        let errs = validate(&at(10)).unwrap_err();
+        for n in [0, 9, 10] {
+            assert!(validate(&at(n)).is_ok(), "{n}");
+        }
+        let errs = validate(&at(11)).unwrap_err();
         assert_eq!(errs[0].0, "agents_decide_up_to");
     }
 

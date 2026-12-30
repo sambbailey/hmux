@@ -17,7 +17,7 @@ export const APPROVED_TEXT = 'Approved. Go ahead.';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [AskDesignsComponent],
   template: `
-    <div class="lbl"><span class="dot" aria-hidden="true"></span>Needs you</div>
+    <div class="lbl"><span class="dot" aria-hidden="true"></span>@if (mustAsk(); as m) {Must ask <span class="why">{{ m }}</span>} @else {Needs you}</div>
     <div class="q">{{ question() }}</div>
     @if (detail(); as d) {
       <details class="more"><summary>Details</summary><div class="detail">{{ d }}</div></details>
@@ -58,6 +58,7 @@ export const APPROVED_TEXT = 'Approved. Go ahead.';
     :host { display: flex; flex-direction: column; gap: 8px; }
     .lbl { display: flex; align-items: center; gap: 6px; color: var(--st-needs-you); font-size: calc(11.5px * var(--text-scale, 1)); font-weight: 500; }
     .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); }
+    .why { color: var(--text-3); font-weight: 400; }
     .q { color: var(--text); font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
     .more { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .more summary { color: var(--text-3); cursor: default; }
@@ -85,6 +86,8 @@ export const APPROVED_TEXT = 'Approved. Go ahead.';
 })
 export class NeedsYouComponent {
   readonly question = input.required<string>();
+  /** The label of why it must reach the owner. */
+  readonly mustAsk = input<string | null>(null);
   readonly detail = input<string | null>(null);
   /** A path the question is about; shows an Open button. */
   readonly file = input<string | null>(null);

@@ -203,6 +203,9 @@ pub struct BoardConfigDto {
     pub effective: Value,
     /// Keys set at this level (the rest are inherited).
     pub overridden: Vec<String>,
+    /// Which questions always come to the owner, to show under the setting.
+    #[serde(rename = "mustAskNote")]
+    pub must_ask_note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -964,6 +967,9 @@ pub struct OpenAskDto {
     pub file: Option<String>,
     pub approval: bool,
     pub options: Vec<AskOption>,
+    /// The label of why it must reach the owner.
+    #[serde(rename = "mustAsk")]
+    pub must_ask: Option<String>,
 }
 
 /// The file an agent's question points at, as an absolute path inside the
@@ -1153,6 +1159,8 @@ pub struct OwnerAsk {
     /// Approving it also changes the plan.
     pub plan_change: bool,
     pub options: Vec<AskOption>,
+    /// The label of why it must reach the owner.
+    pub must_ask: Option<String>,
 }
 
 /// What the owner answers an [`OwnerAsk`] with.
@@ -1205,6 +1213,7 @@ fn ask_of(db: &Db, project: &str, t: &Ticket) -> Result<Option<(OwnerAsk, bool)>
         options: (e.payload.get("options"))
             .and_then(|o| serde_json::from_value(o.clone()).ok())
             .unwrap_or_default(),
+        must_ask: text("must_ask_label"),
     };
     Ok(Some((ask, flag("lead"))))
 }
@@ -1292,6 +1301,7 @@ pub fn ticket_open_ask(eng: &TicketEngine, agent_id: &str) -> Result<Option<Open
                 detail: a.detail,
                 file: a.file,
                 options: a.options,
+                must_ask: a.must_ask,
                 // A plan change has its own card there.
                 approval: a.approval && !a.plan_change,
             }),
@@ -1551,6 +1561,7 @@ pub fn board_config_get(eng: &TicketEngine, project: Option<&str>) -> Result<Boa
         Ok(BoardConfigDto {
             effective: serde_json::to_value(cfg)?,
             overridden: config::overridden_keys(raw.as_ref()),
+            must_ask_note: hmux_core::must_ask::settings_note(),
         })
     })
 }

@@ -68,3 +68,15 @@ describe('NeedsYouComponent', () => {
     expect(t.all('.btn').map((b) => b.textContent!.trim())).toEqual(['Answer']);
   });
 });
+
+describe('NeedsYouComponent must ask', () => {
+  it('says Must ask and why', async () => {
+    const t = await setup({ mustAsk: 'Interrupts you' });
+    expect(t.el.querySelector('.lbl')!.textContent!.trim()).toBe('Must ask Interrupts you');
+  });
+
+  it('says Needs you without a reason', async () => {
+    const t = await setup({});
+    expect(t.el.querySelector('.lbl')!.textContent!.trim()).toBe('Needs you');
+  });
+});

@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use hmux_core::ipc::{self, Request, PROTOCOL_VERSION};
+use hmux_core::must_ask::{self, LEVEL_SCALE, REASONS};
 use serde_json::{json, Value};
 
 use crate::beat::{self, Beating};
@@ -75,7 +76,17 @@ fn team_tools() -> Vec<Value> {
 /// How far a question or plan change is the owner's to settle. The owner sets
 /// the level up to which agents decide for themselves.
 fn level_prop() -> Value {
-    json!({"type": "integer", "minimum": 1, "maximum": 10, "description": "How much this is the owner's call. 1-3: routine detail. 4-6: choosing between approaches with the same result, or how to check the work. 7-8: a small visible behaviour change, or unclear acceptance criteria. 9: changes the approved mock, scope or acceptance criteria. 10: could lose data, spends money, publishes something, or needs a password or secret. Level 10 is only for: pushing, releasing or publishing; spending money; deleting data outside your own worktree; accepting a security or privacy risk. Picking between mocks is at most 9. Rate it honestly; the reviewer sees it. If unsure between two, pick the higher."})
+    let description = format!(
+        "How much this is the owner's call. {} Rate it honestly; the reviewer sees it. If unsure between two, pick the higher.",
+        must_ask::scale_text()
+    );
+    json!({"type": "integer", "minimum": 1, "maximum": LEVEL_SCALE, "description": description})
+}
+
+/// Why an 11 must reach the owner.
+fn must_ask_prop() -> Value {
+    let keys: Vec<&str> = REASONS.iter().map(|r| r.key).collect();
+    json!({"type": "string", "enum": keys, "description": format!("Needed when level is {LEVEL_SCALE}: why this must reach the owner. An {LEVEL_SCALE} without one is refused.")})
 }
 
 /// The tools an agent building from an approved plan gets (feature `planned`).
@@ -97,6 +108,7 @@ fn planned_tools() -> Vec<Value> {
                 "n": {"type": "integer", "description": "The step's number."},
                 "reason": {"type": "string", "description": "Why the step must change."},
                 "level": level_prop(),
+                "must_ask_reason": must_ask_prop(),
                 "title": {"type": "string", "description": "The new title (optional)."},
                 "files": paths("The step's files, project-relative (optional)."),
                 "new_files": paths("The files the step creates (optional)."),
@@ -140,7 +152,8 @@ fn ticket_tools() -> Vec<Value> {
                 "question": {"type": "string", "description": "One short line, e.g. \"Approve the tab-strip mock?\". No background here."},
                 "detail": {"type": "string", "description": "Optional background, shown folded away under Details."},
                 "level": level_prop(),
-                "decision": {"type": "string", "description": "What you would do if it were yours to decide, and why, in one or two sentences. Needed unless the level is 10."},
+                "must_ask_reason": must_ask_prop(),
+                "decision": {"type": "string", "description": "What you would do if it were yours to decide, and why, in one or two sentences. Needed unless the level is 11."},
                 "file": {"type": "string", "description": "Optional path to a file the question is about (a mock, a doc); the user gets an Open button."},
                 "approval": {"type": "boolean", "description": "True when the user is approving something: shows Approve / Request changes instead of a text box."},
                 "options": {"type": "array", "minItems": 2, "maxItems": 6, "description": "The designs to pick from. The user sees each picture with a Pick button; picking sends its name as the answer.", "items": {"type": "object", "properties": {
@@ -876,6 +889,11 @@ fn request_for(prefix: &str, agent_id: &str, token: &str, name: &str, args: &Val
     let mut args = args.clone();
     if let Some(o) = args.as_object_mut() {
         o.insert("token".into(), json!(token));
+        // A server from an older build never sends this, so hmux knows its
+        // tab reads 10 the old way. Set here so the agent cannot.
+        if matches!(name, "ticket_ask" | "ticket_plan_change") {
+            o.insert("level_scale".into(), json!(LEVEL_SCALE));
+        }
     }
     Request {
         v: PROTOCOL_VERSION,
@@ -1289,7 +1307,7 @@ mod tests {
             assert_eq!(level["type"], "integer", "{name}");
             assert_eq!(
                 (&level["minimum"], &level["maximum"]),
-                (&json!(1), &json!(10))
+                (&json!(1), &json!(LEVEL_SCALE))
             );
             let required = schema["required"].as_array().unwrap();
             assert!(required.contains(&json!("level")), "{name}");
@@ -1769,16 +1787,41 @@ mod tests {
     }
 
     #[test]
-    fn the_level_text_defines_10() {
-        let text = "Level 10 is only for: pushing, releasing or publishing; spending money; deleting data outside your own worktree; accepting a security or privacy risk. Picking between mocks is at most 9.";
+    fn the_level_text_comes_from_the_table() {
+        let text = must_ask::scale_text();
         let t = listed("lead", "tickets,planned");
         for name in ["ticket_ask", "ticket_plan_change"] {
             let schema = &t.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
             let level = schema["properties"]["level"]["description"]
                 .as_str()
                 .unwrap();
-            assert!(level.contains(text), "{name}: {level}");
+            assert!(level.contains(&text), "{name}: {level}");
         }
+    }
+
+    #[test]
+    fn must_ask_reason_lists_every_reason() {
+        let keys: Vec<Value> = REASONS.iter().map(|r| json!(r.key)).collect();
+        let t = listed("lead", "tickets,planned");
+        for name in ["ticket_ask", "ticket_plan_change"] {
+            let schema = &t.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+            let reason = &schema["properties"]["must_ask_reason"];
+            assert_eq!(reason["enum"], json!(keys), "{name}");
+            let required = schema["required"].as_array().unwrap();
+            assert!(!required.contains(&json!("must_ask_reason")), "{name}");
+        }
+    }
+
+    #[test]
+    fn questions_carry_the_level_scale() {
+        for name in ["ticket_ask", "ticket_plan_change"] {
+            for args in [json!({"level": 10}), json!({"level": 10, "level_scale": 3})] {
+                let req = request_for("ticket", "a", "t", name, &args);
+                assert_eq!(req.args["level_scale"], json!(LEVEL_SCALE), "{name}");
+            }
+        }
+        let req = request_for("ticket", "a", "t", "ticket_progress", &json!({}));
+        assert!(req.args.get("level_scale").is_none());
     }
 
     #[test]

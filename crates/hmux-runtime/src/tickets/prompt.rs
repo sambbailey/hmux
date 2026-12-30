@@ -43,8 +43,10 @@ pub const EXECUTE_PLAN_PROMPT: &str = include_str!("prompts/execute_plan.md");
 /// The merger agent's instructions.
 pub const DEFAULT_MERGER: &str = include_str!("prompts/merger.md");
 
-/// What level 10 means, in the level description and the plan prompt.
-pub const LEVEL_10: &str = "Level 10 is only for: pushing, releasing or publishing; spending money; deleting data outside your own worktree; accepting a security or privacy risk. Picking between mocks is at most 9.";
+/// [`EXECUTE_PLAN_PROMPT`] with what levels 10 and 11 mean filled in.
+pub fn execute_plan_prompt() -> String {
+    EXECUTE_PLAN_PROMPT.replace("{{must_ask}}", &hmux_core::must_ask::must_ask_text())
+}
 
 /// Opens the plan section of a planned ticket's reviewer prompt.
 pub const REVIEW_PLAN_PROMPT: &str = include_str!("prompts/review_plan.md");
@@ -103,7 +105,7 @@ pub fn execute_plan_block(design: &str, mock: Option<&Path>, steps: &[PlanStep])
     });
     format!(
         "\n{}{}{}\nThe plan:\n{}",
-        EXECUTE_PLAN_PROMPT.trim_end(),
+        execute_plan_prompt().trim_end(),
         design_text(design),
         mock,
         steps_text(steps, false)
@@ -151,7 +153,7 @@ pub fn epic_plan_block(
     if !mine.is_empty() {
         out.push_str(&format!(
             "\nYour own steps:\n{}\n{}",
-            EXECUTE_PLAN_PROMPT.trim_end(),
+            execute_plan_prompt().trim_end(),
             steps_text(&mine, false)
         ));
     }
@@ -193,6 +195,7 @@ pub fn review_decisions_block(
     let mut alone = String::new();
     let mut answered = String::new();
     let mut asked: Option<&serde_json::Value> = None;
+    let mut must_asks = false;
     for e in events {
         let p = &e.payload;
         let text = |k: &str| p[k].as_str().unwrap_or_default();
@@ -231,8 +234,15 @@ pub fn review_decisions_block(
                 } else {
                     "The owner"
                 };
+                let head = match q["must_ask_label"].as_str() {
+                    Some(label) => {
+                        must_asks = true;
+                        format!("Must ask ({label})")
+                    }
+                    None => "Asked".to_string(),
+                };
                 answered.push_str(&format!(
-                    "\n- Asked: {}\n",
+                    "\n- {head}: {}\n",
                     q["question"].as_str().unwrap_or_default()
                 ));
                 if let Some(d) = q["detail"].as_str().filter(|d| !d.is_empty()) {
@@ -245,10 +255,13 @@ pub fn review_decisions_block(
     }
     let mut out = String::new();
     if !alone.is_empty() {
-        out.push_str(&format!("\nThe agent settled these without asking the owner, rating each from 1 (routine) to 10 (the owner's call). Accept sound ones. Send back any that changes what the owner approved, or could lose data, spend money or publish something, and was rated too low. Send the ticket back if any of these should have been a 10.\n{alone}"));
+        out.push_str(&format!("\nThe agent settled these without asking the owner, rating each from 1 (routine) to 11 (must ask). Accept sound ones. Send back any that changes what the owner approved, or could lose data, spend money or publish something, and was rated too low. Send the ticket back if any of these should have been an 11.\n{alone}"));
     }
     if !answered.is_empty() {
         out.push_str(&format!("\nThe agent asked these and was answered. The owner's answers override the ticket and the plan where they differ.\n{answered}"));
+        if must_asks {
+            out.push_str("\nIf a must-ask reason does not fit its question, say so in your review; that alone is not a reason to send the ticket back.\n");
+        }
     }
     (!out.is_empty()).then_some(out)
 }
@@ -828,10 +841,8 @@ mod tests {
 
     #[test]
     fn executor_and_reviewer_prompts_name_their_tools() {
-        // The level-10 sentence names the agent's own worktree on purpose.
-        let execute = EXECUTE_PLAN_PROMPT.replace(LEVEL_10, "");
         for banned in ["superpowers", "subagent", "human partner", "worktree"] {
-            assert!(!execute.contains(banned), "{banned}");
+            assert!(!EXECUTE_PLAN_PROMPT.contains(banned), "{banned}");
             assert!(!REVIEW_PLAN_PROMPT.contains(banned), "{banned}");
         }
         assert!(EXECUTE_PLAN_PROMPT.contains("ticket_step_done"));
@@ -905,17 +916,57 @@ mod tests {
         };
         let out = review_decisions_block(&[ev], 1, None, false).unwrap();
         assert!(
-            out.contains("Send the ticket back if any of these should have been a 10."),
+            out.contains("Send the ticket back if any of these should have been an 11."),
             "{out}"
         );
     }
 
     #[test]
-    fn the_level_text_defines_10() {
+    fn the_reviewer_sees_why_it_was_a_must_ask() {
+        let label = hmux_core::must_ask::MustAsk::Interrupt.label();
+        let block = |must_ask: Option<&str>| {
+            let ev = |id, kind: &str, payload| EventRow {
+                id,
+                ticket_id: 1,
+                run_id: Some(1),
+                ms: 0,
+                kind: kind.into(),
+                payload,
+            };
+            let events = [
+                ev(
+                    1,
+                    "ask",
+                    serde_json::json!({"question": "quit it?", "level": 11, "must_ask_label": must_ask}),
+                ),
+                ev(2, "answer", serde_json::json!({"answer": "yes"})),
+            ];
+            review_decisions_block(&events, 1, None, false).unwrap()
+        };
+        let with = block(Some(label));
         assert!(
-            EXECUTE_PLAN_PROMPT.contains(LEVEL_10),
-            "{EXECUTE_PLAN_PROMPT}"
+            with.contains(&format!("- Must ask ({label}): quit it?")),
+            "{with}"
         );
+        assert!(with.contains("If a must-ask reason does not fit"), "{with}");
+        let without = block(None);
+        assert!(without.contains("- Asked: quit it?"), "{without}");
+        assert!(!without.contains("must-ask reason"), "{without}");
+        assert!(!without.contains("Must ask"), "{without}");
+    }
+
+    #[test]
+    fn the_plan_prompt_fills_the_must_ask_text() {
+        let text = hmux_core::must_ask::must_ask_text();
+        let filled = execute_plan_prompt();
+        assert!(filled.contains(&text), "{filled}");
+        assert!(!filled.contains("{{must_ask}}"));
+        let mut v = vars();
+        let block = execute_plan_block("Do it small.", None, &[step(1, "Add a")]);
+        v.extra.push(("plan_block".into(), block));
+        let whole = render(DEFAULT_PROMPT, &v);
+        assert!(whole.contains(&text), "{whole}");
+        assert!(!whole.contains("{{"), "{whole}");
     }
 
     #[test]

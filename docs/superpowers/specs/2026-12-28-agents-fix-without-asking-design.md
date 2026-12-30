@@ -2,6 +2,8 @@
 
 Approved by the owner on 2026-12-28, then changed the same day from a yes/no `needs_owner` flag to a level out of 10.
 
+**Changed on 2026-12-30:** levels now run 1 to 11, level 10 can be handed to agents, and level 11 (Must ask) always reaches the owner.
+
 **Why:** Ticket agents should run around the clock. T-2 stopped twice for the owner over ordinary fixes inside approved work: a file its step did not list, and a bug its own review found. T-1 stopped to ask whether it could run a headless browser.
 
 **Goal:** The agent stops only for decisions above a level the owner sets.
@@ -9,7 +11,7 @@ Approved by the owner on 2026-12-28, then changed the same day from a yes/no `ne
 ## Behaviour
 
 1. **Fix and keep going.** Bugs in the ticket's own work, review findings, unlisted files, wrong names and failing checks are not questions. The agent notes the fix in the step note, or in the review summary if the step is already done.
-2. **Levels.** `ticket_ask` and `ticket_plan_change` carry a `level` from 1 to 10. `ticket_ask` also carries `decision`: what the agent would do.
+2. **Levels.** `ticket_ask` and `ticket_plan_change` carry a `level` from 1 to 11. `ticket_ask` also carries `decision`: what the agent would do.
 
    | Level | Meaning |
    |---|---|
@@ -17,9 +19,12 @@ Approved by the owner on 2026-12-28, then changed the same day from a yes/no `ne
    | 4-6 | Choosing between approaches with the same result, or how to check the work |
    | 7-8 | Small visible behaviour change, or unclear acceptance criteria |
    | 9 | Changes the approved mock, scope or acceptance criteria |
-   | 10 | Could lose data, spends money, publishes something, or needs a password or secret |
+   | 10 | Changes on this Mac outside the worktree that the owner won't notice, can be undone and cost nothing |
+   | 11 | Must ask: anything that would interrupt the owner or could hurt them |
 
-3. **Setting.** Board settings, "Agents decide up to", default 6, from 0 (always ask) to 9. At or below it the call returns at once and the agent carries on. Above it the owner is asked, as today. Level 10 always asks, and so does a call with no level. The setting is read when the agent asks, so a change reaches tickets already running.
+   The reasons for an 11, and what each covers, are in `crates/hmux-core/src/must_ask.rs`. An 11 takes a `must_ask_reason`; without a valid one it is refused, no question is opened and the ticket is not blocked.
+
+3. **Setting.** Board settings, "Agents decide up to", default 6, from 0 (always ask) to 10. At or below it the call returns at once and the agent carries on. Above it the owner is asked, as today. Level 11 always asks, and so does a call with no level. A 10 from a tab, or a run, started before 2026-12-30's change goes to the owner, since 10 then meant data loss, money, publishing or a secret. The setting is read when the agent asks, so a change reaches tickets already running.
 4. **Record.** Each decision is logged on the ticket timeline with its level.
 5. **Reviewer.** Sees every decision and every step changed alone, with the step's original text. Accepts sound ones. Sends back work that was rated too low and changes what the owner approved.
 

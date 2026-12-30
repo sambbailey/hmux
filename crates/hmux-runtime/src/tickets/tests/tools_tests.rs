@@ -12,6 +12,7 @@ use crate::tickets::fake_host::{FakeHost, HostCall};
 use crate::tickets::git;
 use crate::tickets::machine::Input;
 use crate::tickets::{config, CreatedBy, NewTicket, Ticket, TicketState};
+use hmux_core::must_ask::{self, MustAsk, LEVEL_SCALE, OLD_LEVEL_SCALE, REASONS};
 
 const P: &str = "p";
 const AGENT: &str = "agent-1";
@@ -2463,14 +2464,14 @@ fn asks_cannot_be_decided_while_blocked() {
 }
 
 #[test]
-fn level_must_be_one_to_ten() {
+fn level_must_be_one_to_eleven() {
     let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
         return;
     };
-    for bad in [json!(0), json!(11), json!("high"), json!(2.5)] {
+    for bad in [json!(0), json!(12), json!("high"), json!(2.5)] {
         let args = json!({"question": "q?", "decision": "a", "level": bad});
         let err = call(&e, "ticket_ask", args).unwrap_err();
-        assert_eq!(err, "level must be a whole number from 1 to 10");
+        assert_eq!(err, "level must be a whole number from 1 to 11");
     }
 }
 
@@ -3297,4 +3298,160 @@ fn yes_typed_to_a_plan_change_leaves_it_open() {
     let a = one_ask(&e);
     assert!(answer_owner_ask(&e.eng, P, 1, a.ask_id, AskReply::Approve).unwrap());
     assert_eq!(ticket(&e, 1).plan[1].title, "New title");
+}
+
+const LEVEL_TOOLS: [&str; 2] = ["ticket_ask", "ticket_plan_change"];
+
+/// A question or a plan change, with `extra` laid over the arguments.
+fn rated(e: &Env, tool: &str, extra: Value) -> Result<String, String> {
+    let mut args = match tool {
+        "ticket_ask" => json!({"question": "q?", "decision": "a"}),
+        _ => json!({"n": 2, "reason": "r", "title": "New"}),
+    };
+    for (k, v) in extra.as_object().unwrap() {
+        args[k] = v.clone();
+    }
+    call(e, tool, args)
+}
+
+/// An approved ticket on a board where agents decide up to `up_to`.
+fn rated_env(up_to: u32, unattended: bool) -> Option<Env> {
+    let e = env(json!({
+        "ask_timeout_secs": 1,
+        "agents_decide_up_to": up_to,
+        "unattended": unattended,
+        "check_command": "true",
+    }))?;
+    approved(&e);
+    Some(e)
+}
+
+fn event(e: &Env, kind: &str) -> Option<Value> {
+    e.eng
+        .with_db(|db| db.events(P, 1))
+        .unwrap()
+        .into_iter()
+        .find(|ev| ev.kind == kind)
+        .map(|ev| ev.payload)
+}
+
+#[test]
+fn a_10_is_the_agents_at_10() {
+    for (tool, kind) in LEVEL_TOOLS
+        .into_iter()
+        .zip(["decided", "plan_change_applied"])
+    {
+        let Some(e) = rated_env(10, false) else {
+            return;
+        };
+        let args = json!({"level": 10, "level_scale": LEVEL_SCALE});
+        rated(&e, tool, args).unwrap();
+        assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+        assert_eq!(event(&e, kind).expect(kind)["level"], 10);
+        assert!(event(&e, "ask").is_none());
+    }
+}
+
+/// The question goes to the owner.
+fn assert_asks(e: &Env, tool: &str, extra: Value) {
+    rated(e, tool, extra).unwrap();
+    assert_eq!(ticket(e, 1).state, TicketState::Blocked, "{tool}");
+    assert!(event(e, "ask").is_some(), "{tool}");
+}
+
+#[test]
+fn a_10_asks_at_9() {
+    for tool in LEVEL_TOOLS {
+        let Some(e) = rated_env(9, false) else { return };
+        assert_asks(&e, tool, json!({"level": 10, "level_scale": LEVEL_SCALE}));
+    }
+}
+
+#[test]
+fn a_10_from_an_old_tab_asks() {
+    for tool in LEVEL_TOOLS {
+        let Some(e) = rated_env(10, false) else {
+            return;
+        };
+        assert_asks(&e, tool, json!({"level": 10}));
+    }
+}
+
+#[test]
+fn a_10_from_an_old_run_asks() {
+    for tool in LEVEL_TOOLS {
+        let Some(e) = rated_env(10, false) else {
+            return;
+        };
+        e.eng
+            .with_db(|db| {
+                let mut run = db.active_run(P, 1)?.unwrap();
+                run.level_scale = OLD_LEVEL_SCALE;
+                db.update_run(&run)
+            })
+            .unwrap();
+        assert_asks(&e, tool, json!({"level": 10, "level_scale": LEVEL_SCALE}));
+    }
+}
+
+#[test]
+fn an_11_always_asks() {
+    for unattended in [false, true] {
+        for r in &REASONS {
+            for tool in LEVEL_TOOLS {
+                let Some(e) = rated_env(10, unattended) else {
+                    return;
+                };
+                let args = json!({
+                    "level": LEVEL_SCALE,
+                    "level_scale": LEVEL_SCALE,
+                    "must_ask_reason": r.key,
+                });
+                assert_asks(&e, tool, args);
+                let ev = event(&e, "ask").unwrap();
+                assert_eq!(ev["must_ask_reason"], r.key);
+                assert_eq!(ev["must_ask_label"], r.label);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_11_without_a_valid_reason_is_refused() {
+    for tool in LEVEL_TOOLS {
+        let Some(e) = rated_env(10, false) else {
+            return;
+        };
+        for bad in [
+            json!({"level": LEVEL_SCALE}),
+            json!({"level": LEVEL_SCALE, "must_ask_reason": null}),
+            json!({"level": LEVEL_SCALE, "must_ask_reason": "because"}),
+        ] {
+            assert_eq!(rated(&e, tool, bad).unwrap_err(), must_ask::refusal());
+        }
+        assert!(event(&e, "ask").is_none());
+        assert!(event(&e, "plan_change").is_none());
+        let t = ticket(&e, 1);
+        assert!(t.plan_change.is_none());
+        assert_eq!(t.state, TicketState::InProgress);
+        let args = json!({"level": LEVEL_SCALE, "must_ask_reason": MustAsk::Money.key()});
+        assert_asks(&e, tool, args);
+    }
+}
+
+#[test]
+fn an_open_must_ask_carries_its_label() {
+    let label = MustAsk::Network.label();
+    for tool in LEVEL_TOOLS {
+        let Some(e) = rated_env(10, false) else {
+            return;
+        };
+        let args = json!({"level": LEVEL_SCALE, "must_ask_reason": MustAsk::Network.key()});
+        assert_asks(&e, tool, args);
+        assert_eq!(one_ask(&e).must_ask.as_deref(), Some(label), "{tool}");
+        let open = crate::tickets::commands::ticket_open_ask(&e.eng, AGENT)
+            .unwrap()
+            .expect("open ask");
+        assert_eq!(open.must_ask.as_deref(), Some(label), "{tool}");
+    }
 }

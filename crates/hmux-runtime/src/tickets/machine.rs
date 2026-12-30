@@ -1,6 +1,7 @@
 //! Pure ticket state machine. No IO, no clock: the engine feeds `Input`s and
 //! executes the returned `Effect`s, persisting `Step` as the new ticket state.
 
+use hmux_core::must_ask::MustAsk;
 use serde_json::{json, Value};
 
 use super::commands::AskOption;
@@ -119,9 +120,11 @@ pub enum Input {
         detail: Option<String>,
         file: Option<String>,
         approval: bool,
-        /// The agent's rating, 1 to 10. A rated question that gets here is
+        /// The agent's rating, 1 to 11. A rated question that gets here is
         /// above what agents may decide, so only the owner answers it.
         level: Option<u32>,
+        /// Why an 11 must reach the owner.
+        must_ask_reason: Option<MustAsk>,
         options: Vec<AskOption>,
     },
     /// The agent settled something itself: log it (`event`, `payload`), and
@@ -623,7 +626,7 @@ pub(super) fn step_on(
     let full = full && t.kind == TicketKind::Task;
     let mut s = Step::stay(t);
     // A sub-task's question goes to the lead, not the owner.
-    let asks_lead = matches!(&input, Input::Ask { level, .. } if sub_asks_lead(t, cfg, *level));
+    let asks_lead = matches!(&input, Input::Ask { level, must_ask_reason: None, .. } if sub_asks_lead(t, cfg, *level));
     // Ends quietly: there is nothing for the owner to look at.
     let quiet = matches!(input, Input::NothingToDo { .. });
     let reason = apply(t, run, cfg, input, full, &mut s)?;
@@ -852,6 +855,7 @@ fn apply(
             file,
             approval,
             level,
+            must_ask_reason,
             options,
         } => {
             if busy(t) {
@@ -864,7 +868,7 @@ fn apply(
             s.block(BLOCK_ASK, question);
             s.event(
                 "ask",
-                json!({"question": question, "detail": detail, "file": file, "approval": approval, "level": level, "lead": lead, "options": options}),
+                json!({"question": question, "detail": detail, "file": file, "approval": approval, "level": level, "must_ask_reason": must_ask_reason.map(MustAsk::key), "must_ask_label": must_ask_reason.map(MustAsk::label), "lead": lead, "options": options}),
             );
             if lead {
                 s.tell_lead(
@@ -1523,6 +1527,7 @@ mod tests {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            level_scale: hmux_core::must_ask::LEVEL_SCALE,
         }
     }
 
@@ -2088,6 +2093,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             };
             let s = step(&b, None, &cfg(), ask).unwrap();
@@ -2135,6 +2141,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -2179,6 +2186,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             }
         )));
@@ -2388,6 +2396,7 @@ mod tests {
             file: None,
             approval: false,
             level: None,
+            must_ask_reason: None,
             options: vec![],
         };
         let s = step(&t, None, &advisor_cfg(), ask()).unwrap();
@@ -2421,6 +2430,7 @@ mod tests {
                     file: None,
                     approval: false,
                     level: None,
+                    must_ask_reason: None,
                     options: vec![],
                 }
             )
@@ -2999,6 +3009,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -3650,6 +3661,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -3676,6 +3688,7 @@ mod tests {
                 file: Some("docs/m.html".into()),
                 approval: true,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -3702,6 +3715,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -3719,6 +3733,7 @@ mod tests {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
