@@ -12,7 +12,7 @@ import { plannerOf } from './planning';
 import { TicketBarComponent } from './ticket-bar.component';
 import { TicketEditorService, TicketField } from './ticket-editor.service';
 import { TicketFieldsComponent } from './ticket-fields.component';
-import { labelFor, AUTO_PLAN_WORDS } from './ticket-card.component';
+import { labelFor, autoPlanWords } from './ticket-card.component';
 import { TicketMenuComponent } from './ticket-menu.component';
 import { NEW_TICKET, TicketTabsService } from './ticket-tabs.service';
 import { TicketView, ViewFacts, followView } from './ticket-view';
@@ -43,7 +43,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
           @if (l.retry) { <button type="button" class="hmx-tb strong" (click)="tryAgain()">Try again</button> }
           @if (agent()) {
             @if (view() === 'ticket') { <button type="button" class="hmx-tb" (click)="ask('planning')">Back to planning</button> }
-            @else if (l.kind === 'ready') { <button type="button" class="hmx-tb strong" (click)="ask('ticket')">Open ticket</button> }
+            @else if (l.kind === 'ready' || l.kind === 'ask') { <button type="button" class="hmx-tb strong" (click)="ask('ticket')">Open ticket</button> }
           }
         </div>
       }
@@ -207,7 +207,11 @@ export class BacklogPageComponent {
   protected readonly status = computed(() => {
     if (this.id() === null) return 'New ticket';
     const t = this.ticket();
-    if (t?.autoPlan) return AUTO_PLAN_WORDS[t.autoPlan];
+    if (t?.autoPlan) {
+      // The open board may be another workspace's, with the same ids.
+      const tickets = this.board.loadedFor() === this.workspaceId() ? this.board.board()?.tickets : undefined;
+      return autoPlanWords(t, tickets?.find((x) => x.id === t.startsAfter));
+    }
     return t && !t.proposed ? 'Queued' : 'Saved draft';
   });
   protected readonly canQueue = computed(() => !!this.ticket()?.proposed && !this.hasPlan() && !this.busy());
@@ -259,15 +263,17 @@ export class BacklogPageComponent {
     const t = this.ticket();
     const a = this.agent();
     const asking = t?.autoPlan === 'asking';
+    // hmux's plan waits for the owner: the line says why.
+    const why = t?.autoPlan === 'ready' && t.autoPlanWhy ? { kind: 'ask' as const, text: t.autoPlanWhy, retry: false, full: true } : null;
     // The chat's card has the planner's question. Without the chat, only the page can say it.
-    if (!a) return asking && t.autoPlanQuestion ? { kind: 'ask', text: t.autoPlanQuestion, retry: false, full: true } : null;
+    if (!a) return asking && t.autoPlanQuestion ? { kind: 'ask', text: t.autoPlanQuestion, retry: false, full: true } : why;
     if (asking && !this.sending()) return this.view() === 'ticket' ? { kind: 'ask', text: 'Claude has a question', retry: false } : null;
     if (this.busy() || this.sending()) {
       // The chat says so itself where it shows.
       if (this.view() !== 'ticket') return null;
       return a.status === 'needs_you' ? { kind: 'ask', text: 'Claude has a question', retry: false } : { kind: 'run', text: 'Claude is working', retry: false };
     }
-    return this.hasPlan() ? { kind: 'ready', text: 'Plan ready', retry: false } : null;
+    return why ?? (this.hasPlan() ? { kind: 'ready', text: 'Plan ready', retry: false } : null);
   });
 
   constructor() {

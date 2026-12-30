@@ -1858,7 +1858,19 @@ export class MockHmuxApi implements Api {
         after: step(3, "Open a command's PTY as a terminal tab", ['workspace.rs', 'tabs.rs'], [], null),
       },
     });
-    return [talk, design, epic, building];
+    // Where hmux's own planning can stand, to see each card and page.
+    const byChat = (title: string, extra: Partial<TicketDto>) => make(title, { createdByLabel: 'chat', ...extra });
+    const asking = byChat('Keep a log of every command run', {
+      autoPlan: 'asking', autoPlanQuestion: 'Where should the log be kept?',
+    });
+    const unchecked = byChat('Stop dead services from the palette', {
+      autoPlan: 'ready', planStage: 'approve', design: 'A Stop row in ⌘K for each dead service.',
+      plan: [step(1, 'Add the Stop row', ['command-palette.component.ts'], [], null)],
+      autoPlanWhy: 'hmux could not check this plan: the check failed twice. Read it before you approve.',
+    });
+    const held = byChat('Show a command\u2019s uptime', { autoPlan: 'queued', startsAfter: talk.id, waiting: true });
+    const queued = byChat('Sort commands by name', { autoPlan: 'queued' });
+    return [talk, design, epic, building, asking, unchecked, held, queued];
   }
   private ticketOf(ws: string, id: number): TicketDto {
     const t = this.boardOf(ws).find((x) => x.id === id);
