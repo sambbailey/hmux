@@ -1520,6 +1520,11 @@ hmx-chat-pane.box-only { flex: none; container-type: inline-size; }
 hmx-chat-pane.box-only .view { height: 40cqh; flex: none !important; }
 hmx-chat-pane.embedded .view { animation: hmx-fade 160ms var(--ease); }
 @keyframes hmx-fade { from { opacity: 0; } }
+/* A question taller than the pane has room for: its card scrolls, and the message box stays in view. */
+hmx-chat-pane:not(.box-only) .composer:has(> hmx-question-card) { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
+.composer:has(> hmx-question-card) > * { flex: none; }
+hmx-chat-pane .composer > hmx-question-card { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 120px; }
+hmx-chat-pane .composer > hmx-question-card > .q { flex: 0 1 auto; min-height: 0; }
 /* The first message on a blank ticket: a tall box, all of it the text field. */
 hmx-backlog-page [data-view='start'] hmx-message-box .box:not(.expanded) textarea { min-height: 150px; }
 /* Why a queued message waits: the message keeps at least a quarter of the row and
