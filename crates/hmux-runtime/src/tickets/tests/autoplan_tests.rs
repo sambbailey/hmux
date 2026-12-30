@@ -625,7 +625,7 @@ mod plan_ask {
         let (e, t, agent) = planning(json!({"agents_decide_up_to": 6}));
         let out = ask(&e, &agent, args(7)).unwrap();
         assert!(
-            out.contains("Write the question in the chat") && out.contains("end your turn"),
+            out.contains("on a card in the chat") && out.contains("end your turn"),
             "{out}"
         );
         let a = e.plan(t);
@@ -647,6 +647,60 @@ mod plan_ask {
             events(&e, t, "plan_answer"),
             [json!({"question": "Which port?", "answer": "80, please"})]
         );
+    }
+
+    #[test]
+    fn plan_ask_puts_its_choices_on_the_planners_card() {
+        let (e, t, agent) = planning(json!({}));
+        let open = |a: &str| commands::ticket_open_ask(&e.eng, a).unwrap();
+        assert_eq!(open(&agent), None);
+        let mut a = args(11);
+        a["must_ask_reason"] = json!("interrupt");
+        a["choices"] = json!([
+            {"name": "8080 (Recommended)", "line": "Free on every Mac here"},
+            {"name": "80"}
+        ]);
+        ask(&e, &agent, a).unwrap();
+        let card = open(&agent).unwrap();
+        assert_eq!((card.workspace_id.as_str(), card.id), (P, t));
+        assert_eq!(card.question, "Which port?");
+        assert!(card.must_ask.is_some());
+        assert_eq!(
+            serde_json::to_value(&card.plan).unwrap(),
+            json!([{"question": "Which port?", "detail": "d", "choices": [
+                {"name": "8080 (Recommended)", "line": "Free on every Mac here"},
+                {"name": "80", "line": ""}
+            ]}])
+        );
+        e.eng.on_owner_message(&agent, "80");
+        assert_eq!(open(&agent), None);
+    }
+
+    #[test]
+    fn plan_ask_refuses_a_choice_without_a_name_or_only_one() {
+        let (e, t, agent) = planning(json!({"agents_decide_up_to": 6}));
+        for bad in [
+            json!([{"name": "a"}, {"line": "b"}]),
+            json!([{"name": "a"}]),
+            json!("a"),
+        ] {
+            let mut a = args(7);
+            a["choices"] = bad;
+            assert!(ask(&e, &agent, a).unwrap_err().contains("choices"));
+        }
+        assert_eq!(e.phase(t), Phase::Running);
+    }
+
+    #[test]
+    fn plan_ask_a_question_from_before_choices_still_gets_its_card() {
+        let (e, t, agent) = planning(json!({}));
+        let mut a = e.plan(t);
+        a.phase = Phase::Asking;
+        a.question = Some("Which layout?\nMay it run?".into());
+        e.eng.with_db(|db| db.set_auto_plan(P, t, &a)).unwrap();
+        let card = commands::ticket_open_ask(&e.eng, &agent).unwrap().unwrap();
+        let asked: Vec<_> = card.plan.iter().map(|q| q.question.as_str()).collect();
+        assert_eq!(asked, ["Which layout?", "May it run?"]);
     }
 
     #[test]

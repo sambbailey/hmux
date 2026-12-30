@@ -11,4 +11,4 @@ The must-ask list:
 
 {{must_ask}}
 
-When you have looked, call `plan_check_done` once, as your last action: `missed` holds each question the owner should have been asked (`question` as you would put it to them, `why`, and `must_ask_reason` when it is on the list). An empty list means nothing was missed.
+When you have looked, call `plan_check_done` once, as your last action: `missed` holds each question the owner should have been asked: `question` in one short line, `choices` with the answers they can pick from, `why`, and `must_ask_reason` when it is on the list. One item for each thing to decide; never put two questions in one. An empty list means nothing was missed.

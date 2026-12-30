@@ -2290,6 +2290,73 @@ describe('ChatPaneComponent ticket ask', () => {
     expect(q(t.el, 'hmx-needs-you [role=alert]')).toBeNull();
   });
 
+  describe('from a planner', () => {
+    const plan = [
+      { question: 'Which layout?', detail: 'You will see it.', choices: [{ name: 'A section (Recommended)', line: 'Its own place' }, { name: 'A line', line: '' }] },
+      { question: 'May the full check run?', detail: '', choices: [] },
+    ];
+    const planAsk = { workspaceId: 'w1', id: 4, question: 'Which layout?\nMay the full check run?', detail: null, file: null, approval: false, mustAsk: 'It interrupts you', plan };
+    async function planner(asked: object, over: Record<string, unknown> = {}) {
+      const t = setup({ type: 'ready' }, [], { ticketOpenAsk: vi.fn().mockResolvedValue(asked), onBoardChanged: vi.fn(() => Promise.resolve(() => {})), ...over });
+      await flush(t.f);
+      const card = () => q(t.el, '.composer hmx-question-card');
+      const press = (name: string) => {
+        (qa(card()!, 'button').find((b) => b.textContent!.trim() === name) as HTMLButtonElement).click();
+        t.f.detectChanges();
+      };
+      return { ...t, card, press };
+    }
+
+    it('is the question card, one question at a time, and the answers go to the planner', async () => {
+      const t = await planner(planAsk);
+      expect(q(t.el, 'hmx-needs-you')).toBeNull();
+      expect(t.card()!.textContent).toContain('Question 1 of 2');
+      expect(t.card()!.textContent).toContain('Which layout?');
+      expect(t.card()!.textContent).toContain('It interrupts you');
+      expect(qa(t.card()!, '.q-opt').map((o) => o.querySelector('.o-title')!.textContent)).toEqual(['A section (Recommended)', 'A line']);
+      (qa(t.card()!, 'input[type=radio]')[1] as HTMLInputElement).click();
+      t.f.detectChanges();
+      t.press('Next');
+      expect(t.card()!.textContent).toContain('May the full check run?');
+      const own = q(t.card()!, 'input[type=text]') as HTMLInputElement;
+      own.value = 'yes, tonight';
+      own.dispatchEvent(new Event('input'));
+      t.f.detectChanges();
+      t.press('Submit');
+      expect(t.api.acpPrompt).toHaveBeenCalledExactlyOnceWith('a1', 'Which layout?\nA line\n\nMay the full check run?\nyes, tonight', []);
+      await flush(t.f);
+      expect(t.card()).toBeNull();
+    });
+
+    it('one question needs no numbering, and its answer goes alone', async () => {
+      const t = await planner({ ...planAsk, question: 'Which layout?', plan: plan.slice(0, 1) });
+      expect(q(t.card()!, '.q-msg')!.textContent).toBe('Which layout?');
+      (qa(t.card()!, 'input[type=radio]')[0] as HTMLInputElement).click();
+      const own = q(t.card()!, 'input[type=text]') as HTMLInputElement;
+      own.value = 'but smaller';
+      own.dispatchEvent(new Event('input'));
+      t.f.detectChanges();
+      t.press('Submit');
+      expect(t.api.acpPrompt).toHaveBeenCalledExactlyOnceWith('a1', 'A section\nbut smaller', []);
+    });
+
+    it('Submit waits for an answer; Skip leaves it to the planner', async () => {
+      const t = await planner(planAsk);
+      t.press('Next');
+      const submit = qa(t.card()!, 'button').find((b) => b.textContent!.trim() === 'Submit') as HTMLButtonElement;
+      expect(submit.disabled).toBe(true);
+      t.press('Skip');
+      expect(t.api.acpPrompt).toHaveBeenCalledExactlyOnceWith('a1', 'Go with your own pick.', []);
+    });
+
+    it('an answer that does not go through keeps the card and says so', async () => {
+      const t = await planner(planAsk, { acpPrompt: vi.fn().mockRejectedValue(new Error('gone')) });
+      t.press('Skip');
+      await flush(t.f);
+      expect(q(t.card()!, '[role=alert]')!.textContent).toContain('gone');
+    });
+  });
+
   it('shows_nothing_without_an_open_question', async () => {
     const t = setup({ type: 'running' }, [], { ticketOpenAsk: vi.fn().mockResolvedValue(null), onBoardChanged: vi.fn(() => Promise.resolve(() => {})) });
     await flush(t.f);

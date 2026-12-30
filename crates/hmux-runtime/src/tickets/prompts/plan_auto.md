@@ -15,7 +15,8 @@ Settle everything the ticket and the code answer. Never reopen what the owner ha
 - Rate what the finished ticket will cause as well as what you do yourself. If its result would do anything on the must-ask list above, or change something the owner has said, it is level 11.
 - Before each decision, work out what the owner would notice if it goes ahead (speed, interruptions, cost, anything lost) and put that in `effects`, or `nothing`.
 - Ask the most important question first, one at a time. Do not use AskUserQuestion: `plan_ask` is how you ask.
-- `plan_ask` answers at once when the choice is yours. When it is the owner's, it tells you to write the question in the chat and end your turn; their answer arrives as your next message. If they ask you something instead, answer it, then call `plan_ask` again for what is still open.
+- Put the answers you can name in `choices`, your pick first with "(Recommended)" after its name, and in each `line` what it means for the owner. The question itself is one short line.
+- `plan_ask` answers at once when the choice is yours. When it is the owner's, they see it on a card in the chat: say in the chat what you found that led to it, then end your turn. Their answer arrives as your next message. If they ask you something instead, answer it, then call `plan_ask` again for what is still open.
 
 ## Ways to build it
 

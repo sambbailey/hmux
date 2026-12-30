@@ -256,11 +256,12 @@ export class BacklogPageComponent {
     if (this.planFailed()) return { kind: 'bad', text: 'Claude couldn’t start. Your ticket is saved.', retry: true };
     if (this.error()) return { kind: 'bad', text: this.error(), retry: false };
     if (this.queued()) return { kind: '', text: this.queued(), retry: false };
-    // A plan check's question is nowhere in the chat, so the page says it.
     const t = this.ticket();
-    if (t?.autoPlan === 'asking' && t.autoPlanQuestion) return { kind: 'ask', text: t.autoPlanQuestion, retry: false, full: true };
     const a = this.agent();
-    if (!a) return null;
+    const asking = t?.autoPlan === 'asking';
+    // The chat's card has the planner's question. Without the chat, only the page can say it.
+    if (!a) return asking && t.autoPlanQuestion ? { kind: 'ask', text: t.autoPlanQuestion, retry: false, full: true } : null;
+    if (asking && !this.sending()) return this.view() === 'ticket' ? { kind: 'ask', text: 'Claude has a question', retry: false } : null;
     if (this.busy() || this.sending()) {
       // The chat says so itself where it shows.
       if (this.view() !== 'ticket') return null;
