@@ -29,6 +29,7 @@ Tests the diff makes weaker:
    - Check that the result was saved and is still there after `await reload()`.
    - Give each new input or action at least one wrong or empty input.
    - Call `await screen('Name')` on every screen a changed UI file shows on, and again with long names, with no items and with many items. Layout is measured there at {{sizes}} px wide, light and dark.
+   - In each script call `screen` as soon as the screen is open, before the new behaviour: the base version's picture of it is what old layout problems are told apart by.
    - A command script (`kind: command`) is for what needs no browser. Exit 0 is a pass.
 
    Your scripts also run on the base version. A script for new behaviour must fail there. Set `keeps` only when the criterion is that something stays the same.

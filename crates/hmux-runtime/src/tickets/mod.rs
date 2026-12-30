@@ -23,6 +23,7 @@ pub mod proof;
 pub mod proof_browser;
 pub mod proof_diff;
 pub mod proof_env;
+pub mod proof_replay;
 pub mod reconcile;
 pub mod recover;
 pub mod review;

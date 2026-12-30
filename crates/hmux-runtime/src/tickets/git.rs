@@ -203,6 +203,44 @@ fn text_of(b: Blob) -> Option<String> {
     }
 }
 
+/// A checkout of `sha` at `dir` on no branch, for a copy to build or break.
+pub fn add_detached(repo: &Path, dir: &Path, sha: &str) -> Result<()> {
+    let path = dir.to_string_lossy();
+    let o = raw(
+        repo,
+        &["worktree", "add", "--quiet", "--detach", &path, sha],
+    )?;
+    if !o.status.success() {
+        return Err(anyhow!("git worktree add failed: {}", stderr_of(&o)));
+    }
+    Ok(())
+}
+
+/// Drop a checkout made by [`add_detached`], with whatever was done to it.
+pub fn drop_detached(repo: &Path, dir: &Path) {
+    let path = dir.to_string_lossy();
+    let _ = raw(repo, &["worktree", "remove", "--force", &path]);
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = raw(repo, &["worktree", "prune"]);
+    }
+}
+
+/// `git apply` (or reverse) the patch file in `dir`.
+pub fn apply_patch(dir: &Path, patch: &Path, reverse: bool) -> Result<()> {
+    let path = patch.to_string_lossy();
+    let mut args = vec!["apply", "--recount", "--whitespace=nowarn"];
+    if reverse {
+        args.push("-R");
+    }
+    args.push(&path);
+    let o = raw(dir, &args)?;
+    if !o.status.success() {
+        return Err(anyhow!("{}", stderr_of(&o)));
+    }
+    Ok(())
+}
+
 /// A file's text at `r`; `None` when absent, binary or over 1 MB.
 pub fn text_at(repo: &Path, r: &str, path: &str) -> Option<String> {
     text_of(blob(repo, r, path))

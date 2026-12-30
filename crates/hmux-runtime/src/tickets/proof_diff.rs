@@ -172,6 +172,25 @@ fn skips(line: &str, ext: &str) -> bool {
         || (js && (line.contains(".skip(") || call("xit(") || call("it.only(")))
 }
 
+/// Whether the diff adds a test.
+pub fn adds_tests(changes: &[FileChange]) -> bool {
+    changes.iter().any(|c| {
+        let old: Vec<&str> = c.old.as_deref().unwrap_or("").lines().collect();
+        let new: Vec<&str> = c.new.as_deref().unwrap_or("").lines().collect();
+        CODE.contains(&extension(&c.path))
+            && hunks(&old, &new)
+                .iter()
+                .any(|h| h.added.iter().any(|l| is_test_start(l.trim())))
+    })
+}
+
+/// Whether the diff changes code that runs, as docs and styling alone do not.
+pub fn changes_behaviour(paths: &[String]) -> bool {
+    paths
+        .iter()
+        .any(|p| CODE.contains(&extension(p)) && !is_test_file(p) && !p.starts_with("docs/"))
+}
+
 /// Removed tests, assertions that went without a replacement in the same
 /// hunk, and new skip markers. Each reads `path: what`.
 pub fn weakened(changes: &[FileChange]) -> Vec<String> {
