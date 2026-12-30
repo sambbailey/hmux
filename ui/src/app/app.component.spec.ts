@@ -26,6 +26,7 @@ import { TabDrag } from './tab-drag';
 import { MODELS, ModelChoice, modelByValue } from './model';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
+import { BacklogPageComponent } from './board/backlog-page.component';
 import { TicketPageComponent } from './board/ticket-page.component';
 import { TicketTabsService } from './board/ticket-tabs.service';
 import { TicketEditorService } from './board/ticket-editor.service';
@@ -78,13 +79,14 @@ class StubBoard {
   openTicketTab = output<number>();
 }
 
-@Component({ selector: 'hmx-ticket-page', template: '' })
+@Component({ selector: 'hmx-ticket-page', template: '', providers: [{ provide: TicketPageComponent, useExisting: StubTicketPage }] })
 class StubTicketPage {
   workspaceId = input.required<string>();
   ticketId = input.required<number>();
   openTab = output<string>();
   openTicketTab = output<number>();
   closed = output<void>();
+  chatAgentId = signal<string | null>(null);
 }
 
 let menu: {
@@ -1402,6 +1404,116 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('hmx-board')).toBeNull();
       localStorage.removeItem('hmux.ticketTabs.w1');
       expect(el(f).querySelectorAll('.tab[data-tab="pl"]').length).toBe(0);
+    });
+
+    describe('a ticket’s planning chat is looked at like any agent', () => {
+      async function open() {
+        const h = setup({ workspaces: [{ groups: [], id: 'w1', name: 'One', path: '/1', agents: [{ id: 'a1', name: 'agent 1', status: 'running' }, { id: 'pl', name: 'Plan T-9', status: 'running', kind: 'acp', planOf: 'T-9' } as any] }] });
+        const calls: string[] = [];
+        h.api.setFocusedAgent.mockImplementation(async (id: string | null) => void calls.push(`focus ${id}`));
+        h.api.setOverlayOpen.mockImplementation(async (o: boolean) => void calls.push(o ? 'covered' : 'uncovered'));
+        const f = await render();
+        await settle(f);
+        clearPaneFocus(h.api);
+        claimPaneFocus(h.api, 'a1');
+        f.componentInstance.openTicketTab(9);
+        await settle(f);
+        const page = f.debugElement.query((d: any) => d.name === 'hmx-ticket-page').componentInstance as StubTicketPage;
+        return { f, calls, page };
+      }
+
+      it('is on screen once it opens, and the pane underneath never counts as seen', async () => {
+        const { f, calls, page } = await open();
+        expect(calls.at(-1)).toBe('covered');
+        calls.length = 0;
+        page.chatAgentId.set('pl');
+        await settle(f);
+        expect(calls).toEqual(['focus null', 'focus pl', 'uncovered']);
+      });
+
+      it('closing the ticket gives the focus back to the pane underneath', async () => {
+        const { f, calls, page } = await open();
+        page.chatAgentId.set('pl');
+        await settle(f);
+        calls.length = 0;
+        page.closed.emit();
+        await settle(f);
+        expect(calls).toEqual(['covered', 'focus a1', 'uncovered']);
+      });
+
+      it('Settings over it covers it', async () => {
+        const { f, calls, page } = await open();
+        page.chatAgentId.set('pl');
+        await settle(f);
+        calls.length = 0;
+        f.componentInstance.toggleSettings();
+        await settle(f);
+        expect(calls).toEqual(['covered']);
+      });
+
+      it('reads its alerts, and the ticket’s', async () => {
+        const { f, page } = await open();
+        const center = TestBed.inject(NotificationCenter);
+        const agent = vi.spyOn(center, 'markAgentRead');
+        const ticket = vi.spyOn(center, 'markTicketRead');
+        page.chatAgentId.set('pl');
+        await settle(f);
+        expect(agent.mock.calls).toEqual([['pl']]);
+        expect(ticket).toHaveBeenCalledWith('w1', 9);
+      });
+    });
+
+    it('the real ticket page says which planner it shows', async () => {
+      @Component({ selector: 'hmx-chat-pane', template: '' })
+      class DockChat {
+        agent = input.required<AgentDto>();
+        active = input(true);
+        embedded = input(false);
+        layout = input('pane');
+        placeholder = input<string | null>(null);
+        readyLine = input('');
+        foldReply = input(false);
+        sent = output<void>();
+        draftChange = output<boolean>();
+      }
+      const t = {
+        id: 9, title: 'Fix it', description: '', acceptance: '', state: 'backlog', subStatus: null, position: 0, blockedKind: null, blockedDetail: null,
+        createdByLabel: null, proposed: true, progress: null, behindBase: false, createdMs: 0, updatedMs: 1, agentId: null, branch: null, diffStat: null,
+        checksFailing: false, retries: 0, design: '', plan: [], planApprovedMs: null, planChange: null, planStage: 'talk',
+      };
+      const h = setup(
+        { workspaces: [{ groups: [], id: 'w1', name: 'One', path: '/1', agents: [{ id: 'a1', name: 'agent 1', status: 'running' }, { id: 'pl', name: 'Plan T-9', status: 'done', kind: 'acp', planOf: 'T-9' } as any] }] },
+        {
+          boardState: vi.fn(async () => ({ isGit: true, columns: [], tickets: [t], running: 0, maxConcurrent: 1 })),
+          ticketDetail: vi.fn(async () => ({ ticket: t, run: null, checks: [], events: [], planAgent: 'pl' })),
+        },
+      );
+      TestBed.overrideComponent(AppComponent, { remove: { imports: [StubTicketPage] }, add: { imports: [TicketPageComponent] } });
+      TestBed.overrideComponent(BacklogPageComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [DockChat] } });
+      const f = await render();
+      f.componentInstance.openTicketTab(9);
+      await settle(f);
+      await settle(f);
+      expect(el(f).querySelector('hmx-ticket-page hmx-chat-pane')).toBeTruthy();
+      expect(h.api.setFocusedAgent).toHaveBeenLastCalledWith('pl');
+      expect(h.api.setOverlayOpen).toHaveBeenLastCalledWith(false);
+    });
+
+    it('a new agent or terminal made from a ticket tab is shown, and the ticket keeps its tab', async () => {
+      for (const kind of ['claude', 'shell'] as const) {
+        TestBed.resetTestingModule();
+        localStorage.clear();
+        setup(twoAgents, { createAgent: vi.fn(async () => ({ id: 'n1', name: 'new', status: 'idle', kind })) });
+        const f = await render();
+        f.componentInstance.openTicketTab(9);
+        await settle(f);
+        await f.componentInstance.newAgent(kind);
+        await settle(f);
+        expect(f.componentInstance.selectedId()).toBe('n1');
+        expect(f.componentInstance.ticketTabOpen()).toBeNull();
+        expect(el(f).querySelector('hmx-ticket-page')).toBeNull();
+        expect(tabs(f).length).toBe(1);
+      }
     });
 
     it('a sub-task’s ticket tab is titled T-<epic>.<n>', async () => {

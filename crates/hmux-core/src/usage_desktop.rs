@@ -65,6 +65,7 @@ pub fn read_desktop_usage(
             seven_day,
             observed_ms: t,
             source: UsageSource::Desktop,
+            no_session: false,
         },
         org: sample
             .get("org")
@@ -97,6 +98,7 @@ mod tests {
             }),
             observed_ms: 1,
             source: UsageSource::ClaudeCode,
+            no_session: false,
         }
     }
 

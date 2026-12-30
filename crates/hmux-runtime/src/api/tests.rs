@@ -1822,6 +1822,7 @@ fn a_newly_seen_account_drops_the_old_usage_once() {
         seven_day: None,
         observed_ms,
         source: UsageSource::ClaudeCode,
+        no_session: false,
     };
     let now = crate::app_state::now_ms();
     assert!(h.state.core.apply_usage(reading(now, 4_000_000_000)));

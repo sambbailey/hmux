@@ -44,6 +44,10 @@ pub struct Usage {
     /// Where this observation came from; old files lack it.
     #[serde(default)]
     pub source: UsageSource,
+    /// The account has no 5-hour limit, as Claude Code's own `get_usage` last
+    /// said.
+    #[serde(default)]
+    pub no_session: bool,
 }
 
 /// A reading older than this no longer says whether the limit is hit.
@@ -92,13 +96,25 @@ impl Usage {
     /// the same reset time (± [`SAME_WINDOW_SECS`]) never goes down. Windows
     /// only move forward: a later reset time is a new window and is taken as
     /// is, an earlier one is a lagging reading and is dropped.
+    ///
+    /// The exception is an account with no 5-hour limit
+    /// ([`Usage::no_session`]): only a `get_usage` reading says whether that
+    /// holds, and while it does no 5-hour window is carried over or taken.
     pub fn merged_onto(mut self, prev: Option<&Usage>) -> Usage {
+        if self.source != UsageSource::ClaudeCode {
+            self.no_session = prev.is_some_and(|p| p.no_session);
+        }
+        if self.no_session {
+            self.five_hour = None;
+        }
         if let Some(p) = prev {
-            self.five_hour = merge_window(
-                self.five_hour.take(),
-                p.five_hour.as_ref(),
-                self.observed_ms,
-            );
+            if !self.no_session {
+                self.five_hour = merge_window(
+                    self.five_hour.take(),
+                    p.five_hour.as_ref(),
+                    self.observed_ms,
+                );
+            }
             self.seven_day = merge_window(
                 self.seven_day.take(),
                 p.seven_day.as_ref(),
@@ -159,6 +175,7 @@ pub fn from_statusline_value(v: &Value, observed_ms: u64) -> Option<Usage> {
         seven_day,
         observed_ms,
         source: UsageSource::Statusline,
+        no_session: false,
     })
 }
 
@@ -225,6 +242,7 @@ mod tests {
             seven_day: week,
             observed_ms,
             source: UsageSource::Statusline,
+            no_session: false,
         }
     }
 
@@ -347,6 +365,55 @@ mod tests {
         assert_eq!(rolled.five_hour.unwrap().pct, 1.0);
     }
 
+    /// A `get_usage` reading of an account with no 5-hour limit.
+    fn week_only(observed_ms: u64) -> Usage {
+        Usage {
+            source: UsageSource::ClaudeCode,
+            no_session: true,
+            ..at(observed_ms, None, w(20.0, 9_000))
+        }
+    }
+
+    #[test]
+    fn a_poll_without_a_session_window_removes_it() {
+        let prev = at(1, w(30.0, 5_000), w(19.0, 9_000));
+        let m = week_only(2).merged_onto(Some(&prev));
+        assert_eq!(m.five_hour, None);
+        assert!(m.no_session);
+    }
+
+    #[test]
+    fn other_sources_cannot_bring_the_session_back() {
+        for source in [
+            UsageSource::Statusline,
+            UsageSource::ClaudeTab,
+            UsageSource::Desktop,
+        ] {
+            let next = Usage {
+                source,
+                ..at(2, w(30.0, 5_000), w(21.0, 9_000))
+            };
+            let m = next.merged_onto(Some(&week_only(1)));
+            assert_eq!(m.five_hour, None, "{source:?}");
+            assert!(m.no_session, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_poll_with_a_session_window_brings_it_back() {
+        let idle = Some(UsageWindow {
+            pct: 0.0,
+            resets_at: None,
+        });
+        let next = Usage {
+            source: UsageSource::ClaudeCode,
+            ..at(2, idle.clone(), w(20.0, 9_000))
+        };
+        let m = next.merged_onto(Some(&week_only(1)));
+        assert_eq!(m.five_hour, idle);
+        assert!(!m.no_session);
+    }
+
     #[test]
     fn old_usage_json_without_source_loads_as_statusline() {
         let u: Usage = serde_json::from_str(
@@ -354,6 +421,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(u.source, UsageSource::Statusline);
+        assert!(!u.no_session);
         let json = serde_json::to_string(&Usage {
             source: UsageSource::ClaudeCode,
             ..u
@@ -375,6 +443,7 @@ mod tests {
             }),
             observed_ms: 1,
             source: UsageSource::default(),
+            no_session: false,
         };
         let next = Usage {
             five_hour: None,
@@ -384,6 +453,7 @@ mod tests {
             }),
             observed_ms: 2,
             source: UsageSource::default(),
+            no_session: false,
         };
         let m = next.merged_onto(Some(&prev));
         assert_eq!(m.five_hour, prev.five_hour);
@@ -417,6 +487,7 @@ mod tests {
                 }),
                 observed_ms: 42,
                 source: UsageSource::default(),
+                no_session: false,
             }
         );
     }

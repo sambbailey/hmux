@@ -137,6 +137,70 @@ impl Order {
         }
         Ok(Some(found.id))
     }
+
+    /// The order an edit asks for: None leaves it alone, an empty string or
+    /// "none" clears it.
+    pub(crate) fn from_edit(args: &Value) -> Result<Option<Self>, String> {
+        match args.get("after") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if matches!(s.trim(), "" | "none") => Ok(Some(Self {
+                after: None,
+                parallel: true,
+            })),
+            v => Ok(Some(Self {
+                after: Some(parse_ref(v)?),
+                parallel: false,
+            })),
+        }
+    }
+
+    /// `resolve` for a ticket that already exists, which could close a loop.
+    pub(crate) fn resolve_edit(&self, db: &Db, project: &str, id: u32) -> Result<Option<u32>> {
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        let after = self.resolve(db, project, t.parent_id)?;
+        if let Some(after) = after {
+            refuse_loop(db, project, &t, after)?;
+        }
+        Ok(after)
+    }
+}
+
+/// Refuse to make `t` start after a ticket that cannot be Done before `t`
+/// starts. An epic is Done after its sub-tasks, and they start after it does.
+pub(crate) fn refuse_loop(db: &Db, project: &str, t: &Ticket, after: u32) -> Result<()> {
+    let all = db.tickets(project)?;
+    let mut next = vec![after];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = next.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(n) = all.iter().find(|n| n.id == id) else {
+            continue;
+        };
+        if n.state == TicketState::Done {
+            continue;
+        }
+        if n.id == t.id || n.parent_id == Some(t.id) {
+            bail!(
+                "{} can't start after T-{after}: that ticket is itself waiting for {}.",
+                t.label(),
+                t.label()
+            );
+        }
+        let epic = all.iter().find(|p| Some(p.id) == n.parent_id);
+        next.extend(
+            [Some(n), epic]
+                .into_iter()
+                .flatten()
+                .filter(|w| w.state == TicketState::Backlog)
+                .filter_map(|w| w.starts_after),
+        );
+        next.extend(all.iter().filter(|c| c.parent_id == Some(id)).map(|c| c.id));
+    }
+    Ok(())
 }
 
 fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -251,16 +315,20 @@ impl TicketEngine {
             }),
             "board_create" => self.board_create(project, args),
             "board_update" => id().and_then(|id| {
-                commands::ticket_update(
+                let order = Order::from_edit(args)?;
+                commands::ticket_edit(
                     self,
                     project,
                     id,
                     opt(args, "title"),
                     opt(args, "description"),
                     opt(args, "acceptance"),
+                    None,
+                    order.as_ref(),
                 )
-                .map(|()| format!("Updated {}.", self.label_of(project, id)))
-                .map_err(err)
+                .map_err(err)?;
+                let note = self.order_note(project, id, order.as_ref());
+                Ok(format!("Updated {}.{note}", self.label_of(project, id)))
             }),
             "board_reorder" => self.board_reorder(project, args),
             "board_answer" => id().and_then(|id| self.board_answer(project, id, arg(args, "text"))),
@@ -432,6 +500,12 @@ impl TicketEngine {
                 }
             }
         }
+        if let Some(after) = t.starts_after.filter(|_| t.waiting) {
+            out.push_str(&format!(
+                "Starts after: {}\n",
+                self.label_of(project, after)
+            ));
+        }
         if let Some(p) = &t.progress {
             out.push_str(&format!("Progress: {p}\n"));
         }
@@ -589,6 +663,20 @@ impl TicketEngine {
                 self.label_of(project, after)
             )
         })
+    }
+
+    /// What an edit's reply says about the order it set, if it set one.
+    pub(crate) fn order_note(&self, project: &str, id: u32, order: Option<&Order>) -> String {
+        if order.is_none() {
+            return String::new();
+        }
+        self.ticket_exists(project, id)
+            .ok()
+            .and_then(|t| self.waits_note(project, &t))
+            .map_or_else(
+                || " It waits for no other ticket.".to_string(),
+                |n| format!(" {n}"),
+            )
     }
 
     fn board_reorder(&self, project: &str, args: &Value) -> Result<String, String> {

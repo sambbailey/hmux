@@ -311,15 +311,21 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The board, Settings or a full view covers the tabs. */
   private readonly covered = computed(() => {
     if (this.settingsOpen() || this.usageHistoryOpen()) return true;
-    // Over all else; its panel is as good as a pane (see `tellWhatIsShown`).
-    if (this.overview.visible()) return !this.panelAgent();
-    return this.boardOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null;
+    // A chat shown over the tabs is as good as a pane (see `tellWhatIsShown`).
+    if (this.agentOver()) return false;
+    return this.overview.visible() || this.boardOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null;
   });
   /** Overview's sidebar reaches the top of the window: the title bar starts beside it. */
   protected readonly barStart = computed(() => (this.settingsOpen() || this.usageHistoryOpen() ? 0 : this.overview.barStart()));
   protected readonly overviewTitle = computed(() => (this.settingsOpen() || this.usageHistoryOpen() || this.overview.narrow() ? null : (this.overviewRef()?.title() ?? null)));
   /** The agent open in Overview. */
   private readonly panelAgent = computed(() => (this.overview.visible() ? this.overview.panel() : null));
+  /** The agent whose chat lies over the panes: Overview's, or the planner on the open ticket. */
+  private readonly agentOver = computed(() => {
+    if (this.overview.visible()) return this.panelAgent();
+    if (this.boardOpen() || this.fullViewOpen() || this.ticketTabOpen() === null) return null;
+    return this.ticketPage()?.chatAgentId() ?? null;
+  });
   /** Another screen lies over the agents' panes. */
   protected readonly paneCovered = computed(
     () => this.overview.visible() || this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.fullViewOpen() || this.ticketTabOpen() !== null || !!this.paneDiffShown() || !!this.paneCommitShown(),
@@ -556,7 +562,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private telling = false;
   private toldCovered: boolean | null = null;
-  /** The panel agent the backend knows of, and how to give its focus back. */
+  /** The agent over the panes the backend knows of, and how to give its focus back. */
   private borrowed: { id: string; giveBack: () => Promise<void> } | null = null;
 
   /** Tell the backend what is on screen, one thing after the other: the order decides who counts as seen (`borrowPaneFocus`). */
@@ -568,7 +574,7 @@ export class AppComponent implements OnInit, OnDestroy {
       return this.api.setOverlayOpen(open).catch(() => {});
     };
     for (;;) {
-      const id = this.panelAgent();
+      const id = this.agentOver();
       if (id && id !== this.borrowed?.id) {
         this.borrowed = { id, giveBack: await borrowPaneFocus(this.api, id) };
       } else if (!id && this.borrowed) {
@@ -583,7 +589,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.telling = false;
   }
 
-  /** Mark read what is on screen: the ticket tab, the board's ticket or the agent, unless covered. */
+  /** Mark read what is on screen: the ticket tab (and its planner), the board's ticket or the agent, unless covered. */
   private readOnScreen(): void {
     if (this.settingsOpen() || this.usageHistoryOpen()) return;
     if (this.overview.visible()) {
@@ -595,7 +601,11 @@ export class AppComponent implements OnInit, OnDestroy {
     const ws = this.workspaceKey();
     const tab = this.ticketTabOpen();
     if (ws && tab !== null) {
-      untracked(() => this.notifications.markTicketRead(ws, tab));
+      const planner = this.agentOver();
+      untracked(() => {
+        this.notifications.markTicketRead(ws, tab);
+        if (planner) this.notifications.markAgentRead(planner);
+      });
       return;
     }
     if (this.boardOpen()) {
@@ -642,7 +652,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // pane under it still gets its toasts and banners.
     effect(() => {
       this.covered();
-      this.panelAgent();
+      this.agentOver();
       untracked(() => void this.tellWhatIsShown());
     });
     const simAsks = [this.sims.settings$.subscribe(() => this.openSettingsAt('simulators')), this.sims.show$.subscribe((id) => this.pickAgent(id))];
@@ -2074,6 +2084,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.showInOverview(agent.id);
       return;
     }
+    this.hideTicketTab();
     this.boardOpen.set(false);
     this.gitView.hide();
     this.filesView.hide();

@@ -43,8 +43,9 @@ struct Env {
 
 /// Polls `f` until it holds, failing after a generous timeout. Use instead of
 /// fixed sleeps: background work can be slow under a parallel `cargo test`.
+/// The limit leaves room for a few locked merge tries, 3 s of pauses each.
 fn wait_until(what: &str, f: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(60);
     while !f() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(10));

@@ -2219,6 +2219,7 @@ fn hit_limit(f: &Fx) -> u64 {
         seven_day: None,
         observed_ms: now,
         source: Default::default(),
+        no_session: false,
     });
     reset
 }
@@ -2462,6 +2463,7 @@ fn credits_not_seen_lately_no_longer_count() {
         seven_day: None,
         observed_ms: now,
         source: Default::default(),
+        no_session: false,
     });
     rate_limit(&f, json!({"status": "allowed", "isUsingOverage": true}));
     assert_eq!(f.core.limited_until(now), None);
@@ -2490,6 +2492,7 @@ fn credits_in_use_do_not_hold() {
         seven_day: None,
         observed_ms: now,
         source: Default::default(),
+        no_session: false,
     });
     let on_credits = |yes: bool| {
         f.rt.on_message(
