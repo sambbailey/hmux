@@ -32,7 +32,7 @@ Tests the diff makes weaker:
    - In each script call `screen` as soon as the screen is open, before the new behaviour: the base version's picture of it is what old layout problems are told apart by.
    - A command script (`kind: command`) is for what needs no browser. Exit 0 is a pass.
 
-   Your scripts also run on the base version. A script for new behaviour must fail there. Set `keeps` only when the criterion is that something stays the same.
+   Every script you submit must pass on the ticket's version. Your scripts also run on the base version. A script for new behaviour must fail there. Set `keeps` only when the criterion is that something stays the same.
 
 5. Show that the tests can fail. For up to 5 changed behaviours, most important first, give a `patch` that breaks the behaviour, the narrowest `testCommand` that covers it, its `testName` and the `failLine` it prints when it fails. The command must pass on the ticket's code and fail on the broken copy; a build error does not count. Patch the code, never a test. List the behaviours you left out.
 

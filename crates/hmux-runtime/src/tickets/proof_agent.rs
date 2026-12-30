@@ -735,17 +735,28 @@ impl TicketEngine {
                 .find(|x| Some(&x.id) == id.as_ref())
                 .is_some_and(|x| work.passed.contains(&x.body))
         };
-        let differs: Vec<String> = report
+        let mut differs: Vec<String> = report
             .criteria
             .iter()
             .filter(|c| c.result == CriterionResult::Failed && tried(&c.script))
             .filter(|c| {
                 sub.criteria
                     .iter()
-                    .any(|m| m.text == c.text && m.result == CriterionResult::Proved)
+                    .any(|m| m.text == c.text && m.result != CriterionResult::Failed)
             })
             .map(|c| format!("“{}”: {}", c.text, c.saw))
             .collect();
+        // Scripts no criterion names fail as findings, not as criteria.
+        for x in sub.scripts.iter().filter(|x| work.passed.contains(&x.body)) {
+            let start = proof_replay::script_failed(&x.id);
+            differs.extend(
+                report
+                    .findings
+                    .iter()
+                    .filter(|f| f.what.starts_with(&start))
+                    .map(|f| f.what.clone()),
+            );
+        }
         if !differs.is_empty() && work.mismatches < MAX_MISMATCHES {
             work.mismatches += 1;
             return Ok(format!(

@@ -644,6 +644,26 @@ fn function_findings(ticket: &JobResult, base: &JobResult) -> Vec<Finding> {
     out
 }
 
+/// How the finding for a failed script that no criterion names begins.
+pub(super) fn script_failed(id: &str) -> String {
+    format!("script `{id}` failed")
+}
+
+/// A failed script stops a pass even when no criterion names it.
+fn unnamed_failures(sub: &Submission, ticket: &JobResult) -> Vec<Finding> {
+    let named = |id: &str| sub.criteria.iter().any(|c| c.script.as_deref() == Some(id));
+    ticket
+        .scripts
+        .iter()
+        .filter(|s| !s.ok && !named(&s.id))
+        .map(|s| {
+            let error = s.error.as_deref().unwrap_or_default();
+            let what = format!("{}: {error}", script_failed(&s.id));
+            finding(RuleGroup::Functions, what)
+        })
+        .collect()
+}
+
 /// Each criterion as the replay leaves it.
 fn judge(sub: &Submission, ticket: &JobResult, base: &JobResult) -> Vec<Criterion> {
     let find = |r: &'_ JobResult, id: &str| r.scripts.iter().find(|s| s.id == id).cloned();
@@ -661,12 +681,6 @@ fn judge(sub: &Submission, ticket: &JobResult, base: &JobResult) -> Vec<Criterio
             };
             c.shots = ran.shots.clone();
             c.output = ran.output.clone();
-            if matches!(
-                c.result,
-                CriterionResult::NeedsMac | CriterionResult::NeedsYou
-            ) {
-                return c;
-            }
             if !ran.ok {
                 c.result = CriterionResult::Failed;
                 c.saw = ran.error.clone().unwrap_or_default();
@@ -847,6 +861,18 @@ pub fn replay(ctx: &ReplayCtx, sub: &Submission) -> Result<ProofReport, CouldNot
                 findings.extend(layout_findings(&ticket, &base));
                 findings.extend(style_findings(&ticket, &base));
                 findings.extend(function_findings(&ticket, &base));
+                findings.extend(unnamed_failures(sub, &ticket));
+                for claim in &sub.screens {
+                    let Some(name) = claim.screen.as_deref() else {
+                        continue;
+                    };
+                    if !ticket.screens.iter().any(|s| s.name == name) {
+                        notes.push(format!(
+                            "No script measured the screen “{name}”, named for {}.",
+                            claim.file
+                        ));
+                    }
+                }
             }
             Err(Trouble::Build(output)) => {
                 findings.push(finding(RuleGroup::Functions, "The build failed".into()));

@@ -567,7 +567,7 @@ mod tests {
         let mut child = env.child.take().unwrap();
         let waiter = thread::spawn(move || child.wait());
         stop_left_over(&f.dir);
-        assert!(!port_open(port));
+        assert!(port_closes(port));
         assert!(!f.dir.join("env.json").exists());
         waiter.join().unwrap().unwrap();
     }

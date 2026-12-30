@@ -483,3 +483,16 @@ fn an_approve_without_proof_still_stands_after_a_restart() {
     wait_until("the merge", || state(&e, 1).state == TicketState::Done);
     assert!(in_base(&e, "b.txt"));
 }
+
+#[test]
+fn an_unnamed_script_that_passed_for_the_agent_only_is_returned() {
+    let Some((e, a)) = proving() else { return };
+    let tried = json!({"kind": "command", "body": "broken"});
+    call(&e, &a, "proof_try", tried).unwrap();
+    let mut sub = submission("proved", "true");
+    let scripts = sub["scripts"].as_array_mut().unwrap();
+    scripts.push(json!({"id": "screens", "kind": "command", "body": "broken"}));
+    let out = call(&e, &a, "proof_submit", sub).unwrap();
+    assert!(out.starts_with("Not stored"), "{out}");
+    assert!(out.contains("script `screens` failed"), "{out}");
+}

@@ -454,3 +454,68 @@ fn an_app_that_does_not_start_fails_and_a_broken_base_could_not_run() {
     let err = run_with(&f, &cfg, &sub, &fake(red_green)).unwrap_err();
     assert!(err.0.contains("base version"), "{}", err.0);
 }
+
+/// `red_green`, but the script `bad` fails on the ticket too.
+fn but_bad_fails(base: bool, job: &Job) -> JobResult {
+    let mut r = red_green(base, job);
+    for s in r.scripts.iter_mut().filter(|s| s.id == "bad") {
+        s.ok = false;
+        s.error = Some("no screen".into());
+    }
+    r
+}
+
+fn bad_script() -> ProofScript {
+    ProofScript {
+        id: "bad".into(),
+        kind: ScriptKind::Command,
+        body: "sh bad.sh".into(),
+    }
+}
+
+#[test]
+fn a_failing_script_no_criterion_names_stops_a_pass() {
+    let f = fixture();
+    let mut sub = submission();
+    sub.scripts.push(bad_script());
+    let r = report(&f, &sub, &fake(but_bad_fails));
+    assert_eq!(r.outcome, ProofOutcome::Failed);
+    assert!(
+        whats(&r)
+            .iter()
+            .any(|w| w == "script `bad` failed: no screen"),
+        "{:?}",
+        whats(&r)
+    );
+}
+
+#[test]
+fn a_failing_script_fails_a_criterion_left_to_the_owner() {
+    let f = fixture();
+    for left in [CriterionResult::NeedsYou, CriterionResult::NeedsMac] {
+        let mut sub = submission();
+        sub.scripts.push(bad_script());
+        sub.criteria.push(Criterion {
+            result: left,
+            ..criterion("it looks right", "bad")
+        });
+        let r = report(&f, &sub, &fake(but_bad_fails));
+        assert_eq!(r.outcome, ProofOutcome::Failed);
+        assert_eq!(r.criteria[1].result, CriterionResult::Failed);
+        assert_eq!(r.criteria[1].saw, "no screen");
+    }
+}
+
+#[test]
+fn a_screen_no_script_measured_is_said() {
+    let f = fixture();
+    let mut sub = submission();
+    sub.screens.push(ScreenFor {
+        file: "app.js".into(),
+        screen: Some("Settings".into()),
+        reason: None,
+    });
+    let r = report(&f, &sub, &fake(red_green));
+    let note = "No script measured the screen “Settings”, named for app.js.";
+    assert!(r.notes.iter().any(|n| n == note), "{:?}", r.notes);
+}
