@@ -32,3 +32,15 @@ got focus. Which field differed was not logged; `events.log` now says
    nudges.
 7. **Label.** After a background command ends, the status line reads
    "1 finished"; clicking it opens the output.
+
+## Label "N finished" with mock data (2026-12-30)
+
+The real component in the UI dev server (`?mock=1&still=1&scenario=team`),
+with `acpBgTasks` in `mock-api.ts` temporarily returning one finished command,
+in headless Chromium at 1400x700 and 760x700:
+
+- At both widths the status line of the lead's chat reads "1 finished" with its
+  icon and chevron, right of the status word ("Needs you" in this scene). It is
+  not clipped or wrapped, and the folder and ⋯ keep their places.
+- Not looked at: the open menu, the "Idle" status beside it, and windows
+  narrower than 760px.
