@@ -590,6 +590,128 @@ fn exit_event_blocks_and_unknown_agent_is_ignored() {
     assert_eq!(t.blocked_reason.as_deref(), Some("error: kaput"));
 }
 
+/// A restart took the agent's work: it is told what, and carries on.
+fn lose(e: &Env, agent: &str) {
+    e.host
+        .lost
+        .lock()
+        .unwrap()
+        .insert(agent.to_string(), "LOST `make`".to_string());
+    e.eng.on_agent_event(agent, AgentEvent::WorkLost);
+    e.eng.idle();
+}
+
+fn nudges(e: &Env) -> u32 {
+    e.eng.detail(P, 1).unwrap().run.unwrap().nudges
+}
+
+fn told(e: &Env, agent: &str) -> usize {
+    agent_prompts(e, agent)
+        .iter()
+        .filter(|p| p.contains("LOST `make`"))
+        .count()
+}
+
+#[test]
+fn lost_work_wakes_the_agent_without_a_nudge() {
+    let Some(e) = started(json!({"max_nudges": 1})) else {
+        return;
+    };
+    lose(&e, "agent-1");
+    assert_eq!(told(&e, "agent-1"), 1);
+    assert_eq!(nudges(&e), 0);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn lost_work_does_not_wake_for_ever() {
+    let Some(e) = started(json!({"max_nudges": 1})) else {
+        return;
+    };
+    for _ in 0..3 {
+        lose(&e, "agent-1");
+    }
+    assert_eq!(nudges(&e), 0);
+    lose(&e, "agent-1");
+    assert_eq!(nudges(&e), 1, "from here it counts as a stop");
+    lose(&e, "agent-1");
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+}
+
+#[test]
+fn an_agent_the_owner_stopped_is_not_woken_by_lost_work() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng.on_agent_event("agent-1", AgentEvent::OwnerStopped);
+    let before = agent_prompts(&e, "agent-1").len();
+    lose(&e, "agent-1");
+    assert_eq!(agent_prompts(&e, "agent-1").len(), before);
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+}
+
+#[test]
+fn a_reviewer_that_lost_work_is_told_and_keeps_reviewing() {
+    let Some((e, reviewer)) = reviewing(reviewer_cfg()) else {
+        return;
+    };
+    lose(&e, &reviewer);
+    assert_eq!(told(&e, &reviewer), 1);
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    assert_eq!(e.eng.agents_at_work(), vec![reviewer]);
+}
+
+#[test]
+fn an_agent_resumed_after_an_hmux_restart_is_told_what_it_lost() {
+    let Some(e) = started(json!({"on_restart": "auto_resume"})) else {
+        return;
+    };
+    e.host.mark_dead("agent-1");
+    e.host
+        .lost
+        .lock()
+        .unwrap()
+        .insert("agent-1".into(), "LOST `make`".into());
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(told(&e, "agent-1"), 1);
+    assert_eq!(nudges(&e), 0);
+}
+
+/// After the tmux server died the revival tells each agent; the board must not too.
+#[test]
+fn after_tmux_died_the_board_leaves_the_telling_to_the_revival() {
+    let Some(e) = started(json!({})) else { return };
+    e.host.tmux_died.store(true, Ordering::SeqCst);
+    e.host.mark_dead("agent-1");
+    e.host
+        .lost
+        .lock()
+        .unwrap()
+        .insert("agent-1".into(), "LOST `make`".into());
+    let before = agent_prompts(&e, "agent-1").len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(agent_prompts(&e, "agent-1").len(), before);
+    use crate::tickets::host::TicketHost;
+    assert!(e.host.tab_alive("agent-1"), "still resumed");
+    assert!(e.host.has_lost("agent-1"), "left for the revival to say");
+}
+
+/// Without `unattended` a crash blocks the ticket for the owner to decide, and
+/// restarting the tab does not get round that. Resume says what was lost.
+#[test]
+fn a_crash_block_holds_until_resumed_and_resume_says_what_was_lost() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::Exited { error: None });
+    let before = agent_prompts(&e, "agent-1").len();
+    lose(&e, "agent-1");
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    assert_eq!(agent_prompts(&e, "agent-1").len(), before);
+    e.eng.input(P, 1, Input::Resume { note: None }).unwrap();
+    e.eng.idle();
+    assert_eq!(told(&e, "agent-1"), 1);
+}
+
 #[test]
 fn reset_ends_run_and_removes_worktree() {
     let Some(e) = env(json!({"auto_start": false})) else {
@@ -5669,4 +5791,69 @@ fn a_failed_pre_merge_check_waits_for_the_scheduler() {
         output_tail: "no".into(),
     };
     waits_for_the_scheduler(&e, input, "merging");
+}
+
+mod unplanned_gate {
+    use super::*;
+    use crate::tickets::autoplan::{AutoPlan, Phase};
+
+    fn by(created_by: CreatedBy, title: &str) -> NewTicket {
+        NewTicket {
+            created_by,
+            ..nt(title, false)
+        }
+    }
+
+    fn state(e: &Env, id: u32) -> TicketState {
+        e.eng.detail(P, id).unwrap().ticket.state
+    }
+
+    #[test]
+    fn auto_start_leaves_an_agents_unplanned_ticket_in_backlog() {
+        let Some(e) = env(json!({"agent_ticket_mode": "auto", "max_concurrent": 5})) else {
+            return;
+        };
+        for c in [
+            CreatedBy::Chat,
+            CreatedBy::Ticket(9),
+            CreatedBy::User,
+            CreatedBy::Trigger(1),
+        ] {
+            e.eng.create(P, by(c, "t")).unwrap();
+        }
+        e.eng.idle();
+        assert_eq!(state(&e, 1), TicketState::Backlog);
+        assert_eq!(state(&e, 2), TicketState::Backlog);
+        assert_eq!(state(&e, 3), TicketState::InProgress);
+        assert_eq!(state(&e, 4), TicketState::InProgress);
+    }
+
+    #[test]
+    fn owner_start_on_a_full_board_starts_once_a_slot_frees() {
+        let Some(e) = env(json!({"max_concurrent": 1})) else {
+            return;
+        };
+        let first = e.eng.create(P, nt("first", false)).unwrap().id;
+        let t = e.eng.create(P, by(CreatedBy::Chat, "chat")).unwrap().id;
+        e.eng.idle();
+        e.eng
+            .with_db(|db| {
+                db.set_plan_agent(P, t, "planner-9")?;
+                db.set_auto_plan(P, t, &AutoPlan::new(Phase::Running))
+            })
+            .unwrap();
+        let out = crate::tickets::commands::ticket_start(&e.eng, P, t).unwrap();
+        assert!(matches!(out, StartOutcome::Queued(_)), "{out:?}");
+        let phase = e
+            .eng
+            .with_db(|db| db.auto_plan(P, t))
+            .unwrap()
+            .unwrap()
+            .phase;
+        assert_eq!(phase, Phase::Skipped);
+        assert!(e.host.calls().contains(&HostCall::Stop("planner-9".into())));
+        e.eng.delete(P, first).unwrap();
+        e.eng.idle();
+        assert_eq!(state(&e, t), TicketState::InProgress);
+    }
 }

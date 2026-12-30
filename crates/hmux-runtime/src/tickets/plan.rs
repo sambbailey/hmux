@@ -261,6 +261,8 @@ pub(crate) fn plan_add_subtask(
             parent_id: Some(parent),
         },
         Some(order),
+        None,
+        false,
     )?;
     let now = eng.host().now_ms();
     eng.with_db(|db| {
@@ -808,12 +810,38 @@ pub struct PlanOpen {
 }
 
 /// Open (or reuse) a Backlog ticket's planning chat. Returns its agent id.
+/// The planning is the owner's from here.
 pub fn ticket_plan_open(
     eng: &TicketEngine,
     project: &str,
     id: u32,
     with: PlanOpen,
 ) -> Result<String> {
+    eng.set_plan_manual(project, id)?;
+    let picks = StartPicks {
+        model: with.model,
+        effort: with.effort,
+        mode: None,
+    };
+    let brief = super::prompt::DEFAULT_PLAN_PROMPT;
+    let (agent, new) = open_planner(eng, project, id, picks, brief, &with.files)?;
+    if !new && !with.files.is_empty() {
+        eng.host().prompt(&agent, "", &with.files)?;
+    }
+    Ok(agent)
+}
+
+/// The ticket's planning chat: the one it has, or a new one given `brief`
+/// (with the ticket's screenshots and `files`). True when it is new. `picks`
+/// fall back to the board's.
+pub(super) fn open_planner(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    picks: StartPicks,
+    brief: &str,
+    files: &[String],
+) -> Result<(String, bool)> {
     // One at a time: a second caller finds the first one's planner and reuses it.
     let _open = super::engine::lock(&eng.inner.plan_open);
     let t = eng
@@ -823,10 +851,7 @@ pub fn ticket_plan_open(
         // Keep the chat: a planner that is only disconnected (stopped on Start
         // and reset, crashed, not loaded since a relaunch) is resumed, not replaced.
         if eng.host().tab_alive(&a) || eng.host().resume(&a) {
-            if !with.files.is_empty() {
-                eng.host().prompt(&a, "", &with.files)?;
-            }
-            return Ok(a);
+            return Ok((a, false));
         }
     }
     require_backlog(&t)?;
@@ -841,18 +866,18 @@ pub fn ticket_plan_open(
         &cwd,
         &format!("T-{id}"),
         StartPicks {
-            model: with.model.or_else(|| cfg.planner_model.clone()),
-            effort: with.effort.or_else(|| cfg.planner_effort.clone()),
+            model: picks.model.or_else(|| cfg.planner_model.clone()),
+            effort: picks.effort.or_else(|| cfg.planner_effort.clone()),
             mode: None,
         },
     )?;
     // Recorded before the first prompt: the session's tools follow it.
     eng.with_db(|db| db.set_plan_agent(project, id, &agent))?;
     let v = super::effects::vars(&t, None, &cfg, "", "");
-    let text = super::prompt::render(super::prompt::DEFAULT_PLAN_PROMPT, &v);
-    let files = [t.screenshots, with.files].concat();
+    let text = super::prompt::render(brief, &v);
+    let files = [t.screenshots, files.to_vec()].concat();
     eng.host().prompt(&agent, &text, &files)?;
-    Ok(agent)
+    Ok((agent, true))
 }
 
 /// Back to an unapproved plan: every step `todo` with no notes, no open plan
@@ -913,6 +938,8 @@ pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result
             t.starts_after.filter(|_| waits),
         ))
     })?;
+    // Done before the planner is stopped: its cancelled turn is not the owner's.
+    eng.end_auto_plan(project, id)?;
     if let Some(p) = planner {
         eng.host().stop_agent(&p);
     }
@@ -937,18 +964,14 @@ pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result
     started
 }
 
-/// Validate the plan and record the approval. On a retry the sub-tasks are
-/// checked again and any still without their steps get them; nothing already
-/// approved is written twice.
-fn approve_plan(db: &mut super::db::Db, project: &str, t: &Ticket, now: u64) -> Result<()> {
-    let id = t.id;
+/// Why `t`'s plan cannot be approved, if it cannot. `kids`: its sub-tasks.
+pub(super) fn check_plan(t: &Ticket, kids: &[Ticket]) -> Result<()> {
     if t.design.trim().is_empty() {
         bail!("{} has no design yet", t.label());
     }
     if t.plan.is_empty() {
         bail!("{} has no plan steps yet", t.label());
     }
-    let kids = db.children(project, id)?;
     for s in &t.plan {
         if let Some(sub) = s.sub {
             if !kids.iter().any(|k| k.id == sub) {
@@ -962,11 +985,51 @@ fn approve_plan(db: &mut super::db::Db, project: &str, t: &Ticket, now: u64) -> 
         bail!("Add sub-tasks first");
     }
     // Before any write: a sub-task with no steps would build with no plan.
-    for k in &kids {
+    for k in kids {
         if k.state != TicketState::Done && !t.plan.iter().any(|s| s.sub == Some(k.id)) {
             bail!("step plan has nothing for T-{}", k.id);
         }
     }
+    Ok(())
+}
+
+/// Record the approval of a plan hmux made, and let the scheduler start it:
+/// slots, order and `auto_start` apply.
+pub(super) fn auto_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    let now = eng.host().now_ms();
+    let planner = eng.with_db(|db| {
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        require_backlog_state(&t)?;
+        approve_plan(db, project, &t, now)?;
+        db.transition(project, id, |t| {
+            t.proposed = false;
+            t.updated_ms = now;
+            Ok(vec![])
+        })?;
+        // Done before the planner is stopped: its cancelled turn is not the owner's.
+        if let Some(mut a) = db.auto_plan(project, id)? {
+            a.phase = super::autoplan::Phase::Done;
+            a.checker = None;
+            db.set_auto_plan(project, id, &a)?;
+        }
+        db.plan_agent(project, id)
+    })?;
+    if let Some(p) = planner {
+        eng.host().stop_agent(&p);
+    }
+    eng.after(project);
+    Ok(())
+}
+
+/// Validate the plan and record the approval. On a retry the sub-tasks are
+/// checked again and any still without their steps get them; nothing already
+/// approved is written twice.
+fn approve_plan(db: &mut super::db::Db, project: &str, t: &Ticket, now: u64) -> Result<()> {
+    let id = t.id;
+    let kids = db.children(project, id)?;
+    check_plan(t, &kids)?;
     for k in &kids {
         let own: Vec<PlanStep> = t
             .plan

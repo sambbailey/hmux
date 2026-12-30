@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
-import { HmuxApi, PlanStepDto, TicketDto } from '../api.service';
+import { HmuxApi, PlanStepDto, TicketDto, WorkspaceDto } from '../api.service';
+import { WorkspaceStore } from '../workspace-store';
 import { TicketFieldsComponent } from './ticket-fields.component';
 
 const step = { n: 1, title: 'Add a timer', files: ['a.ts'], newFiles: [], change: '', check: '', sub: null, status: 'todo', note: '' } as unknown as PlanStepDto;
@@ -11,7 +12,7 @@ describe('TicketFieldsComponent', () => {
   function setup(inputs: Record<string, unknown> = {}) {
     TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
     const f = TestBed.createComponent(TicketFieldsComponent);
-    const all = { text: { title: '', description: '', acceptance: '' }, screenshots: [], naming: false, ticket: null, subtasks: [], ...inputs };
+    const all = { workspaceId: 'w1', text: { title: '', description: '', acceptance: '' }, screenshots: [], naming: false, ticket: null, subtasks: [], ...inputs };
     for (const [k, v] of Object.entries(all)) f.componentRef.setInput(k, v);
     const changed = vi.fn();
     const focused = vi.fn();
@@ -123,6 +124,20 @@ describe('TicketFieldsComponent', () => {
     Object.assign(e, { clipboardData: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] } });
     field('Detail').dispatchEvent(e);
     await vi.waitFor(() => expect(shots).toHaveBeenCalledExactlyOnceWith(['/pasted.png']));
+    expect(api.savePastedImage).toHaveBeenCalledWith('eA==', 'image/png', { workspaceId: 'w1' });
+  });
+
+  it("an image picked for a remote's ticket is copied to its machine", async () => {
+    const { f, el, shots } = setup({ screenshots: ['/far/a.png'] });
+    TestBed.inject(WorkspaceStore).workspaces.set([{ id: 'w1', connectionId: 'r1', agents: [] } as unknown as WorkspaceDto]);
+    await f.whenStable();
+    api.savePastedImage.mockClear();
+    api.pickImages.mockResolvedValueOnce(['/Users/me/shot.png'] as never);
+    api.imagePreview.mockResolvedValueOnce('data:image/png;base64,eA==');
+    (el.querySelector('.shot-add') as HTMLElement).click();
+    await vi.waitFor(() => expect(shots).toHaveBeenCalledExactlyOnceWith(['/far/a.png', '/pasted.png']));
+    expect(api.imagePreview).toHaveBeenCalledWith('/Users/me/shot.png');
+    expect(api.savePastedImage).toHaveBeenCalledExactlyOnceWith('eA==', 'image/png', { workspaceId: 'w1' });
   });
 
   it('shows the screenshot strip only with something in it', () => {

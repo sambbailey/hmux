@@ -25,18 +25,23 @@ impl AcpRuntime {
         let Some(tab) = tabs.get_mut(agent_id).filter(|t| at_work(t)) else {
             return false;
         };
+        self.wait_to_restart(agent_id, tab);
+        true
+    }
+
+    pub(super) fn wait_to_restart(&self, agent_id: &str, tab: &mut Tab) {
         if !tab.restart_waiting {
             tab.restart_waiting = true;
             eventlog::log(format!("acp {agent_id} restart waits for its work"));
             self.0.sink.restart_wait_changed(agent_id);
         }
-        true
     }
 
     /// The owner changed their mind: the tab just goes on.
     pub fn cancel_restart(&self, agent_id: &str) {
         if let Some(tab) = self.tabs().get_mut(agent_id) {
             self.end_restart_wait(agent_id, tab);
+            self.set_account_due(agent_id, false);
         }
     }
 

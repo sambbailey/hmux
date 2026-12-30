@@ -18,6 +18,13 @@ if [ -z "${HMUX_CHECKS_NICED:-}" ]; then
 fi
 printf '== nice %s\n' "$(ps -o ni= -p $$ | tr -d ' ')"
 
+# The runtime tests hold over 3000 files open at once, and Linux allows 1024 by
+# default. Only the soft limit, for this run.
+files=$(ulimit -Sn)
+if [ "$files" != unlimited ] && [ "$files" -lt 10240 ]; then
+  ulimit -Sn 10240 || printf 'open files stay at %s: some tests may fail\n' "$files"
+fi
+
 cd "$(dirname "$0")/.."
 export CARGO_BUILD_JOBS=3
 # One build cache for every worktree, outside them all.

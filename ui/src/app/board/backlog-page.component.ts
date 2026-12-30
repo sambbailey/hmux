@@ -12,7 +12,7 @@ import { plannerOf } from './planning';
 import { TicketBarComponent } from './ticket-bar.component';
 import { TicketEditorService, TicketField } from './ticket-editor.service';
 import { TicketFieldsComponent } from './ticket-fields.component';
-import { labelFor } from './ticket-card.component';
+import { labelFor, AUTO_PLAN_WORDS } from './ticket-card.component';
 import { TicketMenuComponent } from './ticket-menu.component';
 import { NEW_TICKET, TicketTabsService } from './ticket-tabs.service';
 import { TicketView, ViewFacts, followView } from './ticket-view';
@@ -37,7 +37,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
     </hmx-ticket-bar>
     <ng-template #note>
       @if (line(); as l) {
-        <div class="hmx-dockline" [attr.role]="l.kind === 'bad' ? 'alert' : 'status'">
+        <div class="hmx-dockline" [class.full]="l.full" [attr.role]="l.kind === 'bad' ? 'alert' : 'status'">
           @if (l.kind) { <span class="dot" [attr.data-kind]="l.kind"></span> }
           <span class="t" [title]="l.text">{{ l.text }}</span>
           @if (l.retry) { <button type="button" class="hmx-tb strong" (click)="tryAgain()">Try again</button> }
@@ -61,7 +61,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
       }
       @if (view() === 'ticket' || (view() === 'planning' && unfolded())) {
         <div class="scroll">
-          <hmx-ticket-fields class="doc" [text]="session().text()" [screenshots]="session().screenshots()" [naming]="naming()" [ticket]="ticket()" [subtasks]="subtasks()"
+          <hmx-ticket-fields class="doc" [workspaceId]="workspaceId()" [text]="session().text()" [screenshots]="session().screenshots()" [naming]="naming()" [ticket]="ticket()" [subtasks]="subtasks()"
             (changed)="edit($event.field, $event.value)" (focused)="onField($event)" (screenshotsChange)="session().setScreenshots($event)" (openMock)="openMock()" />
         </div>
       }
@@ -207,6 +207,7 @@ export class BacklogPageComponent {
   protected readonly status = computed(() => {
     if (this.id() === null) return 'New ticket';
     const t = this.ticket();
+    if (t?.autoPlan) return AUTO_PLAN_WORDS[t.autoPlan];
     return t && !t.proposed ? 'Queued' : 'Saved draft';
   });
   protected readonly canQueue = computed(() => !!this.ticket()?.proposed && !this.hasPlan() && !this.busy());
@@ -248,15 +249,19 @@ export class BacklogPageComponent {
   protected readonly canStart = computed(() => this.hasTitle() && !this.acting() && !this.opening() && !this.queued() && this.agent()?.status !== 'running');
 
   /** What went wrong or is under way, and how the plan stands. */
-  protected readonly line = computed<{ kind: 'run' | 'ask' | 'ready' | 'bad' | ''; text: string; retry: boolean } | null>(() => {
+  protected readonly line = computed<{ kind: 'run' | 'ask' | 'ready' | 'bad' | ''; text: string; retry: boolean; full?: boolean } | null>(() => {
     const s = this.session();
     if (s.state() === 'failed') return { kind: 'bad', text: s.error(), retry: true };
     if (this.opening()) return { kind: 'run', text: 'Starting Claude', retry: false };
     if (this.planFailed()) return { kind: 'bad', text: 'Claude couldn’t start. Your ticket is saved.', retry: true };
     if (this.error()) return { kind: 'bad', text: this.error(), retry: false };
     if (this.queued()) return { kind: '', text: this.queued(), retry: false };
+    const t = this.ticket();
     const a = this.agent();
-    if (!a) return null;
+    const asking = t?.autoPlan === 'asking';
+    // The chat's card has the planner's question. Without the chat, only the page can say it.
+    if (!a) return asking && t.autoPlanQuestion ? { kind: 'ask', text: t.autoPlanQuestion, retry: false, full: true } : null;
+    if (asking && !this.sending()) return this.view() === 'ticket' ? { kind: 'ask', text: 'Claude has a question', retry: false } : null;
     if (this.busy() || this.sending()) {
       // The chat says so itself where it shows.
       if (this.view() !== 'ticket') return null;
@@ -477,7 +482,9 @@ export class BacklogPageComponent {
     this.error.set('');
     this.asked.set(null);
     if (!this.busy()) this.sending.set(true);
-    if (id !== null && this.ticket()?.proposed === false) void this.api.ticketPark(this.workspaceId(), id).catch(() => {});
+    // An answer to the planner is not a takeover: the ticket stays queued.
+    const t = this.ticket();
+    if (id !== null && t?.proposed === false && t.autoPlan !== 'asking') void this.api.ticketPark(this.workspaceId(), id).catch(() => {});
   }
 
   private async act(fn: (ws: string, id: number) => Promise<string | null | void>): Promise<void> {

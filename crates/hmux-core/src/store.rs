@@ -124,6 +124,15 @@ pub struct AcpAgentInfo {
     /// The session's hmux tools include `reply_agent`: a question can join a turn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replies: bool,
+    /// What the running adapter has unfinished.
+    #[serde(default, skip_serializing_if = "Unfinished::is_empty")]
+    pub work: Unfinished,
+    /// What an ended adapter took with it, not yet told.
+    #[serde(default, skip_serializing_if = "Unfinished::is_empty")]
+    pub lost: Unfinished,
+    /// An account change waits for the tab's work to end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub account_due: bool,
 }
 
 /// An `ask_agent` question that went into a running turn.
@@ -155,6 +164,26 @@ pub struct SavedMessage {
     /// The adapter request that carried it, if one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<u64>,
+}
+
+/// What a tab's adapter has not finished (see hmux-runtime's `lost`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unfinished {
+    /// A turn is running.
+    #[serde(default)]
+    pub turn: bool,
+    /// A background command ended and its result has not been read.
+    #[serde(default)]
+    pub waiting: bool,
+    /// The background commands running, named shortly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
+}
+
+impl Unfinished {
+    pub fn is_empty(&self) -> bool {
+        !self.turn && !self.waiting && self.commands.is_empty()
+    }
 }
 
 impl AcpAgentInfo {

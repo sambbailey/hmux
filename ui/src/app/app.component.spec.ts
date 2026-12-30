@@ -7951,7 +7951,7 @@ describe('AppComponent with a linked workspace', () => {
   const far = { id: 'far', name: 'tally', path: '/code/a', connectionId: 'r1', groups: [], agents: [agent('d1'), agent('dt', 'shell', 'running')] };
   const linkedState = { workspaces: [mac, far], selectedWorkspaceId: 'w1' } as unknown as StateDto;
 
-  beforeEach(() => ['hmux.linked.offline', 'hmux.overview.folds', 'hmux.sideRail'].forEach((k) => localStorage.removeItem(k)));
+  beforeEach(() => ['hmux.linked.offline', 'hmux.overview.folds', 'hmux.sideRail', 'hmux.ticketTabs.w1', 'hmux.ticketTabs.far'].forEach((k) => localStorage.removeItem(k)));
 
   async function open(state: StateDto = linkedState, up = true) {
     const getState = vi.fn(async () => state);
@@ -7990,12 +7990,46 @@ describe('AppComponent with a linked workspace', () => {
     expect(el.querySelector('.status-line hmx-machine-name')?.textContent?.trim()).toBe('');
   });
 
+  it('collapsed, the remote is a tray below the scrolling list, its name beside the icon', async () => {
+    localStorage.setItem('hmux.sideRail', '1');
+    const { el, f } = await open();
+    expect(f.componentInstance.sideRail()).toBe(true);
+    const tray = el.querySelector('.side-remote')!;
+    expect(tray.closest('.tabs')).toBeNull();
+    expect(tray.previousElementSibling!.classList.contains('tabs')).toBe(true);
+    expect(tabs(el)).toEqual(['m1', 'mt', 'd1', 'dt']);
+    expect(tray.querySelector('hmx-machine-head .name')).toBeNull();
+    const head = tray.querySelector('hmx-machine-head .head')!;
+    head.dispatchEvent(new Event('pointerenter'));
+    await settle(f);
+    expect(tray.querySelector('hmx-rail-label')?.textContent).toContain('devbox');
+    head.dispatchEvent(new Event('pointerleave'));
+    await settle(f);
+    expect(tray.querySelector('hmx-rail-label')).toBeNull();
+  });
+
   it('folds the section, and remembers it', async () => {
     const { el, f } = await open();
     el.querySelector<HTMLButtonElement>('.side-remote hmx-machine-head .head')!.click();
     await settle(f);
     expect(tabs(el)).toEqual(['m1', 'mt']);
     expect(JSON.parse(localStorage.getItem('hmux.overview.folds')!)).toEqual({ far: true });
+  });
+
+  it.each([
+    ['its agent’s tab', (c: AppComponent) => c.focusAgent('d1')],
+    ['its ticket', (c: AppComponent) => c.openTicket('far', 4)],
+  ])('opening %s unfolds the remote’s section', async (_, go) => {
+    localStorage.setItem('hmux.overview.folds', JSON.stringify({ far: true }));
+    localStorage.setItem('hmux.sideRail', '1');
+    const { el, f } = await open();
+    f.componentInstance.focusAgent('m1');
+    await settle(f);
+    expect(tabs(el)).toEqual(['m1', 'mt']);
+    go(f.componentInstance);
+    await settle(f);
+    expect(tabs(el)).toContain('d1');
+    expect(el.querySelectorAll('.side-remote hmx-side-tab.selected').length).toBe(1);
   });
 
   it('keeps the remote’s tabs while it is away, and says it can’t be reached', async () => {

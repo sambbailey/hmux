@@ -102,7 +102,11 @@ mod tests {
     const FAR: u64 = 4_000_000_000;
 
     fn win(w: Option<(f64, Option<u64>)>) -> Option<UsageWindow> {
-        w.map(|(pct, resets_at)| UsageWindow { pct, resets_at })
+        w.map(|(pct, resets_at)| UsageWindow {
+            poll_only: false,
+            pct,
+            resets_at,
+        })
     }
 
     fn usage(five: Option<(f64, Option<u64>)>, seven: Option<(f64, Option<u64>)>) -> Usage {

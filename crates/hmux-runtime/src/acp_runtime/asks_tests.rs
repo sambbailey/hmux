@@ -54,6 +54,7 @@ fn claude_usage(f: &Fx, pct: f64) {
     let now = crate::app_state::now_ms();
     *lock(&f.core.usage) = Some(Usage {
         five_hour: Some(UsageWindow {
+            poll_only: false,
             pct,
             resets_at: Some(now / 1000 + 3600),
         }),

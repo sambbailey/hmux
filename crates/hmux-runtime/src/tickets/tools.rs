@@ -32,7 +32,7 @@ const MERGE_PENDING_TEXT: &str = "Still merging; you'll be told the result.";
 const NO_PLAN_TEXT: &str = "This ticket has no approved plan.";
 const WAITING_TEXT: &str =
     "You are waiting on the owner. End your turn; the answer arrives as a message.";
-const NEEDS_DECISION_TEXT: &str =
+pub(super) const NEEDS_DECISION_TEXT: &str =
     "This one is yours to decide. Call again with decision: what you will do and why.";
 const ASK_TYPED_TEXT: &str =
     "The owner wrote in your tab; the message follows. Your question is still open. \
@@ -46,9 +46,19 @@ fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
+/// What an agent that made a ticket is told about its planning. `waits`: the
+/// plan waits for the user's Approve.
+pub(super) fn planned_first(waits: bool) -> &'static str {
+    if waits {
+        "It is planned first, then waits for the user to approve the plan."
+    } else {
+        "It is planned first, then starts on its own."
+    }
+}
+
 /// How much a question or plan change is the owner's to settle, 1 to 11.
 /// `None` when the agent gave no level.
-fn level_arg(args: &Value) -> Result<Option<u32>, String> {
+pub(super) fn level_arg(args: &Value) -> Result<Option<u32>, String> {
     match args.get("level") {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v
@@ -59,8 +69,15 @@ fn level_arg(args: &Value) -> Result<Option<u32>, String> {
     }
 }
 
+/// Whether an agent settles a question of `level` itself, on a board that lets
+/// agents decide up to `limit`. `scale` is the highest level in the text the
+/// question was rated with: before today's, a 10 was the owner's.
+pub(super) fn within_limit(level: u32, limit: u32, scale: u32) -> bool {
+    level < LEVEL_SCALE && level <= limit && (level < 10 || scale == LEVEL_SCALE)
+}
+
 /// Why an 11 must reach the owner; any other level needs no reason.
-fn must_ask_arg(args: &Value, level: Option<u32>) -> Result<Option<MustAsk>, String> {
+pub(super) fn must_ask_arg(args: &Value, level: Option<u32>) -> Result<Option<MustAsk>, String> {
     if level != Some(LEVEL_SCALE) {
         return Ok(None);
     }
@@ -709,13 +726,19 @@ impl TicketEngine {
             db.transition(project, id, |_| {
                 Ok(vec![("review_raised".to_string(), json!({"ticket": t.id, "label": t.label()}))])
             })?;
-            Ok::<_, anyhow::Error>(Ok(t.label()))
+            Ok::<_, anyhow::Error>(Ok((t.label(), t.parent_id.is_none())))
         });
         match raised.map_err(|e| e.to_string())? {
-            Ok(n) => {
+            Ok((n, plans)) => {
                 self.after(project);
+                // An epic's sub-task is planned with its epic, not by itself.
+                let planned = if plans {
+                    format!(" {}", planned_first(true))
+                } else {
+                    String::new()
+                };
                 Ok(format!(
-                    "Raised {n}. It is parked in the backlog for the owner. Your verdict is still needed."
+                    "Raised {n}. It is parked in the backlog for the owner.{planned} Your verdict is still needed."
                 ))
             }
             Err(skipped) => Ok(skipped),
@@ -857,8 +880,12 @@ impl TicketEngine {
             .agents_decide_up_to;
         let new_scale = run.level_scale == LEVEL_SCALE
             && args.get("level_scale").and_then(Value::as_u64) == Some(u64::from(LEVEL_SCALE));
-        let own = level < LEVEL_SCALE && level <= limit && (level < 10 || new_scale);
-        Ok(own.then_some(level))
+        let scale = if new_scale {
+            LEVEL_SCALE
+        } else {
+            hmux_core::must_ask::OLD_LEVEL_SCALE
+        };
+        Ok(within_limit(level, limit, scale).then_some(level))
     }
 
     fn tool_plan_change(&self, run: &Run, args: &Value) -> Result<String, String> {
@@ -1046,14 +1073,7 @@ impl TicketEngine {
             ));
         };
         self.after(project);
-        let mut msg = if proposed {
-            format!(
-                "Created {}. It is held in the backlog until the user approves it.",
-                t.label()
-            )
-        } else {
-            format!("Created {}.", t.label())
-        };
+        let mut msg = format!("Created {}. {}", t.label(), planned_first(proposed));
         if after_this {
             let after = self.label_of(&run.project_id, id);
             msg.push_str(&format!(" It will start after {after} is done."));
@@ -1485,6 +1505,9 @@ impl TicketTools for TicketEngine {
             Ok(None) => return Err("This tab is not planning a ticket.".into()),
             Err(e) => return Err(e.to_string()),
         };
+        if tool == "plan_ask" {
+            return self.plan_ask(agent_id, &project, id, args);
+        }
         let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
         let undo = |ev: i64| format!(" (undo: event {ev})");
         match tool {
@@ -1698,6 +1721,20 @@ impl TicketTools for TicketEngine {
                 ))
             }
             other => Err(format!("unknown tool {other}")),
+        }
+    }
+
+    fn is_plan_checker(&self, agent_id: &str) -> bool {
+        matches!(
+            self.with_db(|db| db.auto_plan_by_checker(agent_id)),
+            Ok(Some(_))
+        )
+    }
+
+    fn plan_check_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
+        match tool {
+            "plan_check_done" => self.check_done(agent_id, args),
+            _ => Err(format!("unknown tool {tool}")),
         }
     }
 

@@ -453,7 +453,7 @@ impl Tabs {
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     }
     fn told_to_go_on(&self) -> usize {
-        self.sent().matches("your last turn was cut off").count()
+        self.sent().matches("cut off the turn you were in").count()
     }
 }
 

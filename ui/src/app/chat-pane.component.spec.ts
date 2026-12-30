@@ -1450,17 +1450,31 @@ describe('ChatPaneComponent', () => {
     const png = new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' });
     const e = paste(t.el, [{ kind: 'file', type: 'image/png', getAsFile: () => png }]);
     expect(e.defaultPrevented).toBe(true);
-    await vi.waitFor(() => expect(t.api.savePastedImage).toHaveBeenCalledWith('iVBORw==', 'image/png'));
+    await vi.waitFor(() => expect(t.api.savePastedImage).toHaveBeenCalledWith('iVBORw==', 'image/png', { agentId: 'a1' }));
     await flush(t.f);
     const chips = qa(t.el, '.files .file');
     expect(chips.map((c) => q(c, '.f-name')!.textContent)).toEqual(['pasted-1.png']);
-    await vi.waitFor(() => expect(t.api.imagePreview).toHaveBeenCalledWith('/data/pasted/pasted-1.png'));
+    await vi.waitFor(() => expect(t.api.imagePreview).toHaveBeenCalledWith('/data/pasted/pasted-1.png', { agentId: 'a1' }));
     await flush(t.f);
     expect(q(chips[0], 'img.f-thumb')!.getAttribute('src')).toBe('data:image/png;base64,25');
     type(t.el, 'what is this');
     key(t.el, 'Enter');
     await flush(t.f);
     expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'what is this', ['/data/pasted/pasted-1.png']);
+  });
+
+  it('an image dropped on a remote agent is copied to its machine', async () => {
+    const t = setup({ type: 'ready' });
+    TestBed.inject(WorkspaceStore).workspaces.set([{ id: 'w1', connectionId: 'r1', agents: [{ id: 'a1' }] } as unknown as WorkspaceDto]);
+    await flush(t.f);
+    t.api.imagePreview.mockResolvedValueOnce('data:image/png;base64,iVBORw==');
+    t.drop('drop', ['/Users/me/shot.png', '/Users/me/notes.txt']);
+    await vi.waitFor(() => expect(t.api.savePastedImage).toHaveBeenCalledExactlyOnceWith('iVBORw==', 'image/png', { agentId: 'a1' }));
+    expect(t.api.imagePreview).toHaveBeenNthCalledWith(1, '/Users/me/shot.png');
+    await flush(t.f);
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', '', ['/data/pasted/pasted-1.png', '/Users/me/notes.txt']);
   });
 
   it('pasting text is left to the text box', async () => {
@@ -2288,6 +2302,73 @@ describe('ChatPaneComponent ticket ask', () => {
     await flush(t.f);
     expect(q(t.el, 'hmx-needs-you')!.textContent).toContain('Next question?');
     expect(q(t.el, 'hmx-needs-you [role=alert]')).toBeNull();
+  });
+
+  describe('from a planner', () => {
+    const plan = [
+      { question: 'Which layout?', detail: 'You will see it.', choices: [{ name: 'A section (Recommended)', line: 'Its own place' }, { name: 'A line', line: '' }] },
+      { question: 'May the full check run?', detail: '', choices: [] },
+    ];
+    const planAsk = { workspaceId: 'w1', id: 4, question: 'Which layout?\nMay the full check run?', detail: null, file: null, approval: false, mustAsk: 'It interrupts you', plan };
+    async function planner(asked: object, over: Record<string, unknown> = {}) {
+      const t = setup({ type: 'ready' }, [], { ticketOpenAsk: vi.fn().mockResolvedValue(asked), onBoardChanged: vi.fn(() => Promise.resolve(() => {})), ...over });
+      await flush(t.f);
+      const card = () => q(t.el, '.composer hmx-question-card');
+      const press = (name: string) => {
+        (qa(card()!, 'button').find((b) => b.textContent!.trim() === name) as HTMLButtonElement).click();
+        t.f.detectChanges();
+      };
+      return { ...t, card, press };
+    }
+
+    it('is the question card, one question at a time, and the answers go to the planner', async () => {
+      const t = await planner(planAsk);
+      expect(q(t.el, 'hmx-needs-you')).toBeNull();
+      expect(t.card()!.textContent).toContain('Question 1 of 2');
+      expect(t.card()!.textContent).toContain('Which layout?');
+      expect(t.card()!.textContent).toContain('It interrupts you');
+      expect(qa(t.card()!, '.q-opt').map((o) => o.querySelector('.o-title')!.textContent)).toEqual(['A section (Recommended)', 'A line']);
+      (qa(t.card()!, 'input[type=radio]')[1] as HTMLInputElement).click();
+      t.f.detectChanges();
+      t.press('Next');
+      expect(t.card()!.textContent).toContain('May the full check run?');
+      const own = q(t.card()!, 'input[type=text]') as HTMLInputElement;
+      own.value = 'yes, tonight';
+      own.dispatchEvent(new Event('input'));
+      t.f.detectChanges();
+      t.press('Submit');
+      expect(t.api.acpPrompt).toHaveBeenCalledExactlyOnceWith('a1', 'Which layout?\nA line\n\nMay the full check run?\nyes, tonight', []);
+      await flush(t.f);
+      expect(t.card()).toBeNull();
+    });
+
+    it('one question needs no numbering, and its answer goes alone', async () => {
+      const t = await planner({ ...planAsk, question: 'Which layout?', plan: plan.slice(0, 1) });
+      expect(q(t.card()!, '.q-msg')!.textContent).toBe('Which layout?');
+      (qa(t.card()!, 'input[type=radio]')[0] as HTMLInputElement).click();
+      const own = q(t.card()!, 'input[type=text]') as HTMLInputElement;
+      own.value = 'but smaller';
+      own.dispatchEvent(new Event('input'));
+      t.f.detectChanges();
+      t.press('Submit');
+      expect(t.api.acpPrompt).toHaveBeenCalledExactlyOnceWith('a1', 'A section\nbut smaller', []);
+    });
+
+    it('Submit waits for an answer; Skip leaves it to the planner', async () => {
+      const t = await planner(planAsk);
+      t.press('Next');
+      const submit = qa(t.card()!, 'button').find((b) => b.textContent!.trim() === 'Submit') as HTMLButtonElement;
+      expect(submit.disabled).toBe(true);
+      t.press('Skip');
+      expect(t.api.acpPrompt).toHaveBeenCalledExactlyOnceWith('a1', 'Go with your own pick.', []);
+    });
+
+    it('an answer that does not go through keeps the card and says so', async () => {
+      const t = await planner(planAsk, { acpPrompt: vi.fn().mockRejectedValue(new Error('gone')) });
+      t.press('Skip');
+      await flush(t.f);
+      expect(q(t.card()!, '[role=alert]')!.textContent).toContain('gone');
+    });
   });
 
   it('shows_nothing_without_an_open_question', async () => {

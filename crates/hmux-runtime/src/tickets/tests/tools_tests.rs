@@ -211,6 +211,26 @@ fn create_limit_per_run() {
     assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().created_count, 2);
 }
 
+/// An agent's ticket starts only with an approved plan: approve every Backlog
+/// one and let the scheduler run.
+fn approve_plans(e: &Env) {
+    e.eng
+        .with_db(|db| {
+            for t in db.tickets(P)? {
+                if t.state == TicketState::Backlog {
+                    db.transition(P, t.id, |t| {
+                        t.plan_approved_ms = Some(1);
+                        Ok(vec![])
+                    })?;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    e.eng.schedule(P);
+    e.eng.idle();
+}
+
 #[test]
 fn held_tickets_never_autostart() {
     let Some(e) = env(json!({"agent_ticket_mode": "hold"})) else {
@@ -230,7 +250,7 @@ fn auto_mode_created_tickets_start() {
         return;
     };
     call(&e, "ticket_create", json!({"title": "idea"})).unwrap();
-    e.eng.idle();
+    approve_plans(&e);
     assert!(!ticket(&e, 2).proposed);
     assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
 }
@@ -300,9 +320,12 @@ fn create_without_flag_is_unchanged() {
         json!({"title": "child", "after_this": false}),
     )
     .unwrap();
-    assert_eq!(out, "Created T-2.");
+    assert_eq!(
+        out,
+        "Created T-2. It is planned first, then starts on its own."
+    );
     call(&e, "ticket_create", json!({"title": "other"})).unwrap();
-    e.eng.idle();
+    approve_plans(&e);
     assert_eq!(ticket(&e, 2).starts_after, None);
     assert_eq!(ticket(&e, 3).starts_after, None);
     assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
@@ -319,7 +342,7 @@ fn create_with_after_this_in_hold_mode_is_still_proposed_and_waiting() {
         json!({"title": "c", "after_this": true}),
     )
     .unwrap();
-    assert!(out.contains("held in the backlog"), "{out}");
+    assert!(out.contains("waits for the user to approve"), "{out}");
     assert!(out.contains("It will start after T-1 is done."), "{out}");
     let t = ticket(&e, 2);
     assert!(t.proposed);
@@ -2146,6 +2169,7 @@ mod planning {
 
     #[test]
     fn park_takes_a_queued_ticket_out_of_the_queue() {
+        use crate::tickets::autoplan::{AutoPlan, Phase};
         use crate::tickets::commands::{ticket_park, ticket_ready};
         let Some(e) = env_with(json!({"auto_start": false}), false) else {
             return;
@@ -2154,6 +2178,10 @@ mod planning {
             let mut t = new_ticket("Queued", true, None);
             t.created_by = by;
             let id = e.eng.create(P, t).unwrap().id;
+            // Planning is over for it: parking is the owner's again.
+            e.eng
+                .with_db(|db| db.set_auto_plan(P, id, &AutoPlan::new(Phase::Skipped)))
+                .unwrap();
             ticket_ready(&e.eng, P, id).unwrap();
             ticket_park(&e.eng, P, id).unwrap();
             // Parked already: nothing to do, no error.
