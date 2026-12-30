@@ -12,7 +12,7 @@ import { plannerOf } from './planning';
 import { TicketBarComponent } from './ticket-bar.component';
 import { TicketEditorService, TicketField } from './ticket-editor.service';
 import { TicketFieldsComponent } from './ticket-fields.component';
-import { labelFor } from './ticket-card.component';
+import { labelFor, AUTO_PLAN_WORDS } from './ticket-card.component';
 import { TicketMenuComponent } from './ticket-menu.component';
 import { NEW_TICKET, TicketTabsService } from './ticket-tabs.service';
 import { TicketView, ViewFacts, followView } from './ticket-view';
@@ -207,6 +207,7 @@ export class BacklogPageComponent {
   protected readonly status = computed(() => {
     if (this.id() === null) return 'New ticket';
     const t = this.ticket();
+    if (t?.autoPlan) return AUTO_PLAN_WORDS[t.autoPlan];
     return t && !t.proposed ? 'Queued' : 'Saved draft';
   });
   protected readonly canQueue = computed(() => !!this.ticket()?.proposed && !this.hasPlan() && !this.busy());
@@ -477,7 +478,9 @@ export class BacklogPageComponent {
     this.error.set('');
     this.asked.set(null);
     if (!this.busy()) this.sending.set(true);
-    if (id !== null && this.ticket()?.proposed === false) void this.api.ticketPark(this.workspaceId(), id).catch(() => {});
+    // An answer to the planner is not a takeover: the ticket stays queued.
+    const t = this.ticket();
+    if (id !== null && t?.proposed === false && t.autoPlan !== 'asking') void this.api.ticketPark(this.workspaceId(), id).catch(() => {});
   }
 
   private async act(fn: (ws: string, id: number) => Promise<string | null | void>): Promise<void> {

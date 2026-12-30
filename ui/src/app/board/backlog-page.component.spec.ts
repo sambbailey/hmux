@@ -432,6 +432,25 @@ describe('BacklogPageComponent', () => {
     expect(c.calls).toEqual([]);
   });
 
+  it('says where hmux planning stands', async () => {
+    const { status, show } = await setup({ t: ticket({ autoPlan: 'queued' }) });
+    expect(status()).toBe('Waiting to be planned');
+    await show(ticket({ autoPlan: 'planning' }));
+    expect(status()).toBe('Planning');
+    await show(ticket({ autoPlan: 'asking' }));
+    expect(status()).toBe('Needs your answer');
+    await show(ticket({ autoPlan: 'failed' }));
+    expect(status()).toBe('Couldn’t plan');
+    await show(ticket({ autoPlan: 'ready', proposed: false }));
+    expect(status()).toBe('Plan ready');
+  });
+
+  it('answering the planner’s question leaves the ticket in the queue', async () => {
+    const a = await setup({ t: ticket({ proposed: false, autoPlan: 'asking' }), agents: [agent('needs_you')] });
+    a.chat()!.sent.emit();
+    expect(a.calls).toEqual([]);
+  });
+
   it('opened to plan, it plans straight away, once', async () => {
     const a = await setup({ before: () => TestBed.inject(TicketTabsService).open('w', 7, { plan: true }) });
     expect(a.calls).toEqual(['planOpen']);

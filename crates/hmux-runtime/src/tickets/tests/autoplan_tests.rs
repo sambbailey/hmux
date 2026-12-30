@@ -738,3 +738,51 @@ mod plan_ask {
         }
     }
 }
+
+#[test]
+fn auto_plan_reads_on_the_ticket_for_each_phase() {
+    let e = env(json!({}));
+    let id = e.chat();
+    let read = |e: &Env| {
+        let board = commands::board_state(&e.eng, P).unwrap();
+        let row = board.tickets.into_iter().find(|t| t.id == id).unwrap();
+        let detail = commands::ticket_detail(&e.eng, P, id).unwrap().ticket;
+        assert_eq!(row.auto_plan, detail.auto_plan);
+        assert_eq!(row.auto_plan_question, detail.auto_plan_question);
+        (row.auto_plan, row.auto_plan_question)
+    };
+    for (phase, want) in [
+        (Phase::Queued, Some("queued")),
+        (Phase::Running, Some("planning")),
+        (Phase::Checking, Some("planning")),
+        (Phase::Asking, Some("asking")),
+        (Phase::Ready, Some("ready")),
+        (Phase::Failed, Some("failed")),
+        (Phase::Manual, None),
+        (Phase::Skipped, None),
+        (Phase::Done, None),
+    ] {
+        let mut a = AutoPlan::new(phase);
+        a.question = Some("Which one?".into());
+        e.eng.with_db(|db| db.set_auto_plan(P, id, &a)).unwrap();
+        let question = (phase == Phase::Asking).then(|| "Which one?".to_string());
+        assert_eq!(
+            read(&e),
+            (want.map(String::from), question),
+            "{}",
+            phase.as_str()
+        );
+    }
+    let ready = AutoPlan::new(Phase::Ready);
+    e.eng.with_db(|db| db.set_auto_plan(P, id, &ready)).unwrap();
+    e.save_plan(id, &[None]);
+    e.eng
+        .with_db(|db| {
+            db.transition(P, id, |t| {
+                t.plan_approved_ms = Some(1);
+                Ok(Vec::new())
+            })
+        })
+        .unwrap();
+    assert_eq!(read(&e).0, None);
+}

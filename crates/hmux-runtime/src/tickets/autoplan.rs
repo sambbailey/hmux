@@ -142,6 +142,23 @@ pub(crate) fn unplanned(t: &Ticket, a: Option<&AutoPlan>) -> bool {
         && a.is_none_or(|a| a.phase != Phase::Skipped)
 }
 
+/// Where planning stands, as the card says it: `queued`, `planning`, `asking`,
+/// `ready` or `failed`. None once there is nothing to say.
+pub(super) fn shown(t: &Ticket, a: Option<&AutoPlan>) -> Option<&'static str> {
+    if t.state != TicketState::Backlog || t.plan_approved_ms.is_some() {
+        return None;
+    }
+    match a.map(|a| a.phase) {
+        Some(Phase::Queued) => Some("queued"),
+        Some(Phase::Running | Phase::Checking) => Some("planning"),
+        Some(Phase::Asking) => Some("asking"),
+        Some(Phase::Ready) => Some("ready"),
+        Some(Phase::Failed) => Some("failed"),
+        Some(Phase::Manual | Phase::Skipped | Phase::Done) => None,
+        None => (unplanned(t, None) && t.plan.is_empty()).then_some("queued"),
+    }
+}
+
 impl TicketEngine {
     /// The owner started the ticket: its planning stops.
     pub(super) fn skip_auto_plan(&self, project: &str, id: u32) -> Result<()> {
@@ -652,7 +669,7 @@ impl TicketEngine {
 mod tests {
     use super::*;
     use crate::tickets::db::Db;
-    use crate::tickets::{NewTicket, TicketKind};
+    use crate::tickets::{NewTicket, PlanStep, StepStatus, TicketKind};
 
     fn ticket(by: CreatedBy, parent: Option<u32>) -> Ticket {
         let mut db = Db::open_in_memory().unwrap();
@@ -673,6 +690,26 @@ mod tests {
         }
         db.create_ticket("A", nt(TicketKind::Task, parent, by), 1)
             .unwrap()
+    }
+
+    #[test]
+    fn auto_plan_with_nothing_stored_reads_queued() {
+        let mut t = ticket(CreatedBy::Chat, None);
+        assert_eq!(shown(&t, None), Some("queued"));
+        assert_eq!(shown(&ticket(CreatedBy::User, None), None), None);
+        // A plan already saved is not waiting for one.
+        t.plan.push(PlanStep {
+            n: 1,
+            title: "s".into(),
+            files: Vec::new(),
+            new_files: Vec::new(),
+            change: "c".into(),
+            check: "k".into(),
+            sub: None,
+            status: StepStatus::Todo,
+            note: String::new(),
+        });
+        assert_eq!(shown(&t, None), None);
     }
 
     #[test]

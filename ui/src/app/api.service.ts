@@ -957,6 +957,8 @@ export interface PlanChangeDto {
   after: PlanStepDto;
 }
 export type PlanStage = 'talk' | 'design' | 'plan' | 'approve' | 'approved';
+export type AutoPlanState = 'queued' | 'planning' | 'asking' | 'ready' | 'failed';
+
 export interface TicketDto {
   id: number;
   title: string;
@@ -1031,6 +1033,10 @@ export interface TicketDto {
   planStage: PlanStage;
   /** Made by Plan it with Claude and not renamed yet: the title is a stopgap, shown as "Naming…". */
   naming?: boolean;
+  /** Backlog only: where hmux's own planning stands; null or absent otherwise. */
+  autoPlan?: AutoPlanState | null;
+  /** What the planner asked, while `autoPlan` is `asking`. */
+  autoPlanQuestion?: string | null;
 }
 export interface BoardDto {
   isGit: boolean;
