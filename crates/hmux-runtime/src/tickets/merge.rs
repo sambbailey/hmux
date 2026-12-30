@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{anyhow, Result};
+use serde_json::json;
 
+use super::checks;
 use super::config::{self, MergerFor, RerunChecks};
 use super::effects::vars;
 use super::engine::{lock, snapshot, TicketEngine};
@@ -44,6 +46,11 @@ pub(super) struct BranchFacts {
 /// How many times a merge catches up with a base that keeps moving before
 /// it gives up.
 const CATCH_UP_TRIES: u32 = 3;
+
+/// The repo's own answer to whether a moved base needs the checks again,
+/// relative to the run's folder (see `recheck_skip`).
+const RECHECK: &str = ".hmux/recheck-needed";
+const RECHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A top-level merge blocked by the base checkout's uncommitted changes
 /// retries this often until it can merge or the owner acts.
@@ -134,6 +141,45 @@ impl TicketEngine {
             .and_then(|d| worktree::repo_root(&d))
     }
 
+    /// Whether `tip` must be checked before it merges: not when it is what the
+    /// checks passed on, or that plus catch-up merges the repo says cannot
+    /// matter. A skip is judged against the checked commit, so skips never add
+    /// up to something unchecked. It goes in the history once per `tip`.
+    fn needs_recheck(
+        &self,
+        project: &str,
+        run: &Run,
+        repo: &Path,
+        base: &str,
+        tip: &str,
+        noted: &mut Option<String>,
+    ) -> Result<bool> {
+        let Some(checked) = self.with_db(|db| db.checked_sha(run.id))? else {
+            return Ok(true);
+        };
+        if checked == tip {
+            return Ok(false);
+        }
+        let base_ref = format!("refs/heads/{base}");
+        if !git::only_catch_ups_since(repo, tip, &checked, &base_ref) {
+            return Ok(true);
+        }
+        let base_tip = git::rev(repo, &base_ref)?;
+        let cwd = self.run_cwd(project, run);
+        let Some(reason) = recheck_skip(&cwd, &checked, &base_tip) else {
+            return Ok(true);
+        };
+        if noted.as_deref() != Some(tip) {
+            let payload = json!({ "reason": reason });
+            let now = self.host().now_ms();
+            self.with_db(|db| {
+                db.add_event(project, run.ticket_id, "checks_skipped", &payload, now)
+            })?;
+            *noted = Some(tip.to_string());
+        }
+        Ok(false)
+    }
+
     /// Id of the ticket's newest `approve` event.
     fn latest_approve(&self, project: &str, id: u32) -> Result<Option<i64>> {
         Ok(self
@@ -200,6 +246,9 @@ impl TicketEngine {
         // and catch-ups lost to a moving base.
         let (mut pass, mut catch_ups) = (0u32, 0u32);
         let mut alerted = false;
+        // The tip whose skipped recheck is already in the history: a merge
+        // waiting on the base checkout loops over it again and again.
+        let mut noted = None;
         let mut locks = LockWait::default();
         while catch_ups < CATCH_UP_TRIES {
             let attempt = pass;
@@ -246,15 +295,15 @@ impl TicketEngine {
                 self.with_db(|db| db.set_submitted_sha(run.id, &now))?;
                 tip = now;
             }
-            // The first pass follows the config; later passes only re-check
-            // code that changed (a new catch-up merge).
+            // `Always` checks on the first pass and then code that changed (a
+            // new catch-up merge); `WhenBaseMoved` asks on every pass.
             let rerun = has_checks
                 && match cfg.rerun_checks_before_merge {
                     RerunChecks::Never => false,
-                    _ if merged_now => true,
-                    _ if attempt > 0 => false,
-                    RerunChecks::Always => true,
-                    RerunChecks::WhenBaseMoved => base_moved(&run, &repo, &base),
+                    RerunChecks::Always => merged_now || attempt == 0,
+                    RerunChecks::WhenBaseMoved => {
+                        self.needs_recheck(project, &run, &repo, &base, &tip, &mut noted)?
+                    }
                 };
             if rerun {
                 let Some((passed, tail, _)) = self.check_once(project, &run, &cfg)? else {
@@ -710,7 +759,22 @@ fn conflicts_logged(
     })
 }
 
-/// The base has moved since the run started.
-fn base_moved(run: &Run, repo: &Path, base: &str) -> bool {
-    git::rev(repo, &format!("refs/heads/{base}")).map_or(true, |tip| tip != run.base_sha)
+/// Why the repo's `.hmux/recheck-needed` says checks that passed on `checked`
+/// need not run again. `None` (run them) unless it exits 0 with a last line
+/// `skip: <reason>`.
+fn recheck_skip(cwd: &Path, checked: &str, base_tip: &str) -> Option<String> {
+    if !cwd.join(RECHECK).is_file() {
+        return None;
+    }
+    let out = checks::run(
+        &format!("{RECHECK} {checked} {base_tip}"),
+        cwd,
+        RECHECK_TIMEOUT,
+        4096,
+    );
+    if out.exit_code != Some(0) || out.timed_out {
+        return None;
+    }
+    let last = out.output_tail.lines().last()?;
+    last.strip_prefix("skip: ").map(str::to_string)
 }

@@ -1150,6 +1150,16 @@ impl Db {
         Ok(())
     }
 
+    /// A run from before `checked_sha` was recorded.
+    #[cfg(test)]
+    pub fn clear_checked_sha(&mut self, run: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ticket_runs SET checked_sha = NULL WHERE id = ?1",
+            [run],
+        )?;
+        Ok(())
+    }
+
     pub fn checked_sha(&self, run: i64) -> Result<Option<String>> {
         Ok(self
             .conn
