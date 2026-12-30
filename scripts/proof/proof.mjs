@@ -301,8 +301,15 @@ await check('3. Stand-in Claude', async () => {
   if (!(await page.locator('hmx-board').isVisible())) await page.locator('.board-btn').click();
   await page.locator('.new-btn').waitFor();
   expect((await page.locator('hmx-needs-claude').count()) === 0, 'with the stand-in the board is open, with "New ticket"');
-  const calls = read(path.join(main.home, 'claude-calls.log')).trim().split('\n');
-  expect(calls.length > 0 && calls[0] !== '', `stand-in calls: ${[...new Set(calls)].join(' | ')}`);
+  // The board only needs Claude installed. Settings › Agents also asks whether it is signed in.
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Agents', exact: true }).or(page.getByRole('tab', { name: 'Agents', exact: true })).click();
+  const calls = () => read(path.join(main.home, 'claude-calls.log')).trim().split('\n');
+  await until('hmux to ask the stand-in who is signed in', () => calls().includes('auth status --json'));
+  await page.getByText('Ready', { exact: true }).first().waitFor();
+  expect(true, 'Settings › Agents reads "Ready": installed and signed in');
+  expect(true, `stand-in calls: ${[...new Set(calls())].join(' | ')}`);
+  await shot(page, '3-settings-agents');
 });
 
 await check('4. Clean-up', async () => {
