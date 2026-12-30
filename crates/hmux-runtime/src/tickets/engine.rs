@@ -639,9 +639,9 @@ impl TicketEngine {
         t
     }
 
-    /// [`Self::apply`] for the result of `run`'s checks: dropped when the run is
-    /// no longer the ticket's live one at its checks (stopped, or reset and
-    /// started again while the command ran).
+    /// [`Self::apply`] for the result of `run`'s checks, or what follows from a
+    /// pre-merge check: dropped when the run is no longer the ticket's live one
+    /// at its checks (stopped, or reset and started again while the command ran).
     pub(super) fn apply_checked(
         &self,
         project: &str,
