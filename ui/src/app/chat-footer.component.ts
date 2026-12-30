@@ -6,7 +6,7 @@ import { BUSY_HINT, MODELS } from './model';
 import { EFFORTS } from './effort';
 import { OptionChoice, OptionPickerComponent } from './option-picker.component';
 import { canActOnCtx, ctxLevel } from './ctx';
-import { CLAUDE_TAB_MODES, plannedStart } from './settings';
+import { CLAUDE_TAB_MODES, DEFAULT_SETTINGS, plannedStart } from './settings';
 import { nextChoice, PickerCategory } from './picker-cycle';
 import { GaugeRingComponent } from './gauge-ring.component';
 import { VoicePillComponent } from './voice-pill.component';
@@ -69,7 +69,7 @@ function loadResolved(): Partial<Record<'model' | 'effort', string>> {
         />
       }
     </div>
-    <span class="voice"><hmx-voice-pill [agentId]="agent().id" /></span>
+    <span class="voice"><hmx-voice-pill [agentId]="voiceKey() ?? id()" /></span>
     @if (pct() !== null) {
       @if (actionable()) {
         <span class="ctx-wrap">
@@ -124,7 +124,16 @@ function loadResolved(): Partial<Record<'model' | 'effort', string>> {
   `,
 })
 export class ChatFooterComponent {
-  readonly agent = input.required<AgentDto>();
+  /** Null: there is none yet (`held`). */
+  readonly agent = input.required<AgentDto | null>();
+  /** Whose dictation the mic starts; the agent's own when not given. */
+  readonly voiceKey = input<string | null>(null);
+  /** Off for a planner: it only reads, so there is no mode to pick. */
+  readonly modes = input(true);
+  /** No agent yet: what one will start with. A pick is the parent's to keep (`picked`). */
+  readonly held = input<{ model: string | null; effort: string | null } | null>(null);
+  readonly picked = output<{ category: 'model' | 'thought_level'; value: string }>();
+  protected readonly id = computed(() => this.agent()?.id ?? '');
   /** The session config options the adapter reported (empty before it starts). */
   readonly config = input<AcpConfigOption[]>([]);
   /** The tab is mid-turn: compacting and handoff wait. */
@@ -140,7 +149,10 @@ export class ChatFooterComponent {
 
   protected readonly menuOpen = signal(false);
   /** A Codex or Grok tab: nothing of Claude's shows or is remembered. */
-  private readonly harness = computed(() => harnessOf(this.agent()));
+  private readonly harness = computed(() => {
+    const a = this.agent();
+    return a && harnessOf(a);
+  });
   /** The saved defaults, to name what a not-yet-started tab will use. */
   private readonly settings = signal<SettingsDto | null>(null);
   /** The last real model/effort names a started tab reported, to name "Default" before a tab starts. */
@@ -164,13 +176,13 @@ export class ChatFooterComponent {
 
   constructor() {
     effect(() => {
-      this.agent().id;
+      this.id();
       if (this.isLocal()) untracked(() => this.loadLocalModels());
     });
     // The tab's row caught up (or moved elsewhere): it is what shows.
     effect(() => {
-      this.agent().acpModel;
-      this.agent().acpMode;
+      this.agent()?.acpModel;
+      this.agent()?.acpMode;
       this.localPicks.set({});
     });
     const close = (e: Event) => {
@@ -182,13 +194,13 @@ export class ChatFooterComponent {
       document.removeEventListener('keydown', close);
       document.removeEventListener('click', close);
     });
-    effect(() => this.atStart.set(startPicks.get(this.agent().id) ?? {}));
+    effect(() => this.atStart.set(startPicks.get(this.id()) ?? {}));
     void this.api.getSettings().then((s) => this.settings.set(s)).catch(() => {});
     const unSettings = this.api.onSettingsChanged((s) => this.settings.set(s));
     inject(DestroyRef).onDestroy(() => void unSettings.then((f) => f()));
     // The adapter refused a pick: drop the dimmed values and say why.
     const un = this.api.onAcpConfigError((e) => {
-      if (e.agentId !== this.agent().id) return;
+      if (e.agentId !== this.id()) return;
       const picked = this.config().filter((o) => o.id in this.picks());
       this.picks.set({});
       const what = picked.map((o) => o.name).join(' and ') || 'the setting';
@@ -200,7 +212,7 @@ export class ChatFooterComponent {
       const cfg = this.config();
       this.picks.set({});
       // Started: the adapter's own config now names what the tab runs with.
-      if (cfg.length) startPicks.delete(untracked(this.agent).id);
+      if (cfg.length) startPicks.delete(untracked(this.id));
       const next = { ...untracked(this.resolved) };
       // Claude's "last model" memory: a Codex or Grok tab's models must not overwrite it.
       if (this.harness()) return;
@@ -237,7 +249,7 @@ export class ChatFooterComponent {
     const key = category === 'mode' ? 'mode' : 'model';
     this.localPicks.update((p) => ({ ...p, [key]: value }));
     try {
-      await this.api.acpSetConfig(this.agent().id, key, key === 'model' ? `ollama/${value}` : value, false);
+      await this.api.acpSetConfig(this.id(), key, key === 'model' ? `ollama/${value}` : value, false);
     } catch (e) {
       this.localPicks.update(({ [key]: _, ...rest }) => rest);
       this.failed.emit(`Couldn't change the ${key}: ${e instanceof Error ? e.message : String(e)}`);
@@ -257,8 +269,8 @@ export class ChatFooterComponent {
         category: 'model' as const,
         label: 'Model',
         choices: models.map((m) => ({ value: m.id, name: m.name, detail: `${m.vision ? 'images' : 'text only'} · ${modelSize(m.size)}` })),
-        current: picks.model ?? agent.acpModel ?? settings?.localModel ?? models[0]?.id ?? '',
-        fallback: agent.acpModel ?? settings?.localModel ?? 'Model',
+        current: picks.model ?? agent?.acpModel ?? settings?.localModel ?? models[0]?.id ?? '',
+        fallback: agent?.acpModel ?? settings?.localModel ?? 'Model',
         pending: picks.model !== undefined,
         keyHint: KEY_HINTS.model,
         action: 'Get more models in Ollama',
@@ -268,7 +280,7 @@ export class ChatFooterComponent {
         category: 'mode' as const,
         label: 'Mode',
         choices: HARNESSES.local.modes.map((m) => ({ value: m.value, name: m.label })),
-        current: picks.mode ?? agent.acpMode ?? settings?.localMode ?? HARNESSES.local.defaultMode,
+        current: picks.mode ?? agent?.acpMode ?? settings?.localMode ?? HARNESSES.local.defaultMode,
         fallback: 'Ask first',
         pending: picks.mode !== undefined,
         keyHint: KEY_HINTS.mode,
@@ -278,7 +290,13 @@ export class ChatFooterComponent {
   }
 
   protected readonly pickers = computed(() => {
+    return this.allPickers().filter((p) => p.category !== 'mode' || this.modes());
+  });
+  private readonly allPickers = computed(() => {
     if (this.isLocal()) return this.localPickers();
+    const held = this.held();
+    const saved = this.settings() ?? DEFAULT_SETTINGS;
+    const settings = held ? { ...saved, defaultModel: held.model ?? saved.defaultModel, claudeEffort: held.effort ?? saved.claudeEffort } : this.settings();
     const cfg = this.config();
     const picks = this.picks();
     const atStart = this.atStart();
@@ -289,7 +307,7 @@ export class ChatFooterComponent {
       if (cfg.length ? !opt : !beforeStart) return null;
       const pick = opt ? picks[opt.id] : undefined;
       const notStarted = cfg.length === 0;
-      const planned = plannedStart(this.settings());
+      const planned = plannedStart(settings);
       const known = this.resolved();
       if (planned.model === 'Default' && known.model) planned.model = known.model;
       if (planned.effort === 'Default' && known.effort) planned.effort = known.effort;
@@ -301,7 +319,7 @@ export class ChatFooterComponent {
         label,
         opt,
         choices: opt?.options ?? START_CHOICES[category]?.() ?? [],
-        current: pick ?? opt?.current ?? atStart[category] ?? '',
+        current: pick ?? opt?.current ?? (held ? (category === 'model' ? held.model : category === 'thought_level' ? held.effort : null) : atStart[category]) ?? '',
         pending: pick !== undefined,
         disabled: this.starting(),
         hint: BUSY_HINT,
@@ -337,7 +355,7 @@ export class ChatFooterComponent {
     if (value === (this.picks()[opt.id] ?? opt.current)) return;
     this.picks.update((p) => ({ ...p, [opt.id]: value }));
     try {
-      await this.api.acpSetConfig(this.agent().id, opt.id, value, remember);
+      await this.api.acpSetConfig(this.id(), opt.id, value, remember);
     } catch (e) {
       this.picks.update(({ [opt.id]: _, ...rest }) => rest);
       this.failed.emit(`Couldn't change ${opt.name}: ${e instanceof Error ? e.message : String(e)}`);
@@ -345,7 +363,11 @@ export class ChatFooterComponent {
   }
   /** A pick before the tab starts: held by hmux and applied when the adapter starts. */
   protected async chooseAtStart(category: string, value: string): Promise<void> {
-    const id = this.agent().id;
+    if (this.held()) {
+      if (category === 'model' || category === 'thought_level') this.picked.emit({ category, value });
+      return;
+    }
+    const id = this.id();
     const prev = this.atStart();
     const next = { ...prev, [category]: value };
     startPicks.set(id, next);
@@ -363,8 +385,8 @@ export class ChatFooterComponent {
   /** Whole percent, or null until the first usage is reported. */
   protected readonly pct = computed(() => {
     const a = this.agent();
-    const p = a.contextPct;
-    return a.kind === 'acp' && typeof p === 'number' && Number.isFinite(p) ? Math.round(p) : null;
+    const p = a?.contextPct;
+    return a?.kind === 'acp' && typeof p === 'number' && Number.isFinite(p) ? Math.round(p) : null;
   });
   protected readonly level = computed(() => {
     const l = ctxLevel(this.pct() ?? 0);

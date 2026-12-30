@@ -317,8 +317,8 @@ function cannotRun(type: AcpTabState['type']): boolean {
         }
         </ng-container>
       </hmx-message-box>
-      @if (!embedded()) {
-      <hmx-chat-footer [style.display]="viewing() ? 'none' : null" [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" [canCompact]="canCompact()" (compact)="compact()" (handoff)="startHandoff()" />
+      @if (!dock()) {
+      <hmx-chat-footer [style.display]="viewing() ? 'none' : null" [agent]="agent()" [modes]="!embedded()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" [canCompact]="canCompact()" (compact)="compact()" (handoff)="startHandoff()" />
       <div #foot class="foot mono">
         @if (pinned()) {
           <button type="button" class="f-status" title="Back to the chat" (click)="unpin()">{{ footStatus() || 'Back to chat' }}</button>
@@ -711,6 +711,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly footHint = computed(() => {
     if (this.viewing()) return 'esc to go back';
     const queued = !this.hasDraft() && this.queue().length > 0;
+    if (this.answers() && this.typedKey() && this.hasDraft()) return '⏎ answer · esc to stop';
     if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : queued ? '⌘⏎ send queued now · esc to stop' : 'esc to stop';
     if (this.busy()) return '';
     if (queued) return '⏎ send queued';

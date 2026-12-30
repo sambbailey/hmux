@@ -153,7 +153,7 @@ describe('ChatPaneComponent read-only', () => {
 });
 
 describe('ChatPaneComponent embedded (a ticket planning chat)', () => {
-  it('hides hmux\'s opening brief and the model / mode footer', async () => {
+  it('hides hmux\'s opening brief, and has the footer without a mode', async () => {
     const { f, el } = setup({ type: 'ready' }, [
       { kind: 'prompt', text: 'You are planning ticket T-9' },
       { kind: 'text', text: 'Two questions first.' },
@@ -165,9 +165,27 @@ describe('ChatPaneComponent embedded (a ticket planning chat)', () => {
     expect(el.textContent).not.toContain('You are planning ticket');
     expect(el.textContent).toContain('Two questions first.');
     expect(el.textContent).toContain('Same as tabs');
-    expect(q(el, 'hmx-chat-footer')).toBeNull();
-    expect(q(el, '.foot')).toBeNull();
+    expect(qa(el, 'hmx-chat-footer hmx-option-picker').length).toBe(2);
+    expect(q(el, 'hmx-voice-pill')).not.toBeNull();
+    expect(q(el, '.foot .f-hint')!.textContent).toBe('⏎ send · ⇧⏎ new line');
     expect(q(el, '.composer')).toBeTruthy();
+  });
+
+  it('⇧Tab and ⌥M change no mode', async () => {
+    const startPick = vi.fn().mockResolvedValue(undefined);
+    const { el } = await planning({ type: 'ready' }, [], { acpSetStartPick: startPick });
+    input(el).dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+    input(el).dispatchEvent(new KeyboardEvent('keydown', { key: 'µ', code: 'KeyM', altKey: true, bubbles: true, cancelable: true }));
+    expect(startPick).not.toHaveBeenCalled();
+    expect(q(el, '[role=listbox]')).toBeNull();
+  });
+
+  it('says it waits for the answer, and what ↵ does', async () => {
+    const { f, el } = await planning(speed);
+    expect(q(el, '.foot .f-status')!.textContent).toBe('Waiting for your answer');
+    type(el, 'yes');
+    f.detectChanges();
+    expect(q(el, '.foot .f-hint')!.textContent).toBe('⏎ answer · esc to stop');
   });
 
   const speed: AcpTabState = {
