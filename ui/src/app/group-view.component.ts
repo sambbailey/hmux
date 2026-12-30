@@ -36,6 +36,7 @@ interface Drag {
             <hmx-agent-cell
               [attr.data-cell]="node.agentId"
               [agent]="a"
+              [machine]="machine()"
               [focused]="node.agentId === focusedId()"
               [active]="!peek() && node.agentId === focusedId()"
               [peek]="peek()"
@@ -140,6 +141,8 @@ export class GroupViewComponent implements OnDestroy {
   /** The workspace path, shown once, in the focused cell's status line. */
   readonly pathText = input('');
   readonly pathTitle = input('');
+  /** The linked remote the split is on. */
+  readonly machine = input<string | null>(null);
 
   readonly focusCell = output<string>();
   readonly ratioChange = output<{ path: ('a' | 'b')[]; ratio: number }>();

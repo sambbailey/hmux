@@ -4,22 +4,22 @@
   <!-- Title bar: window controls (macOS), project switcher, the selected tab's name, palette and settings. -->
   <div class="chrome" [class.beside]="barStart() > 0" [style.left.px]="barStart()" data-strip data-tauri-drag-region>
     @if (workspace(); as w) {
-      @if (editingWsId() === w.id) {
+      @if (editingWsId() === home()!.id) {
         <input
           #wsRename
           class="ws-rename"
           aria-label="Workspace name"
-          [value]="w.name"
+          [value]="home()!.name"
           [attr.maxlength]="maxWsName"
-          (keydown.enter)="commitWsRename(w, wsRename.value)"
+          (keydown.enter)="commitWsRename(home()!, wsRename.value)"
           (keydown.escape)="cancelWsRename()"
-          (blur)="commitWsRename(w, wsRename.value)"
+          (blur)="commitWsRename(home()!, wsRename.value)"
         />
       } @else {
         <hmx-project-menu
-          [workspaces]="workspaces()"
-          [selectedId]="w.id"
-          (select)="pickWorkspace($event)"
+          [workspaces]="menuWorkspaces()"
+          [selectedId]="home()!.id"
+          (select)="pickListed($event)"
           [remotes]="remoteChips()"
           (add)="addWorkspace($event)"
           (contextMenu)="openWorkspaceMenu($event)"
@@ -79,10 +79,12 @@
         @if (!trusted()) {
           <button type="button" class="hmx-pill" aria-haspopup="dialog" title="Git, the board and this workspace's Claude settings are off. Click to trust the folder" (click)="askTrust(gw.id)">Not trusted</button>
         } @else {
-          @if (!gw.connectionId) {
-            <hmx-link-pill [workspaceId]="gw.id" (openGit)="openGit()" (openTicket)="openTicket(gw.id, $event)" />
+          @if (home()!; as hw) {
+            @if (!hw.connectionId) {
+              <hmx-link-pill [workspaceId]="hw.id" (openGit)="openGit()" (openTicket)="openTicket(hw.id, $event)" />
+            }
           }
-          <hmx-git-pill [workspaceId]="gw.id" [refresh]="gitTick()" [active]="gitOpen() && !settingsOpen()" (open)="openGit($event)" (repo)="gitRepo.set($event)" />
+          <hmx-git-pill [workspaceId]="boardOpen() ? home()!.id : gw.id" [refresh]="gitTick()" [active]="gitOpen() && !settingsOpen()" (open)="openGit($event)" (repo)="gitRepo.set($event)" />
         }
       }
       <hmx-machine-meter />
@@ -247,7 +249,12 @@
       <div class="error" [style.margin-left.px]="barStart()">{{ e }}</div>
     }
     <div data-under style="display: contents" [attr.inert]="paneCovered() ? '' : null">
-      @if (activeGroup(); as g) {
+      @if (unreachable()) {
+        <div class="status-line"><hmx-server-icon [size]="12" /><span class="machine">{{ linked.machineOf(workspace()!.id) }}</span></div>
+        <div class="empty">
+          <p role="status">Can’t reach {{ linked.machineOf(workspace()!.id) }}. This tab carries on there and comes back when it reconnects.</p>
+        </div>
+      } @else if (activeGroup(); as g) {
         @for (gk of [g.id]; track gk) {
           <hmx-group-view
             [group]="g"
@@ -266,6 +273,7 @@
             [theme]="resolvedTheme()"
             [pathText]="tilde(workspace()!.path)"
             [pathTitle]="workspace()!.path"
+            [machine]="linked.machineOf(workspace()!.id)"
             (focusCell)="onFocusCell($event)"
             (ratioChange)="onRatioChange(workspace()!.id, g, $event)"
             (login)="agentLogin($event)"
@@ -289,6 +297,7 @@
           [elapsed]="elapsed(a)"
           [waitingOnBg]="waitingOnBg(a)"
           [openSub]="openSubFor(a)"
+          [machine]="linked.machineOf(workspace()!.id)"
           (login)="agentLogin(a)"
           (agentSettings)="openSettingsAt('agents')"
           (runAgain)="onMenuAction('restart', a)"
@@ -301,6 +310,7 @@
         <hmx-sim-pane #simPane [attr.data-cell]="s.id" [tab]="s" [focused]="true" [covered]="simCovered()" />
       } @else {
         <div class="status-line">
+          @if (linked.machineOf(workspace()!.id); as m) { <hmx-server-icon [size]="12" /><span class="machine">{{ m }}</span> }
           <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
         </div>
         <div class="empty">
@@ -366,7 +376,7 @@
           (menuOpened)="agentSetup.refreshIfPending()"
           [simulators]="sims.available()"
           [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null"
-          (openWorkspace)="pickWorkspace($event)"
+          (openWorkspace)="pickListed($event)"
           (openTab)="openOverviewTab($event)"
           (closeTab)="closeOverviewTab($event)"
           (runAgain)="onMenuAction('restart', $event)"
@@ -475,7 +485,7 @@
 
 <!-- The tabs in the left sidebar. -->
 <ng-template #stripTpl>
-  @if (workspace(); as w) {
+  @if (home(); as w) {
       <div class="tabs-wrap">
         <div
           #strip
@@ -486,8 +496,8 @@
           data-tauri-drag-region
           (scroll)="onStripScroll($event)"
         >
-          <ng-template #tabTpl let-a let-i="i">
-            <div class="grp" [class.tray]="inTray(w.agents, a)">
+          <ng-template #tabTpl let-a let-i="i" let-ws="ws">
+            <div class="grp" [class.tray]="inTray(ws.agents, a)">
             <hmx-side-tab
               [agent]="a" [name]="a.name" [host]="tabHost" [rail]="onRail()"
               [selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && a.id === selectedId() && !focusedPane()[a.id]"
@@ -522,7 +532,7 @@
                   />
                 }
               }
-              @for (s of openSubTabs(w.agents, a); track s.id) {
+              @for (s of openSubTabs(ws.agents, a); track s.id) {
                 <hmx-side-tab
                   [agent]="s" [under]="true" [name]="s.name" [host]="tabHost" [rail]="onRail()"
                   [selected]="!boardOpen() && !fullViewOpen() && ticketTabOpen() === null && s.id === selectedId()"
@@ -557,57 +567,57 @@
               />
             </div>
           </ng-template>
-          <ng-template #itemsTpl let-items>
+          <ng-template #itemsTpl let-items let-ws="ws">
             @for (item of items; track item.key) {
               @if (item.grouped) {
                 <div class="cluster" role="group" [attr.data-group]="item.key" [attr.aria-label]="'Split group of ' + item.members.length" [attr.title]="onRail() ? null : 'Split: ' + item.members.length + ' tabs side by side'">
                   @for (m of item.members; track m.a.id) {
-                    <ng-container *ngTemplateOutlet="isSim(m.a) ? simTpl : tabTpl; context: { $implicit: m.a, i: m.i }" />
+                    <ng-container *ngTemplateOutlet="isSim(m.a) ? simTpl : tabTpl; context: { $implicit: m.a, i: m.i, ws: ws }" />
                   }
                 </div>
               } @else {
-                <ng-container *ngTemplateOutlet="isSim(item.members[0].a) ? simTpl : tabTpl; context: { $implicit: item.members[0].a, i: item.members[0].i }" />
+                <ng-container *ngTemplateOutlet="isSim(item.members[0].a) ? simTpl : tabTpl; context: { $implicit: item.members[0].a, i: item.members[0].i, ws: ws }" />
               }
             }
           </ng-template>
-          <ng-template #ticketTabsTpl>
-            @for (row of ticketTabRows(); track row.key) {
+          <ng-template #ticketTabsTpl let-rows let-ws="ws">
+            @for (row of rows; track row.key) {
               @let tid = row.id;
               <hmx-side-tab
-                [ticket]="tid" [name]="ticketTabName(tid)" [workspace]="w.id" [host]="tabHost" [rail]="onRail()"
-                [selected]="ticketTabOpen() === tid && !settingsOpen()"
-                [attr.data-ticket]="tid" [attr.title]="onRail() ? null : ticketTabName(tid)"
+                [ticket]="tid" [name]="ticketTabName(tid, ws.id)" [workspace]="ws.id" [host]="tabHost" [rail]="onRail()"
+                [selected]="ws.id === workspace()!.id && ticketTabOpen() === tid && !settingsOpen()"
+                [attr.data-ticket]="tid" [attr.title]="onRail() ? null : ticketTabName(tid, ws.id)"
                 (pointerdown)="hovered.set(null)" (pointerover)="hoverTab($event, tid)" (pointerleave)="hovered.set(null)" (focusin)="hoverTab($event, tid)" (focusout)="hovered.set(null)"
-                (click)="showTicketTab(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)" (remove)="closeTicketTab(tid)"
+                (click)="showTicketTab(tid, ws.id)" (auxclick)="$event.button === 1 && closeTicketTab(tid, ws.id)" (remove)="closeTicketTab(tid, ws.id)"
               />
             }
           </ng-template>
-          @let groups = sideGroups(w.agents);
+          @let groups = sideGroups(w);
           @if (!sideRail()) {
-            <div class="side-head"><span>Chats</span><hmx-new-agent-menu floating [agents]="offered()" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" /></div>
+            <div class="side-head"><span>Chats</span><hmx-new-agent-menu floating [agents]="homeOffered()" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="sims.available()" (pick)="newAgent($event, w.id)" (simulator)="openSimulator()" /></div>
           }
-          <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.chats }" />
+          <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.chats, ws: w }" />
           @if (sideRail()) {
-            <hmx-new-agent-menu floating [agents]="offered()" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="sims.available()" (pick)="newAgent($event)" (simulator)="openSimulator()" />
+            <hmx-new-agent-menu floating [agents]="homeOffered()" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="sims.available()" (pick)="newAgent($event, w.id)" (simulator)="openSimulator()" />
           }
           @if (groups.tickets.length || ticketTabRows().length) {
             <div class="side-more side-tickets" role="group" aria-label="Tickets">
               <span class="side-line" aria-hidden="true"></span>
               @if (!sideRail()) {
                 <div class="side-head"><span>Tickets</span>@if (boardAvailable()) {
-                <button type="button" class="new-term" title="New ticket" aria-label="New ticket" (click)="newTicket()">
+                <button type="button" class="new-term" title="New ticket" aria-label="New ticket" (click)="newHomeTicket()">
                   <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
                 </button>
                 }</div>
               }
-              <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.tickets }" />
-              <ng-container *ngTemplateOutlet="ticketTabsTpl" />
+              <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.tickets, ws: w }" />
+              <ng-container *ngTemplateOutlet="ticketTabsTpl; context: { $implicit: ticketTabRows(), ws: w }" />
             </div>
           }
           @if (groups.terminals.length) {
             <div class="side-more side-terms" role="group" aria-label="Terminals">
               <ng-template #newTermTpl>
-                <button type="button" class="new-term" title="New terminal (⇧⌘T)" aria-label="New terminal" (click)="newAgent('shell')">
+                <button type="button" class="new-term" title="New terminal (⇧⌘T)" aria-label="New terminal" (click)="newAgent('shell', w.id)">
                   <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
                 </button>
               </ng-template>
@@ -615,9 +625,25 @@
               @if (!sideRail()) {
                 <div class="side-head"><span>Terminals</span><ng-container *ngTemplateOutlet="newTermTpl" /></div>
               }
-              <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.terminals }" />
+              <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.terminals, ws: w }" />
               @if (sideRail()) {
                 <ng-container *ngTemplateOutlet="newTermTpl" />
+              }
+            </div>
+          }
+          @if (twin(); as t) {
+            <!-- The linked remote's tabs: one list, under its own heading. -->
+            <div class="side-more side-remote" [class.off]="twinOffline()" role="group" [attr.aria-label]="twinName()">
+              @if (!sideRail()) { <span class="side-line" aria-hidden="true"></span> }
+              <hmx-machine-head [name]="twinName()" [counts]="twinCounts()" [folded]="twinFolded()" [offline]="twinOffline()" [rail]="onRail()" (toggle)="toggleTwinFold()">
+                <hmx-new-agent-menu floating [agents]="remoteAgents" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="false" (pick)="newAgent($event, t.id)" />
+              </hmx-machine-head>
+              @if (!twinFolded()) {
+                @let far = sideGroups(t);
+                <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: far.chats, ws: t }" />
+                <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: far.tickets, ws: t }" />
+                <ng-container *ngTemplateOutlet="ticketTabsTpl; context: { $implicit: twinTicketRows(), ws: t }" />
+                <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: far.terminals, ws: t }" />
               }
             </div>
           }

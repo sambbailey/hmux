@@ -34,6 +34,9 @@ import { MachineMeterComponent } from './machine-meter.component';
 import { UsageMeterComponent } from './usage-meter.component';
 import { LinkPillComponent } from './link/link-pill.component';
 import { LinkService } from './link/link.service';
+import { LinkedService } from './linked.service';
+import { MachineCounts, machineCounts, MachineHeadComponent } from './machine-head.component';
+import { ServerIconComponent } from './server-icon.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitPaneComponent } from './git/git-pane.component';
 import { GitFileDiffComponent } from './git/git-file-diff.component';
@@ -157,7 +160,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent],
+  imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent, MachineHeadComponent, ServerIconComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -194,6 +197,8 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly wsMenu = inject(WorkspaceMenuService);
   /** Looks after linked workspaces whatever is on screen: it fetches, brings in and answers the remote. */
   private readonly links = inject(LinkService);
+  /** Linked workspaces shown as one: the Mac's and, in a section of it, the remote's. */
+  protected readonly linked = inject(LinkedService);
   readonly maxName = MAX_NAME;
   readonly maxWsName = MAX_WS_NAME;
   /** Agent whose name is being edited inline. */
@@ -293,6 +298,29 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly chatDrafts = inject(ChatDrafts);
   private readonly ticketPage = viewChild(TicketPageComponent);
   protected readonly newTicketId = NEW_TICKET;
+  /** The listed workspace on screen; a linked one's twin belongs to it. */
+  protected readonly home = this.linked.home;
+  protected readonly twin = this.linked.twin;
+  protected readonly twinName = computed(() => this.home()?.link?.remoteName ?? '');
+  protected readonly twinOffline = computed(() => !!this.twin() && this.linked.offline(this.twin()!.id));
+  /** The workspace on screen is a remote that can't be reached. */
+  protected readonly unreachable = computed(() => {
+    const w = this.workspace();
+    return !!w && this.linked.offline(w.id);
+  });
+  protected readonly twinFolded = computed(() => !!this.twin() && this.overview.isFolded(this.twin()!.id));
+  protected readonly twinCounts = computed<MachineCounts>(() => machineCounts(this.twinOffline() ? [] : (this.twin()?.agents ?? []), (a) => !!this.heats.tabQuiet(a, this.now())));
+  /** The agents the sidebar's own + offers: the listed workspace's. */
+  protected readonly homeOffered = computed<readonly AgentId[]>(() => (this.home()?.connectionId ? REMOTE_AGENTS : this.added()));
+  protected readonly remoteAgents = REMOTE_AGENTS;
+  /** As the workspace menu and ⌘K list them: one row for a linked pair, with the agents of both. */
+  protected readonly menuWorkspaces = computed(() => {
+    const twins = this.linked.twins();
+    return this.linked.listed().map((w) => {
+      const t = twins.get(w.id);
+      return t && !this.linked.offline(t.id) ? { ...w, agents: [...w.agents, ...t.agents] } : w;
+    });
+  });
   /** The ticket tab on screen in this workspace, if any. */
   readonly ticketTabOpen = computed(() => {
     const a = this.ticketTabs.active();
@@ -303,7 +331,8 @@ export class AppComponent implements OnInit, OnDestroy {
     return ws ? this.ticketTabs.tabs(ws) : [];
   });
   /** The strip's ticket tabs with what identifies each: a blank tab keeps its key when it gets its ticket. */
-  protected readonly ticketTabRows = computed(() => this.ticketTabIds().map((id) => ({ id, key: this.ticketTabKey(id) })));
+  protected readonly ticketTabRows = computed(() => this.ticketRowsOf(this.home()?.id));
+  protected readonly twinTicketRows = computed(() => this.ticketRowsOf(this.twin()?.id));
   readonly boardOpen = this.boardSvc.visible;
   /** The board, Settings or a full view covers the tabs. */
   private readonly covered = computed(() => {
@@ -1132,11 +1161,15 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Tabs as drawn, agent ids and ticket numbers: what ⌘N counts. Open ticket pages follow the ticket agents. */
-  private readonly drawnTabs = computed<(string | number)[]>(() => {
-    const agents = this.workspace()?.agents ?? [];
+  private readonly drawnTabs = computed<(string | { ws: string; ticket: number })[]>(() => {
     const ids = (items: StripItem[]) => items.flatMap((it) => it.members.map((m) => m.a.id));
-    const groups = this.sideGroups(agents);
-    return [...ids(groups.chats), ...ids(groups.tickets), ...this.ticketTabIds(), ...ids(groups.terminals)];
+    // The listed workspace's first, then its remote's.
+    return [this.home(), this.twin()].flatMap((ws) => {
+      if (!ws) return [];
+      const groups = this.sideGroups(ws);
+      const open = this.ticketTabs.tabs(ws.id).map((ticket) => ({ ws: ws.id, ticket }));
+      return [...ids(groups.chats), ...ids(groups.tickets), ...open, ...ids(groups.terminals)];
+    });
   });
 
   /** Tab tooltip: name, status, its ⌘N shortcut (first nine only) and the agent that opened it. */
@@ -1175,12 +1208,13 @@ export class AppComponent implements OnInit, OnDestroy {
     const h = this.hovered();
     if (!h || !this.onRail() || this.editingId() || this.drag.state() || this.burnerPopup.shown()) return null;
     if (typeof h.id === 'number') {
-      if (!this.ticketTabIds().includes(h.id)) return null;
-      return { tab: h.tab, name: this.ticketTabName(h.id), state: '', stopped: false, hint: '' };
+      const ws = [this.home(), this.twin()].find((w) => w && this.ticketTabs.tabs(w.id).includes(h.id as number));
+      if (!ws) return null;
+      return { tab: h.tab, name: this.ticketTabName(h.id, ws.id), state: '', stopped: false, hint: '' };
     }
-    const agents = this.workspace()?.agents ?? [];
+    const both = [this.home(), this.twin()].flatMap((w) => (w ? [w] : []));
     // One under its lead is no tab of the strip's own.
-    const a = this.shownTabs(agents).find((t) => t.id === h.id) ?? agents.find((t) => t.id === h.id);
+    const a = both.flatMap((w) => this.shownTabs(w)).find((t) => t.id === h.id) ?? both.flatMap((w) => w.agents).find((t) => t.id === h.id);
     if (!a) return null;
     return { tab: h.tab, name: a.name, ...this.tabHost.railState(a), hint: this.tabHints(a).join(' · ') };
   });
@@ -1298,6 +1332,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   pickAgent(picked: string): void {
+    this.toSideOf(picked);
     const id = this.landOn(picked);
     this.overview.close();
     this.hideTicketTab();
@@ -1310,6 +1345,38 @@ export class AppComponent implements OnInit, OnDestroy {
     // A banner or chip can point at a teammate whose tab was closed.
     if (this.store.workspaceOf(id)?.agents.find((a) => a.id === id)?.parentId) this.openSubTabIds.update((s) => new Set(s).add(id));
     this.select(id);
+  }
+
+  /** A tab of the linked pair's other side: that side goes on screen first. */
+  private toSideOf(tabId: string): void {
+    const ws = this.store.workspaceOf(tabId);
+    if (ws && ws.id !== this.workspace()?.id && this.linked.homeOf(ws.id) === this.home()?.id) this.switchWorkspace(ws.id);
+  }
+
+  /** Picking a listed workspace shows the side of it that was last on screen. */
+  protected pickListed(id: string): void {
+    this.pickWorkspace(this.linked.sideOf(id));
+  }
+
+  /** The + under Tickets: the listed workspace's own board. */
+  protected newHomeTicket(): void {
+    const home = this.home();
+    if (home) this.switchWorkspace(home.id);
+    this.newTicket();
+  }
+
+  /** The + of a remote's section. */
+  protected toggleTwinFold(): void {
+    const t = this.twin();
+    if (t) this.overview.setFold(t.id, !this.overview.isFolded(t.id));
+  }
+
+  /** Nothing can be asked of a remote that is away: says so. */
+  private cantReach(tabOrWorkspaceId: string): boolean {
+    const ws = this.store.workspaceOf(tabOrWorkspaceId)?.id ?? tabOrWorkspaceId;
+    if (!this.linked.offline(ws)) return false;
+    this.showToast(`Can’t reach ${this.linked.machineOf(ws)}.`);
+    return true;
   }
 
   /** Plain subagents have no tab: selecting one lands on its lead. */
@@ -1795,6 +1862,9 @@ export class AppComponent implements OnInit, OnDestroy {
     this.boardOpen.set((this.boardWas[id] ?? false) && this.boardAvailable());
     const tab = this.ticketTabs.activeFor(id);
     if (!this.boardOpen() && tab !== null && this.ticketTabs.tabs(id).includes(tab)) this.ticketTabs.activate(id, tab);
+    this.linked.shown(id);
+    // Nobody to tell while its remote is away.
+    if (this.linked.offline(id)) return;
     this.api
       .selectWorkspace(id)
       .catch((e: unknown) => this.error.set(`Could not switch workspace: ${errText(e)}`));
@@ -1874,7 +1944,11 @@ export class AppComponent implements OnInit, OnDestroy {
   private orderSaves: Promise<void> = Promise.resolve();
 
   /** Put one machine's workspaces in this order: at once here, then saved. A failure resyncs from the backend. */
-  reorderWorkspaces(ids: string[]): void {
+  reorderWorkspaces(listed: string[]): void {
+    const all = this.workspaces();
+    const machine = all.find((w) => w.id === listed[0])?.connectionId ?? null;
+    // A machine saves all its workspaces' order: the twins it has go last.
+    const ids = [...listed, ...all.filter((w) => (w.connectionId ?? null) === machine && this.linked.isTwin(w.id)).map((w) => w.id)];
     this.workspaces.update((l) => applyOrder(l, ids));
     this.pendingOrders.push(ids);
     this.orderSaves = this.orderSaves.then(async () => {
@@ -1902,7 +1976,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   openWorkspaceMenu(ws: WorkspaceDto): void {
-    const list = this.workspaces();
+    const list = this.linked.listed();
     const step = (by: -1 | 1) => {
       const ids = movedBy(list, ws.id, by);
       return ids && (() => this.reorderWorkspaces(ids));
@@ -1983,7 +2057,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   async newAgent(kind: NewAgentKind = 'claude', wsId = this.workspace()?.id): Promise<void> {
     const ws = this.workspaces().find((w) => w.id === wsId);
-    if (!ws) return;
+    if (!ws || this.cantReach(ws.id)) return;
     let agent: AgentDto;
     try {
       agent = await this.api.createAgent(ws.id, undefined, kind);
@@ -1996,17 +2070,18 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Open a simulator beside the focused tab, or show the tab it has. No `udid`: the one this workspace opens first. */
   async openSimulator(udid?: string): Promise<void> {
-    const ws = this.workspace();
+    // Simulators are this Mac's: beside its own tabs.
+    const ws = this.home();
     if (!ws) return;
     let tab: SimTab;
     try {
-      tab = await this.api.openSimulator(ws.id, { udid, besideId: this.selectedId() ?? undefined });
+      tab = await this.api.openSimulator(ws.id, { udid, besideId: this.workspace()?.id === ws.id ? (this.selectedId() ?? undefined) : undefined });
     } catch (e) {
       this.error.set(`Could not open simulator: ${errText(e)}`);
       return;
     }
     this.error.set(null);
-    if (this.workspace()?.id !== ws.id) return;
+    if (this.home()?.id !== ws.id) return;
     this.focusAgent(tab.id);
     // Its tab comes with the state, which then selects it.
     if (this.pendingFocus === tab.id) await this.refetch();
@@ -2087,6 +2162,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private addAndSelect(wsId: string, agent: AgentDto): void {
     this.error.set(null);
     this.settingsOpen.set(false);
+    if (this.linked.homeOf(wsId) === this.home()?.id && !this.overview.visible()) this.switchWorkspace(wsId);
     if (this.overview.visible()) {
       this.usageHistoryOpen.set(false);
       this.workspaces.update((l) => l.map((w) => (w.id === wsId ? { ...w, agents: [...w.agents, agent] } : w)));
@@ -2187,20 +2263,22 @@ export class AppComponent implements OnInit, OnDestroy {
    * first member is; solo tabs stay put. A group with under two live top-level
    * members shows as plain tabs. Chats, then ticket agents, then terminals.
    */
-  protected stripItems(agents: AgentDto[]): StripItem[] {
-    return stripItems([...this.top(agents), ...this.simTabs()], this.workspace()?.groups ?? []);
+  protected stripItems(ws: WorkspaceDto): StripItem[] {
+    // Simulators are this Mac's: none under a remote's section.
+    const sims = this.linked.isTwin(ws.id) ? [] : this.sims.tabs(ws);
+    return stripItems([...this.top(ws.agents), ...sims], ws.groups ?? []);
   }
 
   /** The sidebar's groups, in `stripItems` order. */
-  protected sideGroups(agents: AgentDto[]): Record<Section, StripItem[]> {
-    const items = this.stripItems(agents);
+  protected sideGroups(ws: WorkspaceDto): Record<Section, StripItem[]> {
+    const items = this.stripItems(ws);
     const of = (s: Section) => items.filter((i) => sectionOf(i) === s);
     return { chats: of('chats'), tickets: of('tickets'), terminals: of('terminals') };
   }
 
   /** Top-level tabs in the order the strip shows them (group members together). */
-  protected shownTabs(agents: AgentDto[]): TabDto[] {
-    return this.stripItems(agents).flatMap((it) => it.members.map((m) => m.a));
+  protected shownTabs(ws: WorkspaceDto): TabDto[] {
+    return this.stripItems(ws).flatMap((it) => it.members.map((m) => m.a));
   }
 
   protected dragName(id: string): string {
@@ -2286,7 +2364,8 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Agents' tabs in strip order: what can be marked and removed together. */
   private stripOrder(): string[] {
-    return this.shownTabs(this.workspace()?.agents ?? []).filter((a) => !isSim(a)).map((a) => a.id);
+    const ws = this.workspace();
+    return ws ? this.shownTabs(ws).filter((a) => !isSim(a)).map((a) => a.id) : [];
   }
 
   /** Plain click shows the tab; ⌘/Ctrl toggles it in the selection, Shift selects the range from the shown tab. */
@@ -2400,6 +2479,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async onMenuAction(action: AgentMenuAction, agent: AgentDto): Promise<void> {
+    if (this.cantReach(agent.id)) return;
     switch (action) {
       case 'rename':
         // Overview's collapsed list has no names to write in.
@@ -2648,12 +2728,12 @@ export class AppComponent implements OnInit, OnDestroy {
       if (agent) void this.closeTab(agent);
       else if (sim) void this.closeSim(sim);
     } else if (s.kind === 'workspace') {
-      const ws = this.workspaces()[s.index];
-      if (ws) this.pickWorkspace(ws.id);
+      const ws = this.linked.listed()[s.index];
+      if (ws) this.pickListed(ws.id);
     } else {
       const tab = this.drawnTabs()[s.index];
-      if (typeof tab === 'number') this.showTicketTab(tab);
-      else if (tab) this.pickAgent(tab);
+      if (typeof tab === 'string') this.pickAgent(tab);
+      else if (tab) this.showTicketTab(tab.ticket, tab.ws);
     }
   };
 
@@ -2753,9 +2833,9 @@ export class AppComponent implements OnInit, OnDestroy {
     this.ticketTabs.open(ws, id, opts);
   }
 
-  protected showTicketTab(id: number): void {
-    const ws = this.workspace()?.id;
+  protected showTicketTab(id: number, ws = this.workspace()?.id): void {
     if (!ws) return;
+    if (ws !== this.workspace()?.id) this.switchWorkspace(ws);
     this.setView(false);
     this.ticketTabs.activate(ws, id);
   }
@@ -2772,8 +2852,17 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** A ticket tab's name: `T-42 Snooze a toast`, or `New ticket`. */
-  protected ticketTabName(id: number): string {
-    return id === NEW_TICKET ? 'New ticket' : `${labelFor(id, this.ticketOf(id))} ${this.ticketTitle(id)}`;
+  protected ticketTabName(id: number, ws = this.workspace()?.id): string {
+    if (id === NEW_TICKET) return 'New ticket';
+    const key = `${ws}:${id}`;
+    // Only the board on screen is loaded: a pair's other side keeps the name it had.
+    if (ws === this.workspace()?.id && this.boardSvc.loadedFor() === ws) this.ticketNames.set(key, `${labelFor(id, this.ticketOf(id))} ${this.ticketTitle(id)}`);
+    return this.ticketNames.get(key) ?? `${labelFor(id, null)} `;
+  }
+  private readonly ticketNames = new Map<string, string>();
+
+  private ticketRowsOf(ws: string | undefined): { id: number; key: string }[] {
+    return ws ? this.ticketTabs.tabs(ws).map((id) => ({ id, key: this.ticketTabs.keyOf(ws, id) })) : [];
   }
 
   /** What a ticket tab is tracked by: it stays the same when a blank one gets its ticket. */
@@ -2858,7 +2947,8 @@ export class AppComponent implements OnInit, OnDestroy {
       return { ...w, agents: w.agents ?? [], ...(saving ? { groups: saving.groups } : {}) };
     });
     // Status events that arrived while this getState was in flight are newer than it.
-    const list = this.pendingOrders.reduce(applyOrder, this.store.withLiveStatus(fetched, appliedSeq));
+    // An unreachable remote drops out: a linked workspace's twin stays.
+    const list = this.linked.apply(this.pendingOrders.reduce(applyOrder, this.store.withLiveStatus(fetched, appliedSeq)));
     // Saved notifications (from before a restart) can't open tabs that are gone.
     this.notifications.keepAgents(new Set(list.flatMap((w) => w.agents.map((a) => a.id))));
     this.store.syncLastAgents(list);

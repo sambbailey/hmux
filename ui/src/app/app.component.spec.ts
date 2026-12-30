@@ -7941,3 +7941,97 @@ describe('simulator tabs', () => {
     expect(h.linkStarted).toHaveBeenCalled();
   });
 });
+
+describe('AppComponent with a linked workspace', () => {
+  const link = { remoteId: 'r1', remoteName: 'devbox', remoteWorkspaceId: 'far', remotePath: '/code/a', autoBringIn: false, pushAfter: false };
+  const agent = (id: string, kind = 'claude', status = 'idle') => ({ id, name: id, kind, status });
+  const mac = { id: 'w1', name: 'tally', path: '/a', link, groups: [], agents: [agent('m1'), agent('mt', 'shell')] };
+  const far = { id: 'far', name: 'tally', path: '/code/a', connectionId: 'r1', groups: [], agents: [agent('d1'), agent('dt', 'shell', 'running')] };
+  const linkedState = { workspaces: [mac, far], selectedWorkspaceId: 'w1' } as unknown as StateDto;
+
+  beforeEach(() => ['hmux.linked.offline', 'hmux.overview.folds', 'hmux.sideRail'].forEach((k) => localStorage.removeItem(k)));
+
+  async function open(state: StateDto = linkedState, up = true) {
+    const getState = vi.fn(async () => state);
+    const h = setup(state, { getState });
+    h.remotes.remotes.set([{ id: 'r1', name: 'devbox' }]);
+    h.remotes.status.set({ r1: { state: up ? 'connected' : 'offline' } });
+    const f = TestBed.createComponent(AppComponent);
+    f.detectChanges();
+    await settle(f);
+    return { h, f, el: f.nativeElement as HTMLElement, getState };
+  }
+  const tabs = (el: HTMLElement) => [...el.querySelectorAll('nav.agent-side hmx-side-tab')].map((t) => t.getAttribute('data-tab'));
+  const press = (f: any, key: string) => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key, code: `Digit${key}`, metaKey: true }));
+    return settle(f);
+  };
+
+  it('lists the pair once, with the remote’s tabs in a section under the Mac’s', async () => {
+    const { el, f } = await open();
+    expect(el.querySelector('.side-remote .name')?.textContent).toBe('devbox');
+    expect(tabs(el)).toEqual(['m1', 'mt', 'd1', 'dt']);
+    expect(f.componentInstance.workspaces().length).toBe(2);
+    expect((f.componentInstance as any).menuWorkspaces().map((w: any) => [w.id, w.agents.length])).toEqual([['w1', 4]]);
+  });
+
+  it('⌘1–9 count the Mac’s tabs first, then the remote’s, and Files and Git go with the tab', async () => {
+    const { f, el } = await open();
+    await press(f, '3');
+    expect(f.componentInstance.selectedId()).toBe('d1');
+    expect((f.componentInstance as any).workspace().id).toBe('far');
+    // The sidebar stays where it was, and the pane says which machine it is.
+    expect(tabs(el)).toEqual(['m1', 'mt', 'd1', 'dt']);
+    expect(el.querySelector('.status-line .machine')?.textContent?.trim()).toBe('devbox');
+    await press(f, '1');
+    expect(f.componentInstance.selectedId()).toBe('m1');
+    expect(el.querySelector('.status-line .machine')).toBeNull();
+  });
+
+  it('folds the section, and remembers it', async () => {
+    const { el, f } = await open();
+    el.querySelector<HTMLButtonElement>('.side-remote hmx-machine-head .head')!.click();
+    await settle(f);
+    expect(tabs(el)).toEqual(['m1', 'mt']);
+    expect(JSON.parse(localStorage.getItem('hmux.overview.folds')!)).toEqual({ far: true });
+  });
+
+  it('keeps the remote’s tabs while it is away, and says it can’t be reached', async () => {
+    const { h, el, f, getState } = await open();
+    await press(f, '3');
+    getState.mockResolvedValue({ workspaces: [mac], selectedWorkspaceId: 'w1' } as unknown as StateDto);
+    h.remotes.status.set({ r1: { state: 'reconnecting' } });
+    h['resync'](undefined);
+    await settle(f);
+    expect(tabs(el)).toEqual(['m1', 'mt', 'd1', 'dt']);
+    expect(el.querySelector('.side-remote')!.classList.contains('off')).toBe(true);
+    expect(el.querySelector('.side-remote .count')?.textContent).toBe('offline');
+    expect(el.querySelector('.side-remote hmx-new-agent-menu')).toBeNull();
+    expect(el.querySelector('main')!.textContent).toContain('Can’t reach devbox. This tab carries on there and comes back when it reconnects.');
+    expect(el.querySelector('[data-cell="d1"]')).toBeNull();
+
+    getState.mockResolvedValue(linkedState);
+    h.remotes.status.set({ r1: { state: 'connected' } });
+    h['resync'](undefined);
+    await settle(f);
+    expect(el.querySelector('.side-remote')!.classList.contains('off')).toBe(false);
+    expect(el.querySelector('[data-cell="d1"]')).not.toBeNull();
+  });
+
+  it('after a restart with the remote away, shows it from what was last seen', async () => {
+    (await open()).f.destroy();
+    TestBed.resetTestingModule();
+    const { el } = await open({ workspaces: [mac], selectedWorkspaceId: 'w1' } as unknown as StateDto, false);
+    expect(tabs(el)).toEqual(['m1', 'mt', 'd1', 'dt']);
+    expect(el.querySelector('.side-remote .count')?.textContent).toBe('offline');
+  });
+
+  it('unlinking gives back two workspaces', async () => {
+    const { el, f, getState } = await open();
+    getState.mockResolvedValue({ workspaces: [{ ...mac, link: undefined }, far], selectedWorkspaceId: 'w1' } as unknown as StateDto);
+    await (f.componentInstance as any).refetch();
+    await settle(f);
+    expect(el.querySelector('.side-remote')).toBeNull();
+    expect((f.componentInstance as any).menuWorkspaces().map((w: any) => w.id)).toEqual(['w1', 'far']);
+  });
+});

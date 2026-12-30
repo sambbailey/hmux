@@ -25,6 +25,7 @@ import { Findable, NO_MATCH } from './find';
 import { claimPaneFocus, releasePaneFocus } from './pane-focus';
 import { PaneMenuComponent } from './pane-menu.component';
 import { PickerShortcuts } from './picker-shortcuts.service';
+import { ServerIconComponent } from './server-icon.component';
 
 /**
  * One agent's area: status line, then its bg-task panel / subagent panel /
@@ -34,7 +35,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
  */
 @Component({
   selector: 'hmx-agent-cell',
-  imports: [
+  imports: [ServerIconComponent, 
     TerminalPaneComponent,
     ChatPaneComponent,
     SubagentPanelComponent,
@@ -57,6 +58,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
       <hmx-find-bar #findBar [state]="findState()" (query)="target()?.find($event)" (step)="target()?.findStep($event)" (closed)="closeFind()" (focusin)="watched(true)" (focusout)="watched(false)" />
     } @else {
     <div class="status-line">
+      @if (machine(); as m) { <span class="machine"><hmx-server-icon [size]="12" />{{ m }}</span> }
       <span class="st" [attr.data-status]="statusTone()">{{ statusText() }}</span>
       @if (limitResets(); as t) {
         <span class="st-time mono">· resets {{ t }}</span>
@@ -119,6 +121,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
   styles: [
     `
       :host { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+      .machine { flex: none; display: flex; align-items: center; gap: 5px; color: var(--text-2); }
       .status-line {
         flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box;
         min-height: 34px; padding: 0 24px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3);
@@ -178,6 +181,8 @@ export class AgentCellComponent {
   }
 
   readonly agent = input.required<AgentDto>();
+  /** The linked remote this tab is on; its status line starts with it. */
+  readonly machine = input<string | null>(null);
   /** Dictation into this tab's terminal (not Claude Code, which has `/voice`). */
   protected readonly voiceOk = computed(() => isVoiceEligible(this.agent()));
   readonly focused = input(false);

@@ -1208,6 +1208,11 @@ nav.agent-side .new-term:hover { background: var(--hover); color: var(--text); }
 nav.agent-side .new-term:active { background: var(--selected); color: var(--text); }
 nav.agent-side .new-term:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 nav.agent-side.rail .side-line { width: 28px; margin: 6px auto; }
+/* A linked remote's section: dimmed while it is away; collapsed, its heading stays in view. */
+nav.agent-side .side-remote.off hmx-side-tab { opacity: .45; }
+nav.agent-side.rail .side-remote { align-items: center; }
+/* Which machine a pane is on, at the start of its status line. */
+.status-line > .machine, .status-line > hmx-server-icon + .machine { color: var(--text-2); }
 nav.agent-side.rail .new-term { align-self: center; width: 30px; height: 30px; }
 nav.agent-side.rail hmx-new-agent-menu .new { margin: 0; }
 /* margin-left: in the rail the button is centred (x 10.5); expanded it sits at the
