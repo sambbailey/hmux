@@ -25,6 +25,10 @@ import { ChangeDetectionStrategy, Component, input, output } from '@angular/core
     .dot[data-status='running'] { background: var(--st-running); }
     .dot[data-status='needs_you'] { background: var(--st-needs-you); }
     .dot[data-status='done'] { background: var(--st-done); }
+    .dot[data-status='limited'] { box-sizing: border-box; width: 7px; height: 7px; background: transparent; border: 1.5px solid var(--text-3); }
+    .dot[data-status='checks'] { background: var(--st-running); animation: pulse 1.8s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: 0.3; } }
+    @media (prefers-reduced-motion: reduce) { .dot[data-status='checks'] { animation: none; } }
     .tid { flex: none; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .tt { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: calc(13px * var(--text-scale, 1)); color: var(--text); }
     .st { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
@@ -43,7 +47,7 @@ export class TicketBarComponent {
   readonly title = input('');
   /** The state in words (Done, In progress, Draft…); empty hides it. */
   readonly state = input('');
-  /** A status token name (running, needs_you, done, idle); null hides the dot. */
+  /** A status token name (running, needs_you, done, idle), or `limited` (hollow) or `checks` (pulsing); null hides the dot. */
   readonly dot = input<string | null>(null);
   readonly closed = output<void>();
 }

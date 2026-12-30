@@ -39,6 +39,10 @@ import { ticketDot } from './ticket-card.component';
     .dot[data-dot='running'] { background: var(--st-running); }
     .dot[data-dot='done'] { background: var(--st-done); }
     .dot[data-dot='needs_you'] { background: var(--st-needs-you); }
+    .dot[data-dot='limited'] { width: 7px; height: 7px; background: var(--icon-cut, var(--pane-bg)); border: 1.5px solid var(--text-3); }
+    .dot[data-dot='checks'] { background: var(--st-running); animation: pulse 1.8s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: 0.3; } }
+    @media (prefers-reduced-motion: reduce) { .dot[data-dot='checks'] { animation: none; } }
   `,
 })
 export class TicketTabIconComponent {

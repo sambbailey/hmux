@@ -619,6 +619,17 @@ describe('TicketDrawerComponent', () => {
 });
 
 describe('TicketDrawerComponent checks queue', () => {
+  it('says where the checks stand and for how long', async () => {
+    for (const [state, holder, words, dot] of [['waiting', 'T-54', 'Waiting to run checks · after T-54 · 2:10', 'limited'], ['waiting', undefined, 'Waiting to run checks · 2:10', 'limited'], ['running', undefined, 'Running checks · 2:10', 'checks']] as const) {
+      const { el } = await setup(ticket({ subStatus: 'running checks', checks: { state, holder, sinceMs: Date.now() - 130_000 } }));
+      const bar = el.querySelector('hmx-ticket-bar')!;
+      expect(bar.querySelector('.st')!.textContent).toContain(words);
+      expect(bar.querySelector('.dot')!.getAttribute('data-status')).toBe(dot);
+      el.remove();
+      TestBed.resetTestingModule();
+    }
+  });
+
   it('says it waits to run checks', async () => {
     const { el } = await setup(ticket({ subStatus: 'running checks', checksQueued: true }));
     expect(el.querySelector('hmx-ticket-bar')!.textContent).toContain('Waiting to run checks');

@@ -1,3 +1,4 @@
+import { checksLabel } from '../status';
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto, AskOptionDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
@@ -97,6 +98,10 @@ export const DRAWER_STYLES = `
   .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 10px 14px 0 32px; box-sizing: border-box; }
   .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
   .dot[data-status='needs_you'] { background: var(--st-needs-you); }
+  .dot[data-status='limited'] { box-sizing: border-box; width: 7px; height: 7px; background: transparent; border: 1.5px solid var(--text-3); }
+  .dot[data-status='checks'] { animation: pulse 1.8s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.3; } }
+  @media (prefers-reduced-motion: reduce) { .dot[data-status='checks'] { animation: none; } }
   .id { color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
   .hints { flex: none; display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 32px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
   .kbd { font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 6px; padding: 2px 6px; }
@@ -449,15 +454,25 @@ export class TicketDrawerComponent {
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
   protected readonly tab = signal<'overview' | 'commits'>('overview');
+  /** Wall clock for the checks' time; ticks only while the ticket has checks. */
+  private readonly now = signal(Date.now());
+  private readonly atChecks = computed(() => !!this.ticket().checks);
+  private readonly clock = effect((onCleanup) => {
+    if (!this.atChecks()) return;
+    this.now.set(Date.now());
+    const tick = setInterval(() => this.now.set(Date.now()), 1000);
+    onCleanup(() => clearInterval(tick));
+  });
   protected readonly label = computed(() => {
     const t = this.ticket();
+    if (t.checks && t.state !== 'blocked') return `${checksLabel(t.checks)} · ${formatElapsed(this.now() - t.checks.sinceMs)}`;
     if (t.checksQueued) return 'Waiting to run checks';
     // A merge blocked by the main checkout says so instead of just "In review".
     return t.state === 'review' && t.subStatus === 'waiting for main checkout' ? 'Waiting for main checkout' : stateLabel(t.state);
   });
   protected readonly dot = computed(() => {
     const d = ticketDot(this.ticket());
-    return d === 'running' || d === 'needs_you' ? d : null;
+    return d === 'running' || d === 'needs_you' || d === 'limited' || d === 'checks' ? d : null;
   });
   protected readonly permission = signal<Extract<AcpTabState, { type: 'permission' }> | null>(null);
   /** Set once Start now succeeded, so the waiting line goes before the board refreshes. */

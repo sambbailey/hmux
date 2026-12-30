@@ -178,6 +178,10 @@ import { ChatPlace, StopsViewComponent } from './stops-view.component';
     .sub-dot[data-status='running'] { background: var(--st-running); }
     .sub-dot[data-status='needs_you'] { background: var(--st-needs-you); }
     .sub-dot[data-status='done'] { background: var(--st-done); }
+    .sub-dot[data-status='limited'] { box-sizing: border-box; width: 7px; height: 7px; background: transparent; border: 1.5px solid var(--text-3); }
+    .sub-dot[data-status='checks'] { background: var(--st-running); animation: pulse 1.8s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: 0.3; } }
+    @media (prefers-reduced-motion: reduce) { .sub-dot[data-status='checks'] { animation: none; } }
     .sub-id { flex: none; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
     .sub-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .page { flex: 1; min-height: 0; display: flex; }

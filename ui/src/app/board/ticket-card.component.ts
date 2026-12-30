@@ -1,3 +1,4 @@
+import { checksLabel } from '../status';
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { AutoPlanState, TicketDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
@@ -22,8 +23,9 @@ export const AUTO_PLAN_WORDS: Record<AutoPlanState, string> = {
 const planStuck = (s: AutoPlanState | null | undefined) => s === 'asking' || s === 'failed';
 
 /** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
-export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan'> & { subStatus?: string | null }): string {
+export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan' | 'checks'> & { subStatus?: string | null }): string {
   if (planStuck(t.autoPlan)) return 'needs_you';
+  if (t.checks && t.state !== 'blocked') return t.checks.state === 'waiting' ? 'limited' : 'checks';
   switch (t.state) {
     case 'in_progress': return 'running';
     case 'blocked': return 'needs_you';
@@ -77,7 +79,7 @@ export function labelFor(id: number, t: TicketDto | null | undefined): string {
       <div class="row">
         @if (s.kind === 'ok') {
           <svg class="tick" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        } @else if (dot() === 'running' || dot() === 'needs_you' || dot() === 'limited') {
+        } @else if (dot() === 'running' || dot() === 'needs_you' || dot() === 'limited' || dot() === 'checks') {
           <span class="dot" [attr.data-status]="dot()" aria-hidden="true"></span>
         }
         <span class="line" [attr.data-kind]="s.kind" [title]="s.title ?? s.text">{{ s.text }}</span>
@@ -115,6 +117,10 @@ export function labelFor(id: number, t: TicketDto | null | undefined): string {
     .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
     .dot[data-status='needs_you'] { background: var(--st-needs-you); }
     .dot[data-status='limited'] { box-sizing: border-box; width: 7px; height: 7px; background: transparent; border: 1.5px solid var(--text-3); }
+    /* Its checks run: a plain pulsing dot, as on its agent's tab. */
+    .dot[data-status='checks'] { animation: pulse 1.8s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: 0.3; } }
+    @media (prefers-reduced-motion: reduce) { .dot[data-status='checks'] { animation: none; } }
     .line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .line[data-kind='needs'] { color: var(--st-needs-you); }
     .line[data-kind='err'] { color: var(--danger); }
@@ -187,6 +193,8 @@ export class TicketCardComponent {
     const t = this.ticket();
     if (t.state === 'blocked') return { text: 'Needs you', kind: 'needs' };
     if (t.autoPlan && this.stuck()) return { text: AUTO_PLAN_WORDS[t.autoPlan], kind: 'needs' };
+    // Before the problems: an earlier failure or retry must not hide what happens now.
+    if (t.checks) return { text: checksLabel(t.checks), kind: 'plain', title: [this.problems(), ...this.conflicts()].filter(Boolean).join('\n') || undefined };
     if (waitsForSlot(t)) return { text: SENT_BACK_LINE, kind: 'plain' };
     if (t.state === 'review' && t.reviewQueuePosition) return { text: `In review queue · #${t.reviewQueuePosition}`, kind: 'reviewing' };
     if (this.reviewing()) return { text: `Reviewing…${this.round() > 1 ? ` round ${this.round()}/${this.rounds()}` : ''}`, kind: 'reviewing' };
@@ -220,6 +228,7 @@ export class TicketCardComponent {
   });
   protected readonly elapsed = computed(() => {
     const t = this.ticket();
+    if (t.checks && t.state !== 'blocked') return formatElapsed(this.now() - t.checks.sinceMs);
     if (t.state !== 'in_progress' && t.state !== 'blocked') return '';
     // `updatedMs` moves on every progress note, diff refresh or base check, so it
     // is only a fallback for when the agent's own clock isn't available.
