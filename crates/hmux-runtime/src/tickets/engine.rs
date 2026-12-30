@@ -138,6 +138,9 @@ pub enum StartOutcome {
     Started,
     /// Board full: the ticket waits in Backlog; the message says why.
     Queued(String),
+    /// A sub-task whose epic is not running: the start was refused and the
+    /// ticket is unchanged.
+    Held(String),
 }
 
 #[derive(Clone)]
@@ -330,7 +333,7 @@ impl TicketEngine {
 
     /// Why a Backlog epic or sub-task cannot start now, if it cannot: an epic
     /// needs sub-tasks and a free epic slot; a sub-task needs its epic's run.
-    fn epic_hold(&self, project: &str, t: &Ticket) -> Result<Option<String>> {
+    fn epic_hold(&self, project: &str, t: &Ticket) -> Result<Option<StartOutcome>> {
         self.with_db(|db| {
             if t.kind == TicketKind::Epic {
                 if db.children(project, t.id)?.is_empty() {
@@ -343,13 +346,15 @@ impl TicketEngine {
                     .filter(|x| super::is_open_epic(x))
                     .count();
                 if open >= max {
-                    return Ok(Some(format!(
+                    return Ok(Some(StartOutcome::Queued(format!(
                         "Waiting for a free epic slot ({open} of {max} running)"
-                    )));
+                    ))));
                 }
             } else if let Some(pid) = t.parent_id {
                 if self.is_resetting(project, pid) || !parent_ready(db, project, pid)? {
-                    return Ok(Some("Waiting for the epic to start".to_string()));
+                    return Ok(Some(StartOutcome::Held(
+                        "Waiting for the epic to start".to_string(),
+                    )));
                 }
             }
             Ok(None)
@@ -358,7 +363,8 @@ impl TicketEngine {
 
     /// Start a Backlog ticket if a slot is free. A full board leaves it in
     /// Backlog and returns `Queued` with the message to show; the scheduler
-    /// starts it when a slot frees. The check and the start share the
+    /// starts it when a slot frees. A sub-task whose epic is not running
+    /// returns `Held`. The check and the start share the
     /// scheduler lock so concurrent starts cannot overshoot the limit.
     pub fn start_if_free(&self, project: &str, id: u32) -> Result<StartOutcome> {
         let outcome = {
@@ -374,8 +380,8 @@ impl TicketEngine {
                 _ => None,
             };
             let counts = ticket.as_ref().is_some_and(|t| t.kind == TicketKind::Task);
-            if let Some(msg) = hold {
-                StartOutcome::Queued(msg)
+            if let Some(refused) = hold {
+                refused
             } else if is_backlog && counts && running >= max {
                 StartOutcome::Queued(format!(
                     "Waiting for a free slot ({running} of {max} running)"

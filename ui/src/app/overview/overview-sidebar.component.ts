@@ -41,7 +41,7 @@ import { allRows, clusters, draggable, hold, NeedCard, numbered, search, Shown, 
       }
       <section #groups class="groups" data-strip aria-label="Workspaces" (pointerenter)="onRows = true" (pointerleave)="onRows = false">
         @for (g of s.groups; track g.ws.id) {
-          <div class="group" [attr.data-ws]="g.ws.id">
+          <div class="group" [class.ws-box]="!g.folded && (g.rows.length || !!g.twin)" [attr.data-ws]="g.ws.id">
             <div class="gh" [class.menu]="plus.open()">
               <button type="button" class="fold" [attr.aria-expanded]="!g.folded" (click)="fold(g)">
                 <svg class="chev" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
@@ -50,6 +50,7 @@ import { allRows, clusters, draggable, hold, NeedCard, numbered, search, Shown, 
                 @if (host().machine(g.ws); as m) { <span class="mach">{{ m }}</span> }
                 <span class="sp"></span>
                 @if (host().toBring?.(g.ws); as n) { <span class="count mono" role="img" [attr.aria-label]="n + ' to bring in'">↓{{ n }}</span> }
+                @if (g.counts.needs; as n) { <span class="count needs-n mono" role="img" [attr.aria-label]="n + (n === 1 ? ' needs you' : ' need you')"><i class="hmx-mark" data-mark="needs_you"></i>{{ n }}</span> }
                 @if (g.counts.quiet; as n) { <span class="count mono" role="img" [attr.aria-label]="n + ' quiet'"><i class="hmx-mark" data-mark="quiet"></i>{{ n }}</span> }
                 @if (g.counts.working; as n) { <span class="count mono" role="img" [attr.aria-label]="n + ' running'"><i class="hmx-mark" data-mark="working"></i>{{ n }}</span> }
                 @if (g.counts.done; as n) {
@@ -63,14 +64,14 @@ import { allRows, clusters, draggable, hold, NeedCard, numbered, search, Shown, 
                 </button>
               </span>
             </div>
-            <ng-template #listTpl let-rows="rows" let-g="g">
+            <ng-template #listTpl let-rows="rows" let-g="g" let-lines="lines">
                 <ng-template #rowTpl let-r>
                   <hmx-side-tab [tight]="true" [attr.data-tab]="draggable(r)" [class.dragging]="!!drag.state() && drag.state()!.agentId === draggable(r)" [class.drop-over]="overTab() !== null && overTab() === draggable(r)" (pointerdown)="draggable(r) && tabDown.emit({ ev: $event, row: r })"
                     [agent]="r.agent" [sim]="r.sim" [ticket]="r.ticketTab" [workspace]="r.ws.id" [under]="!!r.under" [name]="r.title" [host]="host()" [selected]="isOn(r)" [attr.title]="r.title + hint(g, r)"
                     (click)="open.emit(r)" (dblclick)="r.agent && jump.emit(r.agent.id)" (contextmenu)="tabMenu.emit({ ev: $event, row: r })" (remove)="closeTab.emit(r)" (restart)="restart.emit(r.agent!)"
                   />
                 </ng-template>
-                @for (c of clusters(rows); track c.key) {
+                @for (c of clusters(rows, lines); track c.key) {
                   @if (c.line) { <span class="sect" aria-hidden="true"></span> }
                   @if (c.size > 1) {
                     <div class="cluster" role="group" [attr.aria-label]="'Split group of ' + c.size" [title]="'Split: ' + c.size + ' tabs side by side'">
@@ -83,17 +84,17 @@ import { allRows, clusters, draggable, hold, NeedCard, numbered, search, Shown, 
             </ng-template>
             @if (!g.folded && g.rows.length) {
               <div class="rows" role="tablist" [attr.aria-label]="g.ws.name">
-                <ng-container *ngTemplateOutlet="listTpl; context: { rows: g.rows, g: g }" />
+                <ng-container *ngTemplateOutlet="listTpl; context: { rows: g.rows, g: g, lines: true }" />
               </div>
             }
             @if (!g.folded && g.twin; as t) {
-              <div class="far" [class.off]="t.offline">
-                <hmx-machine-head [sub]="true" [name]="t.name" [counts]="farCounts(t)" [folded]="farFolded(t)" [offline]="t.offline" (toggle)="foldFar(t)">
+              <div class="far ws-foot" [class.off]="t.offline">
+                <hmx-machine-head [sub]="true" [name]="t.name" [counts]="t.counts" [folded]="farFolded(t)" [offline]="t.offline" (toggle)="foldFar(t)">
                   <hmx-new-agent-menu floating [agents]="every" [simulators]="false" (addAgent)="addAgent.emit()" (opened)="menuOpened.emit()" (pick)="create.emit({ workspaceId: t.ws.id, kind: $event })" />
                 </hmx-machine-head>
                 @if (!farFolded(t) && t.rows.length) {
-                  <div class="rows in" role="tablist" [attr.aria-label]="g.ws.name + ' on ' + t.name">
-                    <ng-container *ngTemplateOutlet="listTpl; context: { rows: t.rows, g: g }" />
+                  <div class="rows" role="tablist" [attr.aria-label]="g.ws.name + ' on ' + t.name">
+                    <ng-container *ngTemplateOutlet="listTpl; context: { rows: t.rows, g: g, lines: false }" />
                   </div>
                 }
               </div>
@@ -130,13 +131,13 @@ import { allRows, clusters, draggable, hold, NeedCard, numbered, search, Shown, 
     .list { flex: 1 1 0; min-height: 0; overflow: hidden auto; padding: 10px 10px 12px; display: flex; flex-direction: column; gap: 14px; }
     section { min-width: 0; display: flex; flex-direction: column; }
     .needs { gap: 6px; }
-    .groups { gap: 2px; }
+    .groups { gap: 4px; }
     h2 { display: flex; align-items: center; gap: 8px; min-height: 28px; margin: 0; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; }
     h2 .n { font-size: calc(11.5px * var(--text-scale, 1)); font-weight: 400; color: var(--st-needs-you); }
     .calm-line { margin: 0; min-height: 28px; display: flex; align-items: center; font-size: calc(12.5px * var(--text-scale, 1)); color: var(--text-3); overflow-wrap: anywhere; }
     .gh { position: relative; }
     .fold { width: 100%; height: 32px; box-sizing: border-box; padding: 0 10px 0 6px; display: flex; align-items: center; gap: 8px; border: 0; border-radius: 8px; background: transparent; text-align: left; }
-    .gh:hover .fold, .gh.menu .fold { background: var(--hover); }
+    .gh:hover .fold, .gh.menu .fold { background: var(--head-hover, var(--hover)); }
     .fold:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .chev { flex: none; color: var(--text-3); transition: transform 140ms var(--ease); }
     .fold[aria-expanded='false'] .chev { transform: rotate(-90deg); }
@@ -148,17 +149,15 @@ import { allRows, clusters, draggable, hold, NeedCard, numbered, search, Shown, 
     /* Its rows throb themselves. */
     .fold[aria-expanded='true'] .hmx-mark { animation: none; }
     .tick { color: var(--st-done); }
+    .needs-n { color: var(--st-needs-you); }
+    .needs-n .hmx-mark { background: var(--st-needs-you); }
     /* + and ⋯ stand in the counts' place while the heading is pointed at. */
     .acts { position: absolute; top: 1px; right: 4px; display: flex; align-items: center; opacity: 0; pointer-events: none; }
     .gh:is(:hover, .menu) .acts, .gh:has(.acts :focus-visible) .acts { opacity: 1; pointer-events: auto; }
     .gh:is(:hover, .menu) .count, .gh:has(.acts :focus-visible) .count { visibility: hidden; }
     /* Icon and name stand under the workspace's. */
-    .rows { --tab-in: 16px; --tab-gap: 10px; padding: 2px 0 6px; display: flex; flex-direction: column; gap: 2px; }
+    .rows { --tab-in: 16px; --tab-gap: 10px; padding: 2px 0; display: flex; flex-direction: column; gap: 2px; }
     .rows .cluster { --tab-in: 0px; margin-left: 16px; }
-    /* The remote's tabs stand in from the workspace's own, along a guide line. */
-    .rows.in { position: relative; --tab-in: 36px; }
-    .rows.in::before { content: ''; position: absolute; left: 24px; top: 2px; bottom: 10px; width: 1px; background: var(--divider); }
-    .rows.in .cluster { margin-left: 31px; }
     .far.off hmx-side-tab { opacity: .45; }
     .sect { flex: none; height: 1px; margin: 5px 10px 5px 28px; background: var(--divider); }
     .ib:hover { background: var(--button-hover); color: var(--text); }
@@ -263,10 +262,6 @@ export class OverviewSidebarComponent {
 
   protected byKeyboard(e: Event): boolean {
     return (e.target as HTMLElement).matches(':focus-visible');
-  }
-
-  protected farCounts(t: TwinGroup) {
-    return { needs: t.needs, ...t.counts };
   }
 
   /** Its fold is the sidebar's too. */

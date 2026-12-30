@@ -28,6 +28,14 @@ describe('SideTabComponent', () => {
     }
   });
 
+  it('collapsed, an agent wears its reviewer’s dot; expanded, the reviewer has its own row', () => {
+    const review: TabHost['review'] = () => 'working';
+    const dot = (inputs: Record<string, unknown>) => render({ agent: agent(), ...inputs }, { review }).el.querySelector('.review')?.getAttribute('data-mark') ?? null;
+    expect(dot({ rail: true })).toBe('working');
+    expect(dot({ rail: false })).toBeNull();
+    expect(dot({ rail: true, under: true })).toBeNull();
+  });
+
   it('a ticket agent’s number stands apart from its title, also once it is renamed', () => {
     const parts = (name: string) => {
       const { el } = render({ name, agent: agent({ name, ticketOf: 'T-4.1' }) });
