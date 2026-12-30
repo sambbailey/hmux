@@ -1,4 +1,4 @@
-import { atQuery, baseName, chipNames, withoutAt } from './at-mention';
+import { atQuery, baseName, chipNames } from './at-mention';
 
 const at = (d: string, inside = '') => atQuery(d.replace('|', ''), d.indexOf('|'), inside);
 
@@ -21,16 +21,6 @@ describe('atQuery', () => {
     expect(at('@My Files/a|', 'My Files/')?.query).toBe('My Files/a');
     expect(at('@My Files/a b|', 'My Files/')).toBeNull();
     expect(at('@My Files/a|')).toBeNull();
-  });
-});
-
-describe('withoutAt', () => {
-  const out = (d: string) => withoutAt(d.replace('|', ''), at(d)!);
-  it('takes the @ out and leaves one space', () => {
-    expect(out('tidy @bo| now')).toBe('tidy now');
-    expect(out('@bo| now')).toBe('now');
-    expect(out('tidy @bo|')).toBe('tidy ');
-    expect(out('tidy @bo|\nnow')).toBe('tidy \nnow');
   });
 });
 

@@ -27,13 +27,6 @@ export function atQuery(draft: string, caret: number, inside = ''): AtQuery | nu
   return null;
 }
 
-/** The draft without the `@…`, and only one space where it was. */
-export function withoutAt(draft: string, at: AtQuery): string {
-  const before = draft.slice(0, at.start);
-  const after = draft.slice(at.end);
-  return before + (/(^|\s)$/.test(before) && after.startsWith(' ') ? after.slice(1) : after);
-}
-
 /** The last part of a path (or an agent chip's name); a folder picked with `@` ends in `/` and keeps it. */
 export function baseName(path: string): string {
   const name = path.split('/').filter(Boolean).pop();
