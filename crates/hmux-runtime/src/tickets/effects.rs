@@ -21,11 +21,10 @@ use serde_json::json;
 
 use super::checks;
 use super::config::{self, BoardConfig};
-use super::engine::{lock, snapshot, TicketEngine};
+use super::engine::{is_at_checks, lock, snapshot, TicketEngine};
 use super::git;
 use super::live_checks::{self, ChecksDto, ChecksState, Entry, LiveCheck};
 use super::machine::{self, Effect, Input};
-use super::machine::{SUB_MERGING, SUB_RUNNING_CHECKS};
 use super::prompt::{self, PromptVars};
 use super::{CheckRecord, Run, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::worktree;
@@ -810,7 +809,7 @@ impl TicketEngine {
         } else {
             Input::ChecksFailed { output_tail: tail }
         };
-        self.apply(project, id, input).map(|_| ())
+        self.apply_checked(project, id, run.id, input).map(|_| ())
     }
 
     /// Whether the run is its ticket's live one and the ticket is at its
@@ -818,10 +817,8 @@ impl TicketEngine {
     pub(super) fn at_checks(&self, project: &str, id: u32, run_id: i64) -> bool {
         self.with_db(|db| {
             let t = db.ticket(project, id)?;
-            let live = db.active_run(project, id)?.map(|r| r.id);
-            let sub = t.and_then(|t| t.sub_status);
-            let at_checks = matches!(sub.as_deref(), Some(SUB_RUNNING_CHECKS | SUB_MERGING));
-            Ok::<_, anyhow::Error>(at_checks && live == Some(run_id))
+            let live = db.active_run(project, id)?;
+            Ok::<_, anyhow::Error>(t.is_some_and(|t| is_at_checks(&t, live.as_ref(), run_id)))
         })
         .unwrap_or(false)
     }

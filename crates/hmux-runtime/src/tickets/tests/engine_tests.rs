@@ -5495,25 +5495,48 @@ fn a_reset_ticket_shows_no_checks() {
 
 #[test]
 fn an_old_check_does_not_clear_a_new_one() {
-    let Some(e) = running(json!({"check_command": "sleep 1"}), 1) else {
-        return;
-    };
-    e.eng.input(P, 1, submit()).unwrap();
-    wait_until("running", || is(&e, 1, ChecksState::Running));
-    e.eng.block_all_stopped();
-    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
-    // Auto-start picks it up again, as a new run.
-    wait_until("started again", || {
-        state(&e, 1).state == TicketState::InProgress
-            && e.eng.with_db(|db| db.active_run(P, 1)).unwrap().is_some()
-    });
-    e.eng.input(P, 1, submit()).unwrap();
-    wait_until("waits behind itself", || is(&e, 1, ChecksState::Waiting));
-    assert_eq!(checks(&e, 1).unwrap().holder, None);
-    // The old command ends: the new run goes on to run its own.
-    wait_until("new run runs", || is(&e, 1, ChecksState::Running));
-    e.eng.idle();
-    assert_eq!(state(&e, 1).state, TicketState::Review);
+    // The old command passes, then fails: neither result is the new run's.
+    for old_exit in ["0", "1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join("gate");
+        // Each release lets one command through, with the exit code written.
+        let release = |code: &str| {
+            let tmp = dir.path().join("tmp");
+            std::fs::write(&tmp, code).unwrap();
+            std::fs::rename(&tmp, &gate).unwrap();
+        };
+        let command = format!(
+            "until [ -e '{g}' ]; do sleep 0.02; done; r=$(cat '{g}'); rm '{g}'; exit $r",
+            g = gate.display()
+        );
+        let Some(e) = running(json!({"check_command": command}), 1) else {
+            return;
+        };
+        e.eng.input(P, 1, submit()).unwrap();
+        wait_until("running", || is(&e, 1, ChecksState::Running));
+        e.eng.block_all_stopped();
+        e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+        // Auto-start picks it up again, as a new run.
+        wait_until("started again", || {
+            state(&e, 1).state == TicketState::InProgress
+                && e.eng.with_db(|db| db.active_run(P, 1)).unwrap().is_some()
+        });
+        e.eng.input(P, 1, submit()).unwrap();
+        wait_until("waits behind itself", || is(&e, 1, ChecksState::Waiting));
+        assert_eq!(checks(&e, 1).unwrap().holder, None);
+        release(old_exit);
+        // The old check leaves the registry only once it is done with its result.
+        wait_until("old check gone", || {
+            e.eng.check_entries(Some((P, 1))).len() == 1
+        });
+        wait_until("new run runs", || is(&e, 1, ChecksState::Running));
+        let t = state(&e, 1);
+        assert_eq!(t.state, TicketState::InProgress, "old exit {old_exit}");
+        assert_eq!(t.sub_status.as_deref(), Some("running checks"));
+        release("0");
+        e.eng.idle();
+        assert_eq!(state(&e, 1).state, TicketState::Review);
+    }
 }
 
 #[test]
