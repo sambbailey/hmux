@@ -1508,6 +1508,8 @@ hmx-message-box .slash.at { max-width: 520px; }
 .hmx-dockline { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 4px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); animation: hmx-rise 160ms var(--ease); }
 .hmx-dockline .t { min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hmx-dockline .t:has(+ .mono) { margin-right: 0; }
+/* A question to the owner: all of it, scrolling when long. */
+.hmx-dockline.full .t { max-height: 30vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .hmx-dockline .mono { margin-right: auto; color: var(--text-3); }
 .hmx-dockline .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-idle); }
 .hmx-dockline .dot[data-kind='run'] { background: var(--st-running); animation: hmx-viewing-pulse 1.8s ease-in-out infinite; }

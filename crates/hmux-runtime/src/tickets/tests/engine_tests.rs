@@ -5792,3 +5792,68 @@ fn a_failed_pre_merge_check_waits_for_the_scheduler() {
     };
     waits_for_the_scheduler(&e, input, "merging");
 }
+
+mod unplanned_gate {
+    use super::*;
+    use crate::tickets::autoplan::{AutoPlan, Phase};
+
+    fn by(created_by: CreatedBy, title: &str) -> NewTicket {
+        NewTicket {
+            created_by,
+            ..nt(title, false)
+        }
+    }
+
+    fn state(e: &Env, id: u32) -> TicketState {
+        e.eng.detail(P, id).unwrap().ticket.state
+    }
+
+    #[test]
+    fn auto_start_leaves_an_agents_unplanned_ticket_in_backlog() {
+        let Some(e) = env(json!({"agent_ticket_mode": "auto", "max_concurrent": 5})) else {
+            return;
+        };
+        for c in [
+            CreatedBy::Chat,
+            CreatedBy::Ticket(9),
+            CreatedBy::User,
+            CreatedBy::Trigger(1),
+        ] {
+            e.eng.create(P, by(c, "t")).unwrap();
+        }
+        e.eng.idle();
+        assert_eq!(state(&e, 1), TicketState::Backlog);
+        assert_eq!(state(&e, 2), TicketState::Backlog);
+        assert_eq!(state(&e, 3), TicketState::InProgress);
+        assert_eq!(state(&e, 4), TicketState::InProgress);
+    }
+
+    #[test]
+    fn owner_start_on_a_full_board_starts_once_a_slot_frees() {
+        let Some(e) = env(json!({"max_concurrent": 1})) else {
+            return;
+        };
+        let first = e.eng.create(P, nt("first", false)).unwrap().id;
+        let t = e.eng.create(P, by(CreatedBy::Chat, "chat")).unwrap().id;
+        e.eng.idle();
+        e.eng
+            .with_db(|db| {
+                db.set_plan_agent(P, t, "planner-9")?;
+                db.set_auto_plan(P, t, &AutoPlan::new(Phase::Running))
+            })
+            .unwrap();
+        let out = crate::tickets::commands::ticket_start(&e.eng, P, t).unwrap();
+        assert!(matches!(out, StartOutcome::Queued(_)), "{out:?}");
+        let phase = e
+            .eng
+            .with_db(|db| db.auto_plan(P, t))
+            .unwrap()
+            .unwrap()
+            .phase;
+        assert_eq!(phase, Phase::Skipped);
+        assert!(e.host.calls().contains(&HostCall::Stop("planner-9".into())));
+        e.eng.delete(P, first).unwrap();
+        e.eng.idle();
+        assert_eq!(state(&e, t), TicketState::InProgress);
+    }
+}

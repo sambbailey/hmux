@@ -313,7 +313,7 @@ impl TicketEngine {
                         .unwrap_or(false),
                 )
             }),
-            "board_create" => self.board_create(project, args),
+            "board_create" => self.board_create(agent_id, project, args),
             "board_update" => id().and_then(|id| {
                 let order = Order::from_edit(args)?;
                 commands::ticket_edit(
@@ -576,7 +576,7 @@ impl TicketEngine {
     /// Chat-created tickets follow `agent_ticket_mode`: `hold` parks them
     /// (`proposed`) so auto-start never picks them up and the owner starts
     /// them or Allows `board_start`; `auto` leaves them for auto-start.
-    fn board_create(&self, project: &str, args: &Value) -> Result<String, String> {
+    fn board_create(&self, agent_id: &str, project: &str, args: &Value) -> Result<String, String> {
         let title = arg(args, "title").trim();
         if title.is_empty() {
             return Err("a ticket needs a title".into());
@@ -604,10 +604,14 @@ impl TicketEngine {
                 kind,
                 parent_id,
                 &order,
+                Some(agent_id),
             )
             .map_err(err)?;
         let backlog = column_name(&cfg.columns, TicketState::Backlog);
-        let mut out = if t.proposed {
+        let mut out = if t.parent_id.is_none() {
+            let planned = super::tools::planned_first(t.proposed);
+            format!("Created {} in {backlog}. {planned}", t.label())
+        } else if t.proposed {
             format!("Created {} in {backlog}. It is parked (proposed) until the user starts it or you call board_start.", t.label())
         } else {
             format!("Created {} in {backlog}. It starts on its own when a slot is free (auto-start); no board_start needed.", t.label())
@@ -634,6 +638,7 @@ impl TicketEngine {
         kind: TicketKind,
         parent_id: Option<u32>,
         order: &Order,
+        chat: Option<&str>,
     ) -> Result<Ticket> {
         self.create_ordered(
             project,
@@ -649,6 +654,7 @@ impl TicketEngine {
                 parent_id,
             },
             Some(order),
+            chat,
         )
     }
 
@@ -800,6 +806,19 @@ impl TicketEngine {
         let ticket = self.ticket_exists(project, id)?;
         let lbl = ticket.label();
         let cfg = self.with_db(|db| config::load(db, project)).map_err(err)?;
+        let starts = matches!(
+            action,
+            ConfirmAction::Start
+                | ConfirmAction::Move {
+                    to: TicketState::InProgress
+                }
+        );
+        let plan = self.with_db(|db| db.auto_plan(project, id)).map_err(err)?;
+        if starts && super::autoplan::unplanned(&ticket, plan.as_ref()) {
+            return Err(format!(
+                "{lbl} is being planned. It starts once its plan is approved."
+            ));
+        }
         // Auto mode gives chat agents full control of the board: no Allow needed.
         if cfg.agent_ticket_mode == AgentTicketMode::Auto {
             eventlog::log(format!(

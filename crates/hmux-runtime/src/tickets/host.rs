@@ -95,6 +95,16 @@ pub trait TicketHost: Send + Sync {
         ticket_label: &str,
         picks: StartPicks,
     ) -> anyhow::Result<String>;
+    /// A plan checker's tab: read-only, in the project folder, out of the tab
+    /// strip, attached to the planner `parent`.
+    fn create_plan_checker_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        model: &str,
+        parent: &str,
+    ) -> anyhow::Result<String>;
     /// The planning chat's conversation, oldest first: `(true, owner text)` or
     /// `(false, Claude's text)`. Tool calls, thinking and the opening brief are left out.
     fn chat_lines(&self, agent_id: &str) -> Vec<(bool, String)>;
@@ -160,6 +170,16 @@ pub trait TicketHost: Send + Sync {
             self.alert(agent_id, title, why.to_string(), "needs-you", Some(tref));
         }
     }
+    /// Alert the owner that planning `ticket` needs them; `agent_id` is its
+    /// planner.
+    fn notify_planning(
+        &self,
+        project: &str,
+        ticket: &Ticket,
+        agent_id: Option<&str>,
+        title: String,
+        body: String,
+    );
     /// Refuse `agent_id`'s open permission prompt, telling it `why`. False when
     /// none was open.
     fn deny_permission(&self, _agent_id: &str, _why: &str) -> bool {
@@ -521,6 +541,41 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         Ok(id)
     }
 
+    fn create_plan_checker_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        model: &str,
+        parent: &str,
+    ) -> anyhow::Result<String> {
+        let id = self.create_tab(
+            project,
+            name,
+            cwd,
+            StartPicks {
+                mode: None,
+                model: Some(model.to_string()),
+                effort: None,
+            },
+        )?;
+        {
+            let state = self.state();
+            let mut store = lock(&state.store);
+            if let Some(info) = store
+                .agent_mut(&AgentId(id.clone()))
+                .and_then(|a| a.acp.as_mut())
+            {
+                // Attached to the planner's tab, like a reviewer's.
+                info.review_of = Some(parent.to_string());
+                info.worktree = None;
+            }
+            store.save()?;
+        }
+        AppSink(self.app.clone()).workspaces_changed();
+        Ok(id)
+    }
+
     fn chat_lines(&self, agent_id: &str) -> Vec<(bool, String)> {
         use crate::acp_runtime::Block;
         let Ok(rt) = self.rt() else {
@@ -656,6 +711,35 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
             return;
         };
         self.alert(agent_id, title, ticket.title.clone(), kind, Some(tref));
+    }
+
+    fn notify_planning(
+        &self,
+        project: &str,
+        ticket: &Ticket,
+        agent_id: Option<&str>,
+        title: String,
+        body: String,
+    ) {
+        let tref = TicketRef {
+            workspace_id: project.to_string(),
+            ticket_id: ticket.id,
+        };
+        let Some(agent_id) = agent_id else {
+            // No planner tab: it still lands in the notification center.
+            AppSink(self.app.clone()).agent_toast(AgentToastEvent {
+                agent_id: None,
+                title,
+                body,
+                kind: "needs-you".into(),
+                sound: false,
+                tone: Default::default(),
+                toast: false,
+                ticket: Some(tref),
+            });
+            return;
+        };
+        self.alert(agent_id, title, body, "needs-you", Some(tref));
     }
 
     fn alert(

@@ -3,13 +3,14 @@
 //! also appends `ticket_events` rows.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde_json::Value;
 
+use super::autoplan::{AutoPlan, Phase};
 use super::trigger::{Fired, Trigger, TriggerInput};
 use super::{
     CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run, Ticket, TicketKind,
@@ -205,7 +206,54 @@ CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
     CREATE INDEX ticket_merges_ticket ON ticket_merges (project_id, ticket_id);",
     "ALTER TABLE ticket_runs ADD COLUMN recoveries TEXT NOT NULL DEFAULT '{}';",
     "ALTER TABLE ticket_runs ADD COLUMN level_scale INTEGER NOT NULL DEFAULT 10;",
+    "CREATE TABLE ticket_autoplans (
+        project_id     TEXT NOT NULL,
+        ticket_id      INTEGER NOT NULL,
+        phase          TEXT NOT NULL,
+        attempts       INTEGER NOT NULL DEFAULT 0,
+        chat           TEXT,
+        question       TEXT,
+        checker        TEXT,
+        checks         INTEGER NOT NULL DEFAULT 0,
+        check_failures INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (project_id, ticket_id)
+    );",
 ];
+
+const AUTO_PLAN_COLS: &str = "phase, attempts, chat, question, checker, checks, check_failures";
+
+fn auto_plan_row(r: &rusqlite::Row) -> rusqlite::Result<AutoPlan> {
+    Ok(AutoPlan {
+        phase: Phase::parse(&r.get::<_, String>(0)?),
+        attempts: r.get(1)?,
+        chat: r.get(2)?,
+        question: r.get(3)?,
+        checker: r.get(4)?,
+        checks: r.get(5)?,
+        check_failures: r.get(6)?,
+    })
+}
+
+fn write_auto_plan(conn: &Connection, project: &str, id: u32, a: &AutoPlan) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT OR REPLACE INTO ticket_autoplans (project_id, ticket_id, {AUTO_PLAN_COLS}) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+        ),
+        params![
+            project,
+            id,
+            a.phase.as_str(),
+            a.attempts,
+            a.chat,
+            a.question,
+            a.checker,
+            a.checks,
+            a.check_failures
+        ],
+    )?;
+    Ok(())
+}
 
 /// `board_config.project_id` value for the global defaults row.
 const GLOBAL_CONFIG_KEY: &str = "";
@@ -848,6 +896,10 @@ impl Db {
             "DELETE FROM ticket_plans WHERE project_id = ?1 AND ticket_id = ?2",
             params![project, id],
         )?;
+        tx.execute(
+            "DELETE FROM ticket_autoplans WHERE project_id = ?1 AND ticket_id = ?2",
+            params![project, id],
+        )?;
         // Whatever waited for it now waits for what it waited for, so
         // deleting a link does not start the rest of a chain early.
         tx.execute(
@@ -1112,6 +1164,57 @@ impl Db {
             params![project, ticket],
         )?;
         Ok(())
+    }
+
+    pub fn auto_plan(&self, project: &str, id: u32) -> Result<Option<AutoPlan>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {AUTO_PLAN_COLS} FROM ticket_autoplans \
+                     WHERE project_id = ?1 AND ticket_id = ?2"
+                ),
+                params![project, id],
+                auto_plan_row,
+            )
+            .optional()?)
+    }
+
+    pub fn auto_plans(&self, project: &str) -> Result<HashMap<u32, AutoPlan>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {AUTO_PLAN_COLS}, ticket_id FROM ticket_autoplans WHERE project_id = ?1"
+        ))?;
+        let rows = stmt.query_map([project], |r| Ok((r.get(7)?, auto_plan_row(r)?)))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    pub fn set_auto_plan(&mut self, project: &str, id: u32, a: &AutoPlan) -> Result<()> {
+        write_auto_plan(&self.conn, project, id, a)
+    }
+
+    /// The ticket `agent` is checking the plan of: `(project, ticket)`.
+    pub fn auto_plan_by_checker(&self, agent: &str) -> Result<Option<(String, u32)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT project_id, ticket_id FROM ticket_autoplans WHERE checker = ?1",
+                [agent],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// The chat that was making these epics is done: they can be planned.
+    /// Returns the projects touched.
+    pub fn release_auto_plan_chat(&mut self, chat: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "UPDATE ticket_autoplans SET chat = NULL WHERE chat = ?1 RETURNING project_id",
+        )?;
+        let rows = stmt.query_map([chat], |r| r.get::<_, String>(0))?;
+        let mut projects = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        projects.sort();
+        projects.dedup();
+        Ok(projects)
     }
 
     pub fn run_by_review_agent(&self, agent_id: &str) -> Result<Option<Run>> {
@@ -1551,6 +1654,82 @@ mod tests {
         assert!(t.plan.is_empty());
         assert_eq!(t.plan_approved_ms, None);
         assert_eq!(t.plan_change, None);
+    }
+
+    #[test]
+    fn auto_plan_round_trips_every_phase() {
+        let mut db = Db::open_in_memory().unwrap();
+        let t = db.create_ticket("A", nt("one"), 1).unwrap();
+        assert_eq!(db.auto_plan("A", t.id).unwrap(), None);
+        for phase in Phase::ALL {
+            let a = AutoPlan {
+                phase,
+                attempts: 1,
+                chat: Some("c".into()),
+                question: Some("q".into()),
+                checker: Some("k".into()),
+                checks: 2,
+                check_failures: 1,
+            };
+            db.set_auto_plan("A", t.id, &a).unwrap();
+            assert_eq!(db.auto_plan("A", t.id).unwrap(), Some(a.clone()));
+            assert_eq!(db.auto_plans("A").unwrap().get(&t.id), Some(&a));
+        }
+        db.exec("UPDATE ticket_autoplans SET phase = 'from_the_future'");
+        assert_eq!(
+            db.auto_plan("A", t.id).unwrap().unwrap().phase,
+            Phase::Manual
+        );
+    }
+
+    #[test]
+    fn auto_plan_row_goes_with_its_ticket() {
+        let mut db = Db::open_in_memory().unwrap();
+        let t = db.create_ticket("A", nt("one"), 1).unwrap();
+        db.set_auto_plan("A", t.id, &AutoPlan::new(Phase::Queued))
+            .unwrap();
+        db.delete_ticket("A", t.id, 2).unwrap();
+        assert_eq!(db.auto_plan("A", t.id).unwrap(), None);
+    }
+
+    #[test]
+    fn auto_plan_chat_release_clears_only_its_rows() {
+        let mut db = Db::open_in_memory().unwrap();
+        for (p, chat) in [("A", "c1"), ("A", "c2"), ("B", "c1")] {
+            let id = db.create_ticket(p, nt("e"), 1).unwrap().id;
+            let a = AutoPlan {
+                chat: Some(chat.into()),
+                ..AutoPlan::new(Phase::Queued)
+            };
+            db.set_auto_plan(p, id, &a).unwrap();
+        }
+        assert_eq!(db.release_auto_plan_chat("c1").unwrap(), ["A", "B"]);
+        assert_eq!(db.auto_plan("A", 1).unwrap().unwrap().chat, None);
+        assert_eq!(
+            db.auto_plan("A", 2).unwrap().unwrap().chat.as_deref(),
+            Some("c2")
+        );
+    }
+
+    #[test]
+    fn auto_plan_table_reaches_an_older_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [(MIGRATIONS.len() - 1) as i64],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        assert!(db.auto_plans("A").unwrap().is_empty());
     }
 
     #[test]

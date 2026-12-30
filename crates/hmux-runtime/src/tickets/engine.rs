@@ -14,6 +14,7 @@ use anyhow::{anyhow, bail, Result};
 use jiff::tz::TimeZone;
 use serde_json::json;
 
+use super::autoplan::{AutoPlan, Phase};
 use super::board_tools::Order;
 use super::commands::{open_ask, plain_answer};
 use super::config::{self, AgentTicketMode, BoardConfig, PermissionMode};
@@ -260,7 +261,7 @@ impl TicketEngine {
     }
 
     pub fn create(&self, project: &str, t: NewTicket) -> Result<Ticket> {
-        self.create_ordered(project, t, None)
+        self.create_ordered(project, t, None, None)
     }
 
     /// `create`, with `order` (if any) deciding `starts_after` in the same
@@ -270,6 +271,7 @@ impl TicketEngine {
         project: &str,
         mut t: NewTicket,
         order: Option<&Order>,
+        chat: Option<&str>,
     ) -> Result<Ticket> {
         let now = self.host().now_ms();
         let ticket = self.with_db(|db| {
@@ -289,7 +291,17 @@ impl TicketEngine {
             if let Some(order) = order {
                 t.starts_after = order.resolve(db, project, t.parent_id)?;
             }
-            db.create_ticket(project, t, now)
+            let made = db.create_ticket(project, t, now)?;
+            // An epic a chat is making waits for its sub-tasks: planned once
+            // the chat's turn ends.
+            if let Some(chat) = chat.filter(|_| made.kind == TicketKind::Epic) {
+                let a = AutoPlan {
+                    chat: Some(chat.to_string()),
+                    ..AutoPlan::new(Phase::Queued)
+                };
+                db.set_auto_plan(project, made.id, &a)?;
+            }
+            Ok(made)
         })?;
         self.after(project);
         Ok(ticket)
@@ -941,6 +953,7 @@ impl TicketEngine {
     pub(super) fn after(&self, project: &str) {
         self.schedule_reviewers(project);
         self.schedule_inner(project);
+        self.autoplan_next(project);
         self.host().board_changed(project);
     }
 
@@ -954,8 +967,12 @@ impl TicketEngine {
         }
         // After a stop of everything only tickets made since start by themselves.
         let held = self.host().holds_project(project);
-        let (cfg, tickets) = match self.with_db(|db| {
-            Ok::<_, anyhow::Error>((config::load(db, project)?, db.tickets(project)?))
+        let (cfg, tickets, plans) = match self.with_db(|db| {
+            Ok::<_, anyhow::Error>((
+                config::load(db, project)?,
+                db.tickets(project)?,
+                db.auto_plans(project)?,
+            ))
         }) {
             Ok(x) => x,
             Err(e) => {
@@ -1007,6 +1024,8 @@ impl TicketEngine {
                 && held.is_none_or(|at| t.created_ms > at)
                 && !parked
                 && !unapproved
+                // An agent's ticket needs an approved plan first.
+                && !super::autoplan::unplanned(t, plans.get(&t.id))
                 && !super::is_waiting(t, &tickets)
         }) {
             let is_epic = t.kind == TicketKind::Epic;
@@ -1136,6 +1155,7 @@ impl TicketEngine {
     }
 
     pub fn schedule(&self, project: &str) {
+        self.autoplan_next(project);
         if self.schedule_inner(project) > 0 {
             self.host().board_changed(project);
         }
@@ -1152,6 +1172,17 @@ impl TicketEngine {
 
     /// Map an agent (tab) event onto its ticket. Non-ticket agents are ignored.
     pub fn on_agent_event(&self, agent_id: &str, mut ev: AgentEvent) {
+        if self.on_planner_event(agent_id, ev.clone())
+            || self.on_checker_event(agent_id, ev.clone())
+        {
+            return;
+        }
+        if matches!(
+            ev,
+            AgentEvent::TurnEnded | AgentEvent::Exited { .. } | AgentEvent::OwnerStopped
+        ) {
+            self.release_planning_chat(agent_id);
+        }
         match ev {
             AgentEvent::TurnEnded => {
                 lock(&self.inner.lost_wakes).remove(agent_id);
@@ -1245,6 +1276,9 @@ impl TicketEngine {
     /// the answer (`ask` block) or the nudge to carry on (any other block).
     /// Only the owner's typed messages come here, never the engine's prompts.
     pub fn on_owner_message(&self, agent_id: &str, text: &str) {
+        if self.on_planner_message(agent_id, text) {
+            return;
+        }
         let run = match self.with_db(|db| db.run_by_agent(agent_id)) {
             Ok(Some(r)) => r,
             Ok(None) => return,
@@ -1359,14 +1393,16 @@ impl TicketEngine {
             for t in all.into_iter().rev() {
                 let run = db.active_run(project, t.id)?;
                 let planner = db.plan_agent(project, t.id)?;
+                let checker = db.auto_plan(project, t.id)?.and_then(|a| a.checker);
                 let now = self.host().now_ms();
                 db.close_stops(project, t.id, EndedBy::Owner, "deleted", now)?;
                 db.delete_ticket(project, t.id, now)?;
-                gone.push((t, run, planner));
+                gone.push((t, run, planner, checker));
             }
             Ok::<_, anyhow::Error>(gone)
         })?;
-        for (ticket, run, planner) in gone {
+        for (ticket, run, planner, checker) in gone {
+            self.close_checker(checker);
             let tid = ticket.id;
             // Its planning chat goes with it (it would otherwise linger, hidden, as a plain lead).
             if let Some(p) = planner {

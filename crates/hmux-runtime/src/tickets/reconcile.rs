@@ -49,6 +49,7 @@ impl TicketEngine {
                 Err(e) => eventlog::log(format!("reconcile {project} failed: {e:#}")),
             }
             self.sweep_orphans(&project);
+            self.reconcile_auto_plans(&project);
             self.after(&project);
         }
     }
