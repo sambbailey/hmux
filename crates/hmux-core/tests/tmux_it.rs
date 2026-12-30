@@ -24,7 +24,7 @@ fn setup() -> Guard {
     std::fs::write(&conf, include_str!("../assets/hmux.tmux.conf")).unwrap();
     hmux_core::tmux::sweep_dead_test_servers();
     let name = format!("hmux-test-it-{}-{}", std::process::id(), rand_hex());
-    let tmux = Tmux::new(&name, conf).unwrap();
+    let tmux = Tmux::for_tests(&name, conf).unwrap();
     Guard { tmux, dir }
 }
 
@@ -89,7 +89,7 @@ fn an_agent_cannot_kill_the_server_and_the_attempt_is_logged() {
         let _ = std::fs::remove_file(&paths.event_log);
         let name = format!("hmux-test-{kind}-{}-{}", std::process::id(), rand_hex());
         let g = Guard {
-            tmux: Tmux::new(&name, conf).unwrap(),
+            tmux: Tmux::for_tests(&name, conf).unwrap(),
             dir: tempfile::tempdir().unwrap(),
         };
         let out = g.dir.path().join("out");
@@ -143,7 +143,7 @@ fn a_redrawn_prompt_leaves_no_history() {
             rand_hex()
         );
         let g = Guard {
-            tmux: Tmux::new(&name, conf).unwrap(),
+            tmux: Tmux::for_tests(&name, conf).unwrap(),
             dir: tempfile::tempdir().unwrap(),
         };
         let script = "read x; printf 'prompt\\033[H\\033[JDONE'; sleep 60";

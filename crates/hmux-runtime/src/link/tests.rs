@@ -64,7 +64,7 @@ pub(super) fn host_for(project: &Path, trusted: bool) -> TestHost {
         std::process::id(),
         N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     );
-    let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+    let tmux = Tmux::for_tests(&socket, paths.tmux_conf.clone()).unwrap();
     let mut store = Store::load(&paths.store).unwrap();
     let (id, _) = store.add_workspace("tallycsv", project).unwrap();
     if trusted {

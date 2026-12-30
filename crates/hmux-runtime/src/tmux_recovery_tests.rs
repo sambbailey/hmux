@@ -88,9 +88,7 @@ fn host() -> TestHost {
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
     );
-    let mut tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
-    // A command on a busy Mac can outlast the 10 s the app gives it.
-    tmux.set_timeout(std::time::Duration::from_secs(60));
+    let tmux = Tmux::for_tests(&socket, paths.tmux_conf.clone()).unwrap();
     let mut store = Store::load(&paths.store).unwrap();
     let ws = store.add_workspace("p", dir.path()).unwrap().0;
     let server = Arc::new(Server { tmux, dir });

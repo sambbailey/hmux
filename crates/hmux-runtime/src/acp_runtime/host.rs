@@ -422,7 +422,7 @@ mod tests {
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)
         );
-        let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+        let tmux = Tmux::for_tests(&socket, paths.tmux_conf.clone()).unwrap();
         let host = Host::new(tmux.clone(), dir.path().join("acp"), hook);
         Some(Fx { host, tmux, dir })
     }
