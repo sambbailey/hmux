@@ -1,3 +1,5 @@
+import { loadMessageEditor } from './message-box.component';
+import { boxField, chips as inline } from './message-box.testing';
 import { loadFileIcons } from './file-icon.component';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
@@ -15,6 +17,8 @@ import { VoiceService } from './voice.service';
 import { fakeVoice } from './voice.testing';
 import { DONE_MS, SubagentNames } from './subagent-names.service';
 import { ClaudeHere } from './claude-here.service';
+
+beforeAll(() => loadMessageEditor());
 
 const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status, kind: 'acp', statusChangedMs: Date.now() });
 
@@ -128,14 +132,12 @@ async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> 
 }
 const q = (el: HTMLElement, sel: string) => el.querySelector<HTMLElement>(sel);
 const qa = (el: HTMLElement, sel: string) => Array.from(el.querySelectorAll<HTMLElement>(sel));
-const input = (el: HTMLElement) => q(el, 'textarea:not(.q-field)')! as HTMLTextAreaElement;
+const input = (el: HTMLElement) => boxField(el);
 function type(el: HTMLElement, value: string) {
-  const t = input(el);
-  t.value = value;
-  t.dispatchEvent(new Event('input'));
+  input(el).type(value);
 }
 const key = (el: HTMLElement, k: string, extra: KeyboardEventInit = {}) =>
-  input(el).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
+  input(el).el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
 
 describe('ChatPaneComponent read-only', () => {
   it('hides the composer and its footer, keeping the transcript', async () => {
@@ -173,8 +175,8 @@ describe('ChatPaneComponent embedded (a ticket planning chat)', () => {
   it('⇧Tab and ⌥M change no mode', async () => {
     const startPick = vi.fn().mockResolvedValue(undefined);
     const { el } = await planning({ type: 'ready' }, [], { acpSetStartPick: startPick });
-    input(el).dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
-    input(el).dispatchEvent(new KeyboardEvent('keydown', { key: 'µ', code: 'KeyM', altKey: true, bubbles: true, cancelable: true }));
+    input(el).el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+    input(el).el.dispatchEvent(new KeyboardEvent('keydown', { key: 'µ', code: 'KeyM', altKey: true, bubbles: true, cancelable: true }));
     expect(startPick).not.toHaveBeenCalled();
     expect(q(el, '[role=listbox]')).toBeNull();
   });
@@ -247,12 +249,12 @@ describe('ChatPaneComponent in a ticket', () => {
     expect(chat()).toBe(true);
     type(el, 'and keep it small');
     const box = input(el);
-    box.setSelectionRange(3, 3);
+    box.select(3);
     host.boxOnly.set(true);
     await flush(f);
     expect(chat()).toBe(false);
-    expect(input(el)).toBe(box);
-    expect([box.value, box.selectionStart]).toEqual(['and keep it small', 3]);
+    expect(input(el).el).toBe(box.el);
+    expect([box.value, box.caret]).toEqual(['and keep it small', 3]);
     expect(q(el, 'hmx-chat-footer')).not.toBeNull();
     host.boxOnly.set(false);
     await flush(f);
@@ -286,8 +288,9 @@ describe('ChatPaneComponent in a ticket', () => {
   it('stays at the end when the pane gets shorter, unless the owner scrolled up', async () => {
     let resized: () => void = () => {};
     vi.stubGlobal('ResizeObserver', class {
-      constructor(cb: () => void) { resized = cb; }
-      observe() {}
+      constructor(private readonly cb: () => void) {}
+      // The message field watches its own size too.
+      observe(el: Element) { if (el.classList.contains('body')) resized = this.cb; }
       disconnect() {}
     });
     const { f, el } = await ticket({ type: 'ready' }, [brief, text('A plan')]);
@@ -309,11 +312,9 @@ describe('ChatPaneComponent in a ticket', () => {
 
   it('the ↵ that confirms an input method\'s word does not send', async () => {
     const { f, el, api } = await ticket({ type: 'ready' }, [brief]);
-    const box = q(el, 'textarea') as HTMLTextAreaElement;
-    box.value = 'はい';
-    box.dispatchEvent(new Event('input'));
+    type(el, 'はい');
     await flush(f);
-    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true } as KeyboardEventInit));
+    input(el).el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true } as KeyboardEventInit));
     await flush(f);
     expect(api.acpPrompt).not.toHaveBeenCalled();
   });
@@ -361,7 +362,7 @@ describe('ChatPaneComponent in a ticket', () => {
   it('takes focus when the page has none', async () => {
     const { el } = await ticket();
     await new Promise((r) => setTimeout(r));
-    expect(document.activeElement).toBe(input(el));
+    expect(document.activeElement).toBe(input(el).el);
   });
 
   it('⌘↵ with an empty box is for the page; with text it is not', async () => {
@@ -370,7 +371,7 @@ describe('ChatPaneComponent in a ticket', () => {
     document.body.addEventListener('keydown', page);
     const press = () => {
       const e = new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true });
-      input(el).dispatchEvent(e);
+      input(el).el.dispatchEvent(e);
       return e.defaultPrevented;
     };
     expect(press()).toBe(false);
@@ -385,7 +386,7 @@ describe('ChatPaneComponent in a ticket', () => {
   it('⇧Tab goes back to the ticket', async () => {
     const { el } = await ticket();
     const e = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
-    input(el).dispatchEvent(e);
+    input(el).el.dispatchEvent(e);
     expect(e.defaultPrevented).toBe(false);
   });
 });
@@ -518,7 +519,7 @@ describe('ChatPaneComponent', () => {
       const { cell } = other();
       t.f.componentInstance.active.set(true);
       await loaded(t.f);
-      expect(document.activeElement).toBe(input(t.el));
+      expect(document.activeElement).toBe(input(t.el).el);
       cell.remove();
     });
 
@@ -1020,7 +1021,7 @@ describe('ChatPaneComponent', () => {
       asLocal(t);
       await flush(t.f);
       expect(q(t.el, '.welcome')!.textContent).toContain('Nothing you type leaves this Mac.');
-      expect(q(t.el, 'textarea')!.getAttribute('placeholder')).toBe('Message Local…');
+      expect(input(t.el).placeholder).toBe('Message Local…');
     });
 
     it('says_when_ollama_is_not_running_and_opens_it', async () => {
@@ -1062,7 +1063,7 @@ describe('ChatPaneComponent', () => {
       expect(q(t.el, '.welcome .ic-codex')).not.toBeNull();
       expect(q(t.el, '.welcome')!.textContent).toContain('Ask Codex');
       expect(q(t.el, '.welcome')!.textContent).not.toContain('Claude');
-      expect(q(t.el, 'textarea')!.getAttribute('placeholder')).toBe('Message Codex…');
+      expect(input(t.el).placeholder).toBe('Message Codex…');
     });
 
     it('says_when_codex_is_missing_or_too_old', async () => {
@@ -1145,13 +1146,13 @@ describe('ChatPaneComponent', () => {
       type(t.el, '/');
       await flush(t.f);
       expect(q(t.el, '.slash')).toBeNull();
-      expect(q(t.el, 'textarea')!.getAttribute('placeholder')).toBe('Message Codex…');
+      expect(input(t.el).placeholder).toBe('Message Codex…');
     });
 
     it('claude_tab_keeps_its_controls', async () => {
       const t = setup({ type: 'ready' });
       await flush(t.f);
-      expect(q(t.el, 'textarea')!.getAttribute('placeholder')).toBe('Message Claude…');
+      expect(input(t.el).placeholder).toBe('Message Claude…');
     });
   });
 
@@ -1196,11 +1197,10 @@ describe('ChatPaneComponent', () => {
   it('the composer opts out of macOS text predictions, autocorrect and spellcheck', async () => {
     const t = setup({ type: 'not_started' });
     await flush(t.f);
-    const ta = input(t.el);
+    const ta = input(t.el).el;
     expect(ta.getAttribute('writingsuggestions')).toBe('false');
     expect(ta.getAttribute('autocorrect')).toBe('off');
     expect(ta.getAttribute('autocapitalize')).toBe('off');
-    expect(ta.getAttribute('autocomplete')).toBe('off');
     expect(ta.getAttribute('spellcheck')).toBe('false');
   });
 
@@ -1437,10 +1437,10 @@ describe('ChatPaneComponent', () => {
     expect(qa(t.el, '.files .file')).toEqual([]);
   });
 
-  function paste(el: HTMLElement, items: { kind: string; type: string; getAsFile?: () => File | null }[]) {
+  function paste(el: HTMLElement, items: { kind: string; type: string; getAsFile?: () => File | null }[], text = '') {
     const e = new Event('paste', { bubbles: true, cancelable: true });
-    Object.defineProperty(e, 'clipboardData', { value: { items } });
-    input(el).dispatchEvent(e);
+    Object.defineProperty(e, 'clipboardData', { value: { items, getData: () => text } });
+    input(el).el.dispatchEvent(e);
     return e;
   }
 
@@ -1480,9 +1480,9 @@ describe('ChatPaneComponent', () => {
   it('pasting text is left to the text box', async () => {
     const t = setup({ type: 'ready' });
     await flush(t.f);
-    const e = paste(t.el, [{ kind: 'string', type: 'text/plain' }]);
-    expect(e.defaultPrevented).toBe(false);
+    paste(t.el, [{ kind: 'string', type: 'text/plain' }], 'as typed');
     await flush(t.f);
+    expect(input(t.el).value).toBe('as typed');
     expect(t.api.savePastedImage).not.toHaveBeenCalled();
     expect(qa(t.el, '.files .file')).toEqual([]);
   });
@@ -1568,8 +1568,8 @@ describe('ChatPaneComponent', () => {
       type(t.el, '/');
       await flush(t.f);
       expect(ids(t.el)).toEqual(['action:login', 'action:logout', 'cmd:compact']);
-      expect(input(t.el).getAttribute('aria-expanded')).toBe('true');
-      expect(input(t.el).getAttribute('aria-activedescendant')).toBe('hmx-cmd-action:login');
+      expect(input(t.el).el.getAttribute('aria-expanded')).toBe('true');
+      expect(input(t.el).el.getAttribute('aria-activedescendant')).toBe('hmx-cmd-action:login');
       expect(t.api.authStatus).toHaveBeenCalled();
     });
 
@@ -1812,7 +1812,7 @@ describe('ChatPaneComponent', () => {
       type(t.el, '/Users/sam');
       await flush(t.f);
       expect(q(t.el, '[role=listbox]')).toBeNull();
-      expect(input(t.el).getAttribute('aria-expanded')).toBe('false');
+      expect(input(t.el).el.getAttribute('aria-expanded')).toBe('false');
     });
 
     it('the not-logged-in notice reads as pending while a login runs', async () => {
@@ -2210,7 +2210,7 @@ describe('picker shortcuts', () => {
 
   it('⇧Tab in the composer cycles the mode', async () => {
     const t = await ready();
-    const e = t.on(input(t.el), { key: 'Tab', shiftKey: true });
+    const e = t.on(input(t.el).el, { key: 'Tab', shiftKey: true });
     expect(t.cycle).toHaveBeenCalledWith('mode');
     expect(e.defaultPrevented).toBe(true);
   });
@@ -2226,7 +2226,7 @@ describe('picker shortcuts', () => {
     const t = await ready();
     type(t.el, '/');
     await flush(t.f);
-    t.on(input(t.el), { key: 'Tab', shiftKey: true });
+    t.on(input(t.el).el, { key: 'Tab', shiftKey: true });
     expect(t.cycle).not.toHaveBeenCalled();
   });
 
@@ -2239,16 +2239,16 @@ describe('picker shortcuts', () => {
 
   it('⌥P opens the model picker and ⌥M the mode picker', async () => {
     const t = await ready();
-    t.on(input(t.el), { key: 'π', code: 'KeyP', altKey: true });
-    t.on(input(t.el), { key: 'µ', code: 'KeyM', altKey: true });
+    t.on(input(t.el).el, { key: 'π', code: 'KeyP', altKey: true });
+    t.on(input(t.el).el, { key: 'µ', code: 'KeyM', altKey: true });
     expect(t.open.mock.calls).toEqual([['model'], ['mode']]);
   });
 
   it('⌥ keys with ⌘ or ⌃ also held do nothing', async () => {
     const t = await ready();
-    t.on(input(t.el), { key: 'π', code: 'KeyP', altKey: true, metaKey: true });
-    t.on(input(t.el), { key: 'π', code: 'KeyP', altKey: true, ctrlKey: true });
-    t.on(input(t.el), { key: '´', code: 'KeyE', altKey: true, shiftKey: true });
+    t.on(input(t.el).el, { key: 'π', code: 'KeyP', altKey: true, metaKey: true });
+    t.on(input(t.el).el, { key: 'π', code: 'KeyP', altKey: true, ctrlKey: true });
+    t.on(input(t.el).el, { key: '´', code: 'KeyE', altKey: true, shiftKey: true });
     expect(t.open).not.toHaveBeenCalled();
     expect(t.cycle).not.toHaveBeenCalled();
   });
@@ -2394,24 +2394,24 @@ describe('ChatPaneComponent dictation', () => {
   it('⌥Space in the box starts dictation for this tab and swallows the key', async () => {
     const { el, voice } = await rig();
     const down = key('keydown');
-    input(el).dispatchEvent(down);
+    input(el).el.dispatchEvent(down);
     expect(down.defaultPrevented).toBe(true);
     expect(voice.ownerId()).toBe('a1');
   });
 
   it('a held key repeating does not restart, release stops', async () => {
     const { el, api } = await rig();
-    input(el).dispatchEvent(key('keydown'));
-    input(el).dispatchEvent(key('keydown', { repeat: true }));
+    input(el).el.dispatchEvent(key('keydown'));
+    input(el).el.dispatchEvent(key('keydown', { repeat: true }));
     await Promise.resolve();
-    input(el).dispatchEvent(key('keyup', { altKey: false }));
+    input(el).el.dispatchEvent(key('keyup', { altKey: false }));
     expect(api.calls).toEqual(['start', 'stop']);
   });
 
   it('streams text into the draft after what was typed', async () => {
     const { el, f, api } = await rig('fix');
-    input(el).setSelectionRange(3, 3);
-    input(el).dispatchEvent(key('keydown'));
+    input(el).select(3);
+    input(el).el.dispatchEvent(key('keydown'));
     await Promise.resolve();
     api.emit({ t: 'text', settled: 'the', volatile: 'bu' });
     await flush(f);
@@ -2424,10 +2424,10 @@ describe('ChatPaneComponent dictation', () => {
   it('keeps the text after release and never sends it', async () => {
     const r = await rig();
     const { el, f, api } = r;
-    input(el).dispatchEvent(key('keydown'));
+    input(el).el.dispatchEvent(key('keydown'));
     await Promise.resolve();
     api.emit({ t: 'text', settled: 'hello there', volatile: '' });
-    input(el).dispatchEvent(key('keyup'));
+    input(el).el.dispatchEvent(key('keyup'));
     api.emit({ t: 'ended' });
     await flush(f);
     expect(input(el).value).toBe('hello there');
@@ -2437,7 +2437,7 @@ describe('ChatPaneComponent dictation', () => {
   it('sending while dictating keeps the mic on and starts the next message with only new words', async () => {
     const r = await rig();
     const { el, f, api, voice } = r;
-    input(el).dispatchEvent(key('keydown'));
+    input(el).el.dispatchEvent(key('keydown'));
     await Promise.resolve();
     api.emit({ t: 'text', settled: 'fix the', volatile: 'bu' });
     await flush(f);
@@ -2464,13 +2464,13 @@ describe('ChatPaneComponent dictation', () => {
 
   it('Esc while dictating cancels and restores the draft', async () => {
     const { el, f, api } = await rig('keep');
-    input(el).setSelectionRange(4, 4);
-    input(el).dispatchEvent(key('keydown'));
+    input(el).select(4);
+    input(el).el.dispatchEvent(key('keydown'));
     await Promise.resolve();
     api.emit({ t: 'text', settled: 'oops', volatile: '' });
     await flush(f);
     const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-    input(el).dispatchEvent(esc);
+    input(el).el.dispatchEvent(esc);
     await flush(f);
     expect(api.calls).toContain('cancel');
     expect(input(el).value).toBe('keep');
@@ -2478,7 +2478,7 @@ describe('ChatPaneComponent dictation', () => {
 
   it('typing during dictation stops session', async () => {
     const { el, f, api, voice } = await rig();
-    input(el).dispatchEvent(key('keydown'));
+    input(el).el.dispatchEvent(key('keydown'));
     await Promise.resolve();
     api.emit({ t: 'text', settled: 'hello', volatile: '' });
     await flush(f);
@@ -2492,7 +2492,7 @@ describe('ChatPaneComponent dictation', () => {
     f.componentInstance.peek.set(true);
     f.componentInstance.active.set(false);
     await flush(f);
-    input(el).dispatchEvent(key('keydown'));
+    input(el).el.dispatchEvent(key('keydown'));
     await flush(f);
     expect(api.calls).toEqual(['start']);
     f.destroy();
@@ -2501,7 +2501,7 @@ describe('ChatPaneComponent dictation', () => {
 
   it('switching away from the tab stops dictation and keeps the text', async () => {
     const { el, f, api, voice } = await rig();
-    input(el).dispatchEvent(key('keydown'));
+    input(el).el.dispatchEvent(key('keydown'));
     await Promise.resolve();
     api.emit({ t: 'text', settled: 'half done', volatile: '' });
     await flush(f);
@@ -2808,13 +2808,13 @@ describe('ChatPaneComponent @ list', () => {
     expect(qa(t.el, '.at .row').map((r) => r.textContent!.trim())).toEqual(['board/ui', 'board.ts']);
     key(t.el, 'Enter');
     await flush(t.f);
-    expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['board/']);
-    expect(input(t.el).value).toBe('tidy ');
+    expect(inline(t.el)).toEqual(['board/']);
+    expect(input(t.el).value).toBe('tidy [@board/](file:///p/ui/board/) ');
     expect(q(t.el, '.at')).toBeNull();
     expect(t.api.acpPrompt).not.toHaveBeenCalled();
     key(t.el, 'Enter');
     await flush(t.f);
-    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'tidy', ['/p/ui/board/']);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'tidy [@board/](file:///p/ui/board/)', []);
   });
 
   it('Tab looks inside a folder and adds a file', async () => {
@@ -2826,7 +2826,7 @@ describe('ChatPaneComponent @ list', () => {
     key(t.el, 'ArrowDown');
     key(t.el, 'Tab');
     await flush(t.f);
-    expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['board.ts']);
+    expect(inline(t.el)).toEqual(['board.ts']);
   });
 
   it('Esc closes it, keeps the text and does not stop the turn', async () => {
@@ -2860,10 +2860,10 @@ describe('ChatPaneComponent @ list', () => {
     key(t.el, 'Enter');
     answers[1](rows);
     await pause(t.f);
-    expect(q(t.el, '.f-name')).toBeNull();
+    expect(inline(t.el)).toEqual([]);
     answers[2]([found('/p/xy.ts')]);
     await flush(t.f);
-    expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['xy.ts']);
+    expect(inline(t.el)).toEqual(['xy.ts']);
     expect(t.api.acpPrompt).not.toHaveBeenCalled();
   });
 
@@ -2910,26 +2910,46 @@ describe('ChatPaneComponent @ list', () => {
       expect(q(t.el, '.at .row.active .name')!.textContent).toBe('board/');
     });
 
-    it('go out as a copy of the chat, shown by name', async () => {
-      const t = await withTeam('do as @bo');
+    const picked = '[@Fix board](agent:fix/Fix%20board)';
+    const copied = '[@Fix board](file:///data/chats/1/Fix%20board)';
+
+    it('go out as a copy of the chat, linked where they were mentioned', async () => {
+      const t = await withTeam('');
+      type(t.el, 'do as @bo did');
+      input(t.el).select('do as @bo'.length);
+      await pause(t.f);
       key(t.el, 'Enter');
       await flush(t.f);
-      expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['Fix board']);
+      expect(inline(t.el)).toEqual(['Fix board']);
+      expect(input(t.el).value).toBe(`do as ${picked} did`);
       expect(t.api['chatCopy' as keyof typeof t.api]).not.toHaveBeenCalled();
       key(t.el, 'Enter');
       await flush(t.f);
       expect(t.api['chatCopy' as keyof typeof t.api]).toHaveBeenCalledWith({ agentId: 'a1' }, 'fix', 'Fix board');
-      expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'do as', ['/data/chats/1/Fix board'], ['fix']);
-      expect(t.el.textContent).toContain('@Fix board');
+      expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', `do as ${copied} did`, [], ['fix']);
+      expect(q(t.el, '.pending')!.textContent).toBe('do as Fix board did');
     });
 
-    it('are named once each, and files are not named', async () => {
+    it('stop “sending” when the prompt arrives with the copy’s path', async () => {
+      const t = await withTeam('do as @bo');
+      key(t.el, 'Enter');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(q(t.el, '.pending')).not.toBeNull();
+      t.pushQueue([{ id: 1, text: `do as ${copied}`, files: [] }]);
+      await flush(t.f);
+      expect(q(t.el, '.pending')).toBeNull();
+      expect(q(t.el, '.q-text')!.textContent).toBe('do as @Fix board');
+    });
+
+    it('are copied once each, and a file keeps its place', async () => {
       const t = await withTeam('');
-      t.f.componentInstance.pane()['box']()!['attach'](['/p/a.ts', 'agent:fix/Fix board', 'agent:rel/Release']);
-      type(t.el, 'compare');
+      type(t.el, `compare ${picked} with [@a.ts](file:///p/a.ts), [@Release](agent:rel/Release) and ${picked}`);
       key(t.el, 'Enter');
       await flush(t.f);
       expect(vi.mocked(t.api.acpPrompt).mock.calls.at(-1)![3]).toEqual(['fix', 'rel']);
+      expect(t.api['chatCopy' as keyof typeof t.api]).toHaveBeenCalledTimes(2);
     });
 
     it('that can’t be read send nothing and give the message back', async () => {
@@ -2939,9 +2959,24 @@ describe('ChatPaneComponent @ list', () => {
       key(t.el, 'Enter');
       await flush(t.f);
       expect(t.api.acpPrompt).not.toHaveBeenCalled();
-      expect(input(t.el).value).toBe('do as');
-      expect(qa(t.el, '.f-name').map((n) => n.textContent)).toEqual(['Fix board']);
+      expect(input(t.el).value).toBe(`do as ${picked}`);
+      expect(inline(t.el)).toEqual(['Fix board']);
       expect(q(t.el, '.notice')!.textContent).toContain('Not sent. Couldn’t read Fix board’s chat: it was closed');
+    });
+
+    it('keep their link when the queued message is edited', async () => {
+      const t = await withTeam('');
+      t.pushQueue([{ id: 1, text: `do as ${copied} soon`, files: [] }]);
+      await flush(t.f);
+      q(t.el, '.q-edit')!.click();
+      await flush(t.f);
+      const field = q(t.el, '.q-field') as HTMLTextAreaElement;
+      expect(field.value).toBe('do as @Fix board soon');
+      field.value = 'do as @Fix board now';
+      field.dispatchEvent(new Event('input'));
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await flush(t.f);
+      expect(t.api['acpEndEdit' as keyof typeof t.api]).toHaveBeenCalledWith('a1', 1, `do as ${copied} now`);
     });
 
     it('are still offered when the machine cannot search files', async () => {
@@ -2953,7 +2988,7 @@ describe('ChatPaneComponent @ list', () => {
       const t = await withTeam('do as @bo');
       key(t.el, 'Enter');
       await flush(t.f);
-      expect(t.f.componentInstance.pane().takeDraft()).toEqual({ text: 'do as\n\n@Fix board', files: [] });
+      expect(t.f.componentInstance.pane().takeDraft()).toEqual({ text: 'do as [@Fix board](agent:fix/Fix%20board)', files: [] });
     });
   });
 
@@ -2978,7 +3013,7 @@ describe('ChatPaneComponent: a tab whose Claude runs on a Mac', () => {
     const send = async (text: string) => {
       type(t.el, text);
       await flush(t.f);
-      input(t.el).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      input(t.el).el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       await flush(t.f);
     };
     const notice = () => q(t.el, '.notice')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';

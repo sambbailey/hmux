@@ -11,6 +11,7 @@ export class ChatDrafts {
   private readonly drafts = new Map<string, string>();
   private readonly attached = new Map<string, string[]>();
   private readonly picked = new Map<string, OpenPicks>();
+  private readonly carets = new Map<string, number>();
   private readonly watchers = new Map<string, (text: string, files: string[]) => void>();
   private readonly revSig = signal(0);
   /** Goes up with each change, for a box to show what someone else put in it. */
@@ -42,7 +43,16 @@ export class ChatDrafts {
   get(id: string): string {
     return this.drafts.get(id) ?? '';
   }
+  /** Where the caret was in the text; null once someone else wrote it. */
+  caret(id: string): number | null {
+    return this.carets.get(id) ?? null;
+  }
+  /** Not a change anyone shows: `rev` stays. */
+  setCaret(id: string, at: number): void {
+    this.carets.set(id, at);
+  }
   set(id: string, text: string): void {
+    this.carets.delete(id);
     if (text) this.drafts.set(id, text);
     else this.drafts.delete(id);
     this.changed(id);

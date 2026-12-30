@@ -1,6 +1,7 @@
 import type { DiffRow } from './diff';
 import type { FindState } from './find';
 import { MAX_PAINTED, fold, matchesIn, nearest } from './find';
+import { shownText } from './mentions';
 import type { CallView, Item } from './transcript-view';
 
 /** A run of text find looks through: one `data-f` element of the transcript, on screen or folded away. */
@@ -29,7 +30,7 @@ export function segments(items: readonly Item[], src: SegmentSource): Segment[] 
   const out: Segment[] = [];
   items.forEach((it, i) => {
     const at = { item: i };
-    if (it.type === 'prompt') out.push({ key: `i${i}`, text: it.text, at });
+    if (it.type === 'prompt') out.push({ key: `i${i}`, text: shownText(it.text), at });
     else if (it.type === 'text' || it.type === 'thinking' || it.type === 'agent') out.push({ key: `i${i}`, text: src.plain(it.text), at });
     else if (it.type === 'mate') {
       // The briefs of those who joined are searched one by one; leaving says nothing.

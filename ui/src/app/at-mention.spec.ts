@@ -1,4 +1,4 @@
-import { atQuery, baseName, chipNames, withoutAt } from './at-mention';
+import { atQuery, baseName, chipNames } from './at-mention';
 
 const at = (d: string, inside = '') => atQuery(d.replace('|', ''), d.indexOf('|'), inside);
 
@@ -12,20 +12,15 @@ describe('atQuery', () => {
   it('is not an email address, a finished word or text before the @', () => {
     for (const d of ['sam@ex|', '@board |', 'a| @b', 'plain|']) expect(at(d)).toBeNull();
   });
+  it('stops at a mention link and never opens in one', () => {
+    expect(at('see [@a b](file:///a%20b) |')).toBeNull();
+    expect(at('see @[@a](file:///a)|')).toBeNull();
+    expect(at('@bo|[@a b](file:///a%20b)')).toEqual({ start: 0, end: 3, query: 'bo' });
+  });
   it('allows spaces only in a folder the list put there', () => {
     expect(at('@My Files/a|', 'My Files/')?.query).toBe('My Files/a');
     expect(at('@My Files/a b|', 'My Files/')).toBeNull();
     expect(at('@My Files/a|')).toBeNull();
-  });
-});
-
-describe('withoutAt', () => {
-  const out = (d: string) => withoutAt(d.replace('|', ''), at(d)!);
-  it('takes the @ out and leaves one space', () => {
-    expect(out('tidy @bo| now')).toBe('tidy now');
-    expect(out('@bo| now')).toBe('now');
-    expect(out('tidy @bo|')).toBe('tidy ');
-    expect(out('tidy @bo|\nnow')).toBe('tidy \nnow');
   });
 });
 

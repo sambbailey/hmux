@@ -2012,6 +2012,34 @@ fn a_picked_folder_goes_as_a_link_and_keeps_its_slash() {
 }
 
 #[test]
+fn a_file_linked_in_the_text_is_not_named_again() {
+    let text = "see [@a.png](file:///p/a.png) now";
+    let files = ["/p/a.png".to_string(), "/p/b.txt".to_string()];
+    let sent = prompt_content(text, &files);
+    assert_eq!(
+        sent,
+        vec![
+            json!({"type": "text", "text": text}),
+            json!({"type": "resource_link", "uri": "file:///p/b.txt", "name": "b.txt"}),
+        ]
+    );
+    let shown = format!("{text}\n\n@b.txt");
+    assert_eq!(shown_prompt(text, &files), shown);
+    assert_eq!(shown_content(&json!(sent)), shown);
+
+    // A linked image that can be read still goes in as a picture.
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("c.png");
+    std::fs::write(&png, [0x89, b'P', b'N', b'G']).unwrap();
+    let png = png.to_string_lossy().into_owned();
+    let text = format!("see [@c.png]({}) now", file_uri(&png));
+    let sent = prompt_content(&text, std::slice::from_ref(&png));
+    assert_eq!(sent[1]["type"], json!("image"));
+    assert_eq!(shown_prompt(&text, std::slice::from_ref(&png)), text);
+    assert_eq!(shown_content(&json!(sent)), text);
+}
+
+#[test]
 fn attached_files_go_as_resource_links_and_show_in_the_prompt() {
     let f = fx(Script::default());
     f.rt.prompt_with_files(

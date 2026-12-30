@@ -4,7 +4,9 @@ import { vi } from 'vitest';
 import { AgentDto, HmuxApi } from './api.service';
 import { ChatDrafts } from './chat-drafts';
 import { MenuSection } from './command-menu.component';
-import { BoxMessage, MessageBoxComponent } from './message-box.component';
+import { BoxMessage, MessageBoxComponent, loadMessageEditor } from './message-box.component';
+import { boxField, chips as inline } from './message-box.testing';
+import { mentionLink } from './mentions';
 import { ServerCalls } from './overview/server-calls.service';
 import { VoiceService } from './voice.service';
 import { fakeVoice } from './voice.testing';
@@ -13,7 +15,7 @@ import { WorkspaceStore } from './workspace-store';
 @Component({
   imports: [MessageBoxComponent],
   template: `@if (shown()) {
-    <hmx-message-box [ownerKey]="key()" [workspaceId]="'w'" [agentId]="agentId()" placeholder="Say it" [commands]="commands()" [stoppable]="stoppable()" [canSendEmpty]="canSendEmpty()" [leaveCmdEnter]="leave()"
+    <hmx-message-box [ownerKey]="key()" [workspaceId]="'w'" [agentId]="agentId()" placeholder="Say it" [commands]="commands()" [stoppable]="stoppable()" [canSendEmpty]="canSendEmpty()" [leaveCmdEnter]="leave()" [agentNeedsWords]="needsWords()"
       (sent)="sent.push($event)" (stop)="stops = stops + 1" />
   }`,
 })
@@ -25,6 +27,7 @@ class Host {
   stoppable = signal(false);
   canSendEmpty = signal(false);
   leave = signal(false);
+  needsWords = signal(false);
   sent: BoxMessage[] = [];
   stops = 0;
   box = viewChild.required(MessageBoxComponent);
@@ -34,7 +37,8 @@ const found = [{ path: '/r/board/', name: 'board/', dir: true, detail: '' }, { p
 const board = { id: 'ag1', name: 'Board', status: 'idle', kind: 'acp' } as AgentDto;
 
 async function setup(over: Record<string, unknown> = {}, before?: (h: Host) => void) {
-  const { voice } = await fakeVoice();
+  await loadMessageEditor();
+  const { voice, api: mic } = await fakeVoice();
   const agents = [board];
   let onDrop: (e: { type: string; paths: string[] }) => void = () => {};
   const api = {
@@ -64,21 +68,19 @@ async function setup(over: Record<string, unknown> = {}, before?: (h: Host) => v
     }
   };
   await settle();
-  const field = () => el.querySelector('textarea')!;
+  const field = () => boxField(el);
   const type = async (v: string) => {
-    field().value = v;
-    field().setSelectionRange(v.length, v.length);
-    field().dispatchEvent(new Event('input'));
+    field().type(v);
     await settle(v.includes('@') ? 100 : 0);
   };
   const key = async (k: string, extra: KeyboardEventInit = {}) => {
     const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra });
-    field().dispatchEvent(e);
+    field().el.dispatchEvent(e);
     await settle();
     return e;
   };
   const chips = () => [...el.querySelectorAll('.f-name')].map((c) => c.textContent);
-  return { f, h: f.componentInstance, el, api, settle, field, type, key, chips, drop: (type: string, paths: string[] = []) => onDrop({ type, paths }) };
+  return { f, h: f.componentInstance, el, api, settle, field, type, key, chips, inline: () => inline(el), mic, drop: (type: string, paths: string[] = []) => onDrop({ type, paths }) };
 }
 
 describe('MessageBoxComponent', () => {
@@ -122,8 +124,9 @@ describe('MessageBoxComponent', () => {
     await t.key('ArrowDown');
     await t.key('ArrowDown');
     await t.key('Enter');
-    expect(t.chips()).toEqual(['board.ts']);
-    expect(t.field().value.trim()).toBe('see');
+    expect(t.inline()).toEqual(['board.ts']);
+    expect(t.chips()).toEqual([]);
+    expect(t.field().value).toBe(`see ${mentionLink('/r/board.ts')} `);
     expect(t.h.sent).toEqual([]);
   });
 
@@ -138,7 +141,7 @@ describe('MessageBoxComponent', () => {
     await t.type('@bo');
     expect(t.el.querySelector('.slash.at')!.textContent).toContain('Board');
     await t.key('Enter');
-    expect(t.chips()).toEqual(['Board']);
+    expect(t.inline()).toEqual(['Board']);
   });
 
   it('↵ sends, ⇧↵ does not, and expanded needs ⌘↵', async () => {
@@ -206,5 +209,131 @@ describe('MessageBoxComponent', () => {
     expect(t.el.querySelector('.slash')).not.toBeNull();
     await t.key('Enter');
     expect(t.field().value).toBe('/compact ');
+  });
+
+  const link = mentionLink('agent:ag1/Board');
+
+  /** Types `before@bo|after` and picks the first row, the agent. */
+  async function mention(t: Awaited<ReturnType<typeof setup>>, before: string, after = '') {
+    t.field().type(`${before}@bo${after}`);
+    t.field().select(before.length + 3);
+    await t.settle(100);
+    await t.key('Enter');
+  }
+
+  it('a picked chip lies in the sentence, and is sent there', async () => {
+    const t = await setup();
+    await mention(t, 'ask ', ' about it');
+    expect(t.field().value).toBe(`ask ${link} about it`);
+    expect(t.field().el.textContent).toBe('ask Board about it');
+    await t.key('Enter');
+    expect(t.h.sent).toEqual([{ text: `ask ${link} about it`, files: [], now: false }]);
+  });
+
+  it('a dropped file stays above the text', async () => {
+    const t = await setup();
+    t.drop('drop', ['/r/a.ts']);
+    await t.settle();
+    expect([t.chips(), t.inline(), t.field().value]).toEqual([['a.ts'], [], '']);
+  });
+
+  it('keeps chips and a mid-text caret when hidden, and when keys swap back', async () => {
+    const t = await setup();
+    await mention(t, 'a ', ' b');
+    t.field().select(1);
+    t.h.shown.set(false);
+    await t.settle();
+    t.h.shown.set(true);
+    await t.settle();
+    expect([t.inline(), t.field().caret]).toEqual([['Board'], 1]);
+    t.h.key.set('w:9');
+    await t.settle();
+    expect(t.field().value).toBe('');
+    t.h.key.set('w:new:0');
+    await t.settle();
+    expect([t.field().value, t.field().caret]).toEqual([`a ${link} b`, 1]);
+  });
+
+  it('dictation after a chip starts with a space', async () => {
+    const t = await setup();
+    const at = `see ${link}`;
+    t.field().type(at);
+    await t.settle();
+    await t.key(' ', { code: 'Space', altKey: true });
+    t.mic.emit({ t: 'text', settled: 'now', volatile: '' });
+    await t.settle();
+    expect(t.field().value).toBe(`${at} now`);
+  });
+
+  /** One dictation, each live update reaching the field on its own. */
+  async function dictate(t: Awaited<ReturnType<typeof setup>>, updates: [settled: string, volatile: string][]) {
+    await t.key(' ', { code: 'Space', altKey: true });
+    for (const [settled, volatile] of updates) {
+      t.mic.emit({ t: 'text', settled, volatile });
+      await t.settle();
+    }
+  }
+
+  async function endDictation(t: Awaited<ReturnType<typeof setup>>) {
+    t.mic.emit({ t: 'ended' });
+    await t.settle();
+  }
+
+  it('one undo takes back a whole dictation, redo brings it back', async () => {
+    const t = await setup();
+    t.field().type('fix');
+    await t.settle();
+    await dictate(t, [['', 'please'], ['', 'please fix'], ['please fix the test', '']]);
+    await endDictation(t);
+    expect(t.field().value).toBe('fix please fix the test');
+    t.field().undo();
+    expect(t.field().value).toBe('fix');
+    t.field().redo();
+    expect(t.field().value).toBe('fix please fix the test');
+  });
+
+  it('two dictations are two undo steps', async () => {
+    const t = await setup();
+    await dictate(t, [['', 'one']]);
+    await endDictation(t);
+    await dictate(t, [['', 'two'], ['', 'two three']]);
+    await endDictation(t);
+    t.field().undo();
+    expect(t.field().value).toBe('one');
+    t.field().undo();
+    expect(t.field().value).toBe('');
+  });
+
+  it('undo after Esc brings the whole cancelled dictation back', async () => {
+    const t = await setup();
+    await dictate(t, [['', 'oops'], ['', 'oops again']]);
+    await t.key('Escape');
+    expect(t.field().value).toBe('');
+    t.field().undo();
+    expect(t.field().value).toBe('oops again');
+    t.field().undo();
+    expect(t.field().value).toBe('');
+  });
+
+  it('an agent alone is nothing to send where words are needed', async () => {
+    const t = await setup();
+    t.h.needsWords.set(true);
+    await mention(t, '');
+    expect(t.el.querySelector<HTMLButtonElement>('.send')!.disabled).toBe(true);
+    await t.type(`${link} go`);
+    expect(t.el.querySelector<HTMLButtonElement>('.send')!.disabled).toBe(false);
+  });
+
+  it('keeps words put in and focus asked for before the field was there', async () => {
+    const t = await setup();
+    t.h.shown.set(false);
+    await t.settle();
+    t.h.shown.set(true);
+    t.f.detectChanges();
+    t.h.box().insert('early');
+    t.h.box().focus();
+    await t.settle();
+    expect(t.field().value).toBe('early');
+    expect(document.activeElement).toBe(t.field().el);
   });
 });
