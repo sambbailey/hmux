@@ -337,7 +337,7 @@ describe('TicketCardComponent while hmux plans it', () => {
   const line = (el: HTMLElement) => el.querySelector('.line')?.textContent ?? '';
 
   it('says where planning stands in place of Draft', () => {
-    for (const [phase, words] of [['queued', 'Waiting to be planned'], ['planning', 'Planning'], ['ready', 'Plan ready']] as const) {
+    for (const [phase, words] of [['queued', 'Waiting to be planned'], ['planning', 'Planning']] as const) {
       const el = card(phase);
       expect(line(el)).toBe(`${words} · From chat`);
       expect(el.textContent).not.toMatch(/draft/i);
@@ -370,7 +370,29 @@ describe('TicketCardComponent while hmux plans it', () => {
 
   it('shows a finished plan even with its planner still open', () => {
     const el = card('ready', {}, true);
-    expect(line(el)).toBe('Plan ready · From chat');
+    expect(line(el)).toBe('Needs your approval');
     expect(el.classList.contains('planning')).toBe(false);
+  });
+
+  it('turns amber when a plan needs approval', () => {
+    const el = card('ready');
+    expect(line(el)).toBe('Needs your approval');
+    expect(el.querySelector('.line')?.getAttribute('data-kind')).toBe('needs');
+    expect(el.classList.contains('blocked')).toBe(true);
+    expect(ticketDot({ state: 'backlog', autoPlan: 'ready' })).toBe('needs_you');
+  });
+
+  it('names the ticket an unplanned one waits for, once', () => {
+    expect(line(card('queued', { startsAfter: 3, waiting: true }))).toBe('Waiting for T-3 · From chat');
+    TestBed.resetTestingModule();
+    expect(line(card('queued', { startsAfter: 3, waiting: false }))).toBe('Waiting to be planned · From chat');
+  });
+
+  it('names a waited-for sub-task by its epic label while unplanned', () => {
+    const f = TestBed.createComponent(TicketCardComponent);
+    f.componentRef.setInput('ticket', { id: 3, title: 'x', state: 'backlog', autoPlan: 'queued', startsAfter: 2, waiting: true, retries: 0 } as TicketDto);
+    f.componentRef.setInput('waitsFor', { id: 2, parentId: 1, subtaskIndex: 1 } as TicketDto);
+    f.detectChanges();
+    expect(line(f.nativeElement as HTMLElement)).toBe('Waiting for T-1.1');
   });
 });

@@ -169,6 +169,8 @@ pub struct TicketDto {
     pub auto_plan_question: Option<String>,
     /// Set only while the owner can still change the pick.
     pub model_pick: Option<ModelPickDto>,
+    /// Why the plan waits for the owner, while `auto_plan` is `ready`.
+    pub auto_plan_why: Option<String>,
 }
 
 impl TicketDto {
@@ -381,6 +383,7 @@ fn ticket_dto(
         auto_plan_question: None,
         // Needs the board's current settings: see `model_pick_dto`.
         model_pick: None,
+        auto_plan_why: None,
     }
 }
 
@@ -650,6 +653,12 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 is_naming(&t, namings.get(&t.id).map(String::as_str), is_edited),
             );
             let auto = autos.remove(&t.id);
+            let why = if autoplan::shown(&t, auto.as_ref()) == Some("ready") {
+                let events = db.events(project, t.id)?;
+                autoplan::ready_why(&t, auto.as_ref(), &events, cfg.agent_ticket_mode)
+            } else {
+                None
+            };
             rows.push((
                 t,
                 run,
@@ -661,6 +670,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 fam,
                 stage,
                 auto,
+                why,
                 proof,
             ));
         }
@@ -671,7 +681,20 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
     let tickets: Vec<TicketDto> = rows
         .iter()
         .map(
-            |(t, run, failing, last_error, active, waiting, queue, fam, stage, auto, proof)| {
+            |(
+                t,
+                run,
+                failing,
+                last_error,
+                active,
+                waiting,
+                queue,
+                fam,
+                stage,
+                auto,
+                why,
+                proof,
+            )| {
                 let stat = match (&repo, run) {
                     (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
                         git::diff_stat(repo, &effective_base(repo, r), &r.branch).ok()
@@ -698,6 +721,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.naming = stage.1;
                 dto.model_pick = model_pick_dto(&cfg, t);
                 dto.set_auto_plan(t, auto.as_ref());
+                dto.auto_plan_why = why.clone();
                 fam.clone().apply(&mut dto);
                 dto
             },
@@ -1798,6 +1822,9 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
     ticket.checks = eng.checks_of(project, id);
     let auto = eng.with_db(|db| db.auto_plan(project, id))?;
     ticket.set_auto_plan(&d.ticket, auto.as_ref());
+    let cfg = eng.with_db(|db| config::load(db, project))?;
+    ticket.auto_plan_why =
+        autoplan::ready_why(&d.ticket, auto.as_ref(), &d.events, cfg.agent_ticket_mode);
     if d.ticket.state == TicketState::Review {
         ticket.last_error = last_merge_error(&d.events);
         ticket.review_verdict = last_review_verdict(&d.events);

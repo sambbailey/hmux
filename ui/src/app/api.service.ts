@@ -1063,6 +1063,8 @@ export interface TicketDto {
   naming?: boolean;
   /** Backlog only: where hmux's own planning stands; null or absent otherwise. */
   autoPlan?: AutoPlanState | null;
+  /** Why the plan waits for the owner, while `autoPlan` is `ready`. */
+  autoPlanWhy?: string | null;
   /** What the planner asked, while `autoPlan` is `asking`. */
   autoPlanQuestion?: string | null;
   /** Absent from an older remote; null once the ticket can't be changed. */
