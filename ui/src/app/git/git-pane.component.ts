@@ -6,6 +6,7 @@ import { GitBranchPickerComponent } from './git-branch-picker.component';
 import { GitChangesComponent } from './git-changes.component';
 import { GitStripComponent } from './git-strip.component';
 import { GitViewService } from './git-view.service';
+import { MachineNameComponent } from '../machine-name.component';
 
 const POLL_MS = 30_000;
 const LOG_LIMIT = 100;
@@ -38,7 +39,7 @@ export function initials(name: string): string {
 @Component({
   selector: 'hmx-git-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GitBranchPickerComponent, GitChangesComponent, GitStripComponent],
+  imports: [MachineNameComponent, GitBranchPickerComponent, GitChangesComponent, GitStripComponent],
   host: { '(window:focus)': 'reload()', 'aria-label': 'Git', role: 'complementary' },
   template: `
     <div class="tabs" role="tablist" aria-label="Git">
@@ -52,6 +53,7 @@ export function initials(name: string): string {
     </div>
     @if (status(); as s) {
       <div class="branch">
+        <hmx-machine-name [workspaceId]="workspaceId()" />
         <button type="button" class="brbtn" [class.open]="picking()" aria-haspopup="dialog" [attr.aria-expanded]="picking()" [attr.aria-label]="'Branch ' + s.branch + ': switch or create'" (click)="picking.set(!picking())">
         <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true" class="bi"><circle cx="4.5" cy="3.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="4.5" cy="12.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="11.5" cy="5.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 5.1v5.8M11.5 7.1c0 3-7 2-7 3.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
         <span class="bn mono">{{ s.branch }}</span>

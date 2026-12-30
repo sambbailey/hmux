@@ -10,13 +10,14 @@ import { NeedCardComponent } from './need-card.component';
 import type { OverviewHost } from './overview.component';
 import { OverviewViewService, WIDTH } from './overview-view.service';
 import { TabDrag } from '../tab-drag';
-import { clusters, draggable, hold, NeedCard, numbered, search, Shown, ShownGroup, SidebarModel, WorkRow } from './sidebar-model';
+import { MachineHeadComponent } from '../machine-head.component';
+import { allRows, clusters, draggable, hold, NeedCard, numbered, search, Shown, ShownGroup, SidebarModel, TwinGroup, WorkRow } from './sidebar-model';
 
 /** Every agent, by workspace; what needs the owner on top (docs/design/overview-mock.html). */
 @Component({
   selector: 'hmx-overview-sidebar',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [NgTemplateOutlet, NeedCardComponent, NewAgentMenuComponent, SideTabComponent, WorkspaceTileComponent],
+  imports: [MachineHeadComponent, NgTemplateOutlet, NeedCardComponent, NewAgentMenuComponent, SideTabComponent, WorkspaceTileComponent],
   host: { role: 'navigation', 'aria-label': 'All agents', '[class.narrow]': 'view.narrow()', '[style.width.px]': 'view.narrow() ? null : view.sideWidth()' },
   template: `
     <div class="head" data-tauri-drag-region>
@@ -48,6 +49,7 @@ import { clusters, draggable, hold, NeedCard, numbered, search, Shown, ShownGrou
                 <span class="gn" [title]="g.ws.name">{{ g.ws.name }}</span>
                 @if (host().machine(g.ws); as m) { <span class="mach">{{ m }}</span> }
                 <span class="sp"></span>
+                @if (host().toBring?.(g.ws); as n) { <span class="count mono" role="img" [attr.aria-label]="n + ' to bring in'">↓{{ n }}</span> }
                 @if (g.counts.quiet; as n) { <span class="count mono" role="img" [attr.aria-label]="n + ' quiet'"><i class="hmx-mark" data-mark="quiet"></i>{{ n }}</span> }
                 @if (g.counts.working; as n) { <span class="count mono" role="img" [attr.aria-label]="n + ' running'"><i class="hmx-mark" data-mark="working"></i>{{ n }}</span> }
                 @if (g.counts.done; as n) {
@@ -61,15 +63,14 @@ import { clusters, draggable, hold, NeedCard, numbered, search, Shown, ShownGrou
                 </button>
               </span>
             </div>
-            @if (!g.folded && g.rows.length) {
-              <div class="rows" role="tablist" [attr.aria-label]="g.ws.name">
+            <ng-template #listTpl let-rows="rows" let-g="g">
                 <ng-template #rowTpl let-r>
                   <hmx-side-tab [tight]="true" [attr.data-tab]="draggable(r)" [class.dragging]="!!drag.state() && drag.state()!.agentId === draggable(r)" [class.drop-over]="overTab() !== null && overTab() === draggable(r)" (pointerdown)="draggable(r) && tabDown.emit({ ev: $event, row: r })"
                     [agent]="r.agent" [sim]="r.sim" [ticket]="r.ticketTab" [workspace]="r.ws.id" [under]="!!r.under" [name]="r.title" [host]="host()" [selected]="isOn(r)" [attr.title]="r.title + hint(g, r)"
                     (click)="open.emit(r)" (dblclick)="r.agent && jump.emit(r.agent.id)" (contextmenu)="tabMenu.emit({ ev: $event, row: r })" (remove)="closeTab.emit(r)" (restart)="restart.emit(r.agent!)"
                   />
                 </ng-template>
-                @for (c of clusters(g.rows); track c.key) {
+                @for (c of clusters(rows); track c.key) {
                   @if (c.line) { <span class="sect" aria-hidden="true"></span> }
                   @if (c.size > 1) {
                     <div class="cluster" role="group" [attr.aria-label]="'Split group of ' + c.size" [title]="'Split: ' + c.size + ' tabs side by side'">
@@ -78,6 +79,22 @@ import { clusters, draggable, hold, NeedCard, numbered, search, Shown, ShownGrou
                   } @else {
                     @for (r of c.rows; track r.key) { <ng-container *ngTemplateOutlet="rowTpl; context: { $implicit: r }" /> }
                   }
+                }
+            </ng-template>
+            @if (!g.folded && g.rows.length) {
+              <div class="rows" role="tablist" [attr.aria-label]="g.ws.name">
+                <ng-container *ngTemplateOutlet="listTpl; context: { rows: g.rows, g: g }" />
+              </div>
+            }
+            @if (!g.folded && g.twin; as t) {
+              <div class="far" [class.off]="t.offline">
+                <hmx-machine-head [sub]="true" [name]="t.name" [counts]="farCounts(t)" [folded]="farFolded(t)" [offline]="t.offline" (toggle)="foldFar(t)">
+                  <hmx-new-agent-menu floating [agents]="every" [simulators]="false" (addAgent)="addAgent.emit()" (opened)="menuOpened.emit()" (pick)="create.emit({ workspaceId: t.ws.id, kind: $event })" />
+                </hmx-machine-head>
+                @if (!farFolded(t) && t.rows.length) {
+                  <div class="rows in" role="tablist" [attr.aria-label]="g.ws.name + ' on ' + t.name">
+                    <ng-container *ngTemplateOutlet="listTpl; context: { rows: t.rows, g: g }" />
+                  </div>
                 }
               </div>
             }
@@ -138,6 +155,11 @@ import { clusters, draggable, hold, NeedCard, numbered, search, Shown, ShownGrou
     /* Icon and name stand under the workspace's. */
     .rows { --tab-in: 16px; --tab-gap: 10px; padding: 2px 0 6px; display: flex; flex-direction: column; gap: 2px; }
     .rows .cluster { --tab-in: 0px; margin-left: 16px; }
+    /* The remote's tabs stand in from the workspace's own, along a guide line. */
+    .rows.in { position: relative; --tab-in: 36px; }
+    .rows.in::before { content: ''; position: absolute; left: 24px; top: 2px; bottom: 10px; width: 1px; background: var(--divider); }
+    .rows.in .cluster { margin-left: 31px; }
+    .far.off hmx-side-tab { opacity: .45; }
     .sect { flex: none; height: 1px; margin: 5px 10px 5px 28px; background: var(--divider); }
     .ib:hover { background: var(--button-hover); color: var(--text); }
     .foot { flex: none; display: flex; justify-content: flex-end; padding: 0 10px 12px; }
@@ -243,6 +265,19 @@ export class OverviewSidebarComponent {
     return (e.target as HTMLElement).matches(':focus-visible');
   }
 
+  protected farCounts(t: TwinGroup) {
+    return { needs: t.needs, ...t.counts };
+  }
+
+  /** Its fold is the sidebar's too. */
+  protected farFolded(t: TwinGroup): boolean {
+    return !this.searching() && this.view.isFolded(t.ws.id);
+  }
+
+  protected foldFar(t: TwinGroup): void {
+    if (!this.searching()) this.view.setFold(t.ws.id, !this.view.isFolded(t.ws.id));
+  }
+
   /** While searching all are open. */
   protected fold(g: ShownGroup): void {
     if (!this.searching()) this.view.setFold(g.ws.id, !g.folded);
@@ -250,8 +285,9 @@ export class OverviewSidebarComponent {
 
   /** Its ⌘N, in the workspace of the open agent (`OverviewComponent.pickTab`). */
   protected hint(g: ShownGroup, r: WorkRow): string {
-    if (!g.rows.some((x) => x.agent && this.view.panel() === x.agent.id)) return '';
-    const i = numbered(g.rows).indexOf(r);
+    const rows = allRows(g);
+    if (!rows.some((x) => x.agent && this.view.panel() === x.agent.id)) return '';
+    const i = numbered(rows).indexOf(r);
     return i >= 0 && i < 9 ? ` · ⌘${i + 1}` : '';
   }
 

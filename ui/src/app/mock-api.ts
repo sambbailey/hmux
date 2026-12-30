@@ -745,6 +745,21 @@ export class MockHmuxApi implements Api {
   linkWorkspace(): void {
     const w = this.state.workspaces.find((x) => x.id === 'w1');
     if (w) w.link = { ...MOCK_LINK };
+    this.state.workspaces.push({
+      id: MOCK_LINK.remoteWorkspaceId,
+      name: 'tallycsv',
+      path: MOCK_LINK.remotePath,
+      connectionId: MOCK_LINK.remoteId,
+      isRepo: true,
+      agents: [
+        { id: 'r1a', name: 'parse speed', status: 'running', contextPct: 41, ...mockModelFor('claude-opus-5-5') },
+        { id: 'r1b', name: 'date formats', status: 'needs_you', ...mockModelFor('claude-sonnet-5-5') },
+        { id: 'r1c', name: 'bench', status: 'idle', kind: 'shell' },
+        { id: 'r1d', name: 'error list', status: 'done', ...mockModelFor('claude-sonnet-5-5') },
+        { id: 'r1e', name: 'server', status: 'idle', kind: 'shell' },
+      ],
+      groups: [{ id: 'r1g', tree: { type: 'split', dir: 'row', ratio: 0.5, a: { type: 'leaf', agentId: 'r1d' }, b: { type: 'leaf', agentId: 'r1e' } } }],
+    } as WorkspaceDto);
   }
 
   private state: StateDto;
