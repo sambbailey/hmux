@@ -442,7 +442,7 @@ fn end_to_end_via_tmux() {
     std::fs::write(&conf, include_str!("../assets/hmux.tmux.conf")).unwrap();
     hmux_core::tmux::sweep_dead_test_servers();
     let name = format!("hmux-test-pipe-{}-{}", std::process::id(), rand_hex());
-    let tmux = TmuxGuard(Tmux::new(&name, conf).unwrap());
+    let tmux = TmuxGuard(Tmux::for_tests(&name, conf).unwrap());
     let spawning = spawn_lock(); // tmux forks its long-lived server here
     tmux.0
         .new_session(&SessionSpec {

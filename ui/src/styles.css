@@ -1233,6 +1233,17 @@ nav.agent-side.rail .side-remote {
 }
 nav.agent-side.rail .side-remote::-webkit-scrollbar { display: none; }
 nav.agent-side.rail .side-remote .tab.selected { background: var(--hover-strong); --icon-cut: var(--hover-strong); }
+/* Collapsed, the list's last 16px fade while there is more that way ([hmxScrollEdges]). Laid over the
+   icons rather than a mask, which would also cut the menus and labels that open from the list. */
+nav.agent-side.rail .tabs { --edge-gap: 2px; }
+hmx-overview-rail .list { --edge-gap: 4px; --edge-top: -10px; --edge-bottom: -4px; }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list) { scroll-padding-block: 16px; }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::before, :is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::after {
+  content: ''; position: sticky; z-index: 1; flex: none; align-self: stretch; height: 16px; pointer-events: none; opacity: 0;
+}
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::before { top: var(--edge-top, 0px); margin-bottom: calc(-16px - var(--edge-gap)); background: linear-gradient(var(--sidebar-bg), transparent); }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::after { bottom: var(--edge-bottom, 0px); margin-top: calc(-16px - var(--edge-gap)); background: linear-gradient(transparent, var(--sidebar-bg)); }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list).more-above::before, :is(nav.agent-side.rail .tabs, hmx-overview-rail .list).more-below::after { opacity: 1; }
 nav.agent-side.rail .chip, nav.agent-side.rail .tray-toggle { display: none; }
 nav.agent-side.rail .grp.tray, :is(nav.agent-side.rail, hmx-overview-rail) .cluster { padding: 2px; }
 /* Renaming on the rail: the field floats beside the icon, popover-styled, instead of squeezing into it. */

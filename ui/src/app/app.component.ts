@@ -83,6 +83,7 @@ import { formatElapsed, nextWorkAnchor } from './elapsed';
 import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
 import { VoiceService } from './voice.service';
+import { ScrollEdgesDirective } from './scroll-edges.directive';
 import { SettingsPanelComponent, type SettingsSection } from './settings-panel.component';
 import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
@@ -160,7 +161,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent, MachineHeadComponent, MachineNameComponent],
+  imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, ScrollEdgesDirective, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent, MachineHeadComponent, MachineNameComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -1404,6 +1405,11 @@ export class AppComponent implements OnInit, OnDestroy {
   protected toggleTwinFold(): void {
     const t = this.twin();
     if (t) this.overview.setFold(t.id, !this.overview.isFolded(t.id));
+  }
+
+  /** Opens the remote's section when a tab in it is shown, so the tab can be seen. */
+  private unfoldTwin(wsId: string): void {
+    if (wsId === this.twin()?.id && this.twinFolded()) this.overview.setFold(wsId, false);
   }
 
   /** Nothing can be asked of a remote that is away: says so. */
@@ -2895,6 +2901,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.gitView.hide();
     this.filesView.hide();
     this.switchWorkspace(ws.id);
+    this.unfoldTwin(ws.id);
     this.hideTicketTab();
     this.boardOpen.set(false);
     this.select(agentId);
@@ -2913,6 +2920,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!ws) return;
     this.boardSvc.select(ws, null);
     this.setView(false);
+    this.unfoldTwin(ws);
     this.ticketTabs.open(ws, id, opts);
   }
 
@@ -2920,6 +2928,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!ws) return;
     if (ws !== this.workspace()?.id) this.switchWorkspace(ws);
     this.setView(false);
+    this.unfoldTwin(ws);
     this.ticketTabs.activate(ws, id);
   }
 
