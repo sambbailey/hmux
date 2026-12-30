@@ -16,6 +16,8 @@ export interface ViewFacts {
   /** Claude's box holds something unsent. */
   unsent: boolean;
   scrolledUp: boolean;
+  /** The caret is in one of the ticket's fields. */
+  editing: boolean;
   /** What the owner asked for with Open ticket (once planned) or Back to planning; null: neither. */
   asked: 'planning' | 'ticket' | null;
 }
@@ -23,6 +25,8 @@ export interface ViewFacts {
 export function nextView(now: TicketView | null, f: ViewFacts): TicketView {
   if (f.asked) return f.asked;
   if (f.opening) return 'planning';
+  // The field they are typing in must not go.
+  if (f.editing && now === 'ticket') return 'ticket';
   if (!f.planner) return f.hasTicket || f.hasWords || f.byHand ? 'ticket' : 'start';
   if (!f.hasPlan || f.working) return 'planning';
   return now === 'planning' && (f.unsent || f.scrolledUp) ? 'planning' : 'ticket';

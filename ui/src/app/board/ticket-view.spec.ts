@@ -3,7 +3,7 @@ import { TicketView, ViewFacts, followView, nextView } from './ticket-view';
 const facts = (over: Partial<ViewFacts> = {}): ViewFacts => ({
   hasTicket: true, hasWords: true, byHand: false, opening: false,
   planner: true, working: false, hasPlan: true,
-  unsent: false, scrolledUp: false, asked: null, ...over,
+  unsent: false, scrolledUp: false, editing: false, asked: null, ...over,
 });
 const blank = { hasTicket: false, hasWords: false, planner: false, hasPlan: false };
 
@@ -20,6 +20,7 @@ describe('nextView', () => {
     ['a draft reopened with a live planner and no plan', null, { hasPlan: false }, 'planning'],
     ['the plan is saved, but Claude is still going', 'planning', { working: true }, 'planning'],
     ['a change was asked for', 'ticket', { working: true }, 'planning'],
+    ['a change was asked for, but the owner is in a field', 'ticket', { working: true, editing: true }, 'ticket'],
     ['Claude is done and nothing holds the page', 'planning', {}, 'ticket'],
     ['the owner is typing', 'planning', { unsent: true }, 'planning'],
     ['the owner is reading further up', 'planning', { scrolledUp: true }, 'planning'],

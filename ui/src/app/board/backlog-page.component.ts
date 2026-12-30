@@ -62,7 +62,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
       @if (view() === 'ticket' || (view() === 'planning' && unfolded())) {
         <div class="scroll">
           <hmx-ticket-fields class="doc" [text]="session().text()" [screenshots]="session().screenshots()" [naming]="naming()" [ticket]="ticket()" [subtasks]="subtasks()"
-            (changed)="edit($event.field, $event.value)" (focused)="session().focus($event)" (screenshotsChange)="session().setScreenshots($event)" (openMock)="openMock()" />
+            (changed)="edit($event.field, $event.value)" (focused)="onField($event)" (screenshotsChange)="session().setScreenshots($event)" (openMock)="openMock()" />
         </div>
       }
       @if (agent(); as a) {
@@ -75,7 +75,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
           <div class="in">
             <ng-container [ngTemplateOutlet]="note" />
             <hmx-message-box #box [ownerKey]="boxKey()" [workspaceId]="workspaceId()" [placeholder]="view() === 'start' ? 'Describe it, paste a screenshot, or type @ to add a file or agent' : 'Or plan it with Claude. Type @ to add a file or agent'"
-              [takesDrops]="takesDrops" [canSendEmpty]="hasTitle() && !opening()" [agentNeedsWords]="!facts().hasWords" [leaveCmdEnter]="true" (sent)="plan($event.text, $event.files)" (draftChange)="onDraft($event)" />
+              [takesDrops]="takesDrops" [canSendEmpty]="hasTitle() && !opening()" [agentNeedsWords]="!hasText()" [leaveCmdEnter]="true" (sent)="plan($event.text, $event.files)" (draftChange)="onDraft($event)" />
             <hmx-chat-footer [agent]="null" [voiceKey]="boxKey()" [modes]="false" [held]="held()" (picked)="pick($event.category, $event.value)" />
             <div class="hint mono">⏎ plan with Claude · ⇧⏎ new line</div>
             @if (view() === 'start') { <button type="button" class="hmx-tb byhand" (click)="writeMyself()">Write it myself</button> }
@@ -165,6 +165,7 @@ export class BacklogPageComponent {
   /** Claude's box, whichever is there, holds something unsent. */
   protected readonly unsent = signal(false);
   protected readonly scrolledUp = signal(false);
+  private readonly editing = signal(false);
   /** The owner chose to write the ticket themselves. */
   private readonly byHand = signal(false);
   /** The view the owner asked for; until a message goes out or a turn ends. */
@@ -175,7 +176,7 @@ export class BacklogPageComponent {
   private readonly sending = signal(false);
   /** What the board's settings open a planner with, and what the owner picked instead. */
   private readonly defaults = signal<{ model: string | null; effort: string | null }>({ model: null, effort: null });
-  private readonly picks = signal<{ model?: string; effort?: string }>({});
+  private readonly picks = computed(() => (this.drafts.rev(), this.drafts.picks(this.boxKey())));
   protected readonly held = computed(() => ({ ...this.defaults(), ...this.picks() }));
   protected readonly takesDrops = (): boolean => !this.board.visible();
   private readonly acting = signal(false);
@@ -223,9 +224,11 @@ export class BacklogPageComponent {
   readonly chatAgentId = computed(() => this.agent()?.id ?? null);
   /** Claude is on a turn, or waits for an answer in one. */
   private readonly busy = computed(() => ['running', 'needs_you'].includes(this.agent()?.status ?? ''));
-  protected readonly facts = computed<ViewFacts>(() => ({
+  /** Words in the fields; screenshots alone don't make a ticket. */
+  protected readonly hasText = computed(() => Object.values(this.session().text()).some((v) => v.trim()));
+  private readonly facts = computed<ViewFacts>(() => ({
     hasTicket: this.id() !== null,
-    hasWords: Object.values(this.session().text()).some((v) => v.trim()) || this.session().screenshots().length > 0,
+    hasWords: this.hasText() || this.session().screenshots().length > 0,
     byHand: this.byHand(),
     opening: this.opening(),
     planner: this.agent() !== null,
@@ -233,6 +236,7 @@ export class BacklogPageComponent {
     hasPlan: this.hasPlan(),
     unsent: this.unsent(),
     scrolledUp: this.scrolledUp(),
+    editing: this.editing(),
     asked: this.asked(),
   }));
   protected readonly view = linkedSignal<ViewFacts, TicketView>({ source: this.facts, computation: (f, was) => followView(was, f) });
@@ -284,6 +288,10 @@ export class BacklogPageComponent {
       if (busy) this.sending.set(false);
       else if (wasBusy) this.asked.set(null);
       wasBusy = busy;
+    });
+    // WebKit sends no blur for a field that is taken away with the caret in it.
+    effect(() => {
+      if (!this.fields()) untracked(() => this.onField(null));
     });
     // Opened to plan (⌘K): plan, once it's known there is no planner yet.
     effect(() => {
@@ -345,7 +353,7 @@ export class BacklogPageComponent {
   }
 
   protected pick(category: 'model' | 'thought_level', value: string): void {
-    this.picks.update((p) => ({ ...p, [category === 'model' ? 'model' : 'effort']: value }));
+    this.drafts.setPicks(this.boxKey(), { ...this.picks(), [category === 'model' ? 'model' : 'effort']: value });
   }
 
   protected onDraft(unsent: boolean): void {
@@ -370,6 +378,11 @@ export class BacklogPageComponent {
     }
   }
 
+  protected onField(field: TicketField | null): void {
+    this.editing.set(field !== null);
+    this.session().focus(field);
+  }
+
   protected edit(field: TicketField, value: string): void {
     this.session().set(field, value);
     this.queued.set('');
@@ -384,11 +397,12 @@ export class BacklogPageComponent {
   /** Save the ticket, open Claude on it, then send the message, unless it became the ticket. */
   protected async plan(message: string, files: string[]): Promise<void> {
     const s = this.session();
-    const words = Object.values(s.text()).some((v) => v.trim());
+    const words = this.hasText();
     if (this.opening() || (!words && !message && files.every((f) => chipAgent(f)))) return;
     const ws = this.workspaceId();
     const key = this.boxKey();
     const wasBrief = s.id() === null && !words;
+    this.box()?.cutVoice();
     this.opening.set(true);
     this.planFailed.set(false);
     this.error.set('');

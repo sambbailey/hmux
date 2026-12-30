@@ -403,8 +403,8 @@ export class TicketEditorService {
     const had = s.screenshots();
     const { shots, paths, agents } = splitChips(files.filter((f) => !had.includes(f)), MAX_SCREENSHOTS - had.length);
     // Being planned from this very message: it is the detail already.
-    if (withPaths(message, paths).trim() !== s.text().description.trim()) {
-      const names = agents.map((a) => `@${chipAgent(a)!.name}`).join(' ');
+    const names = agents.map((a) => `@${chipAgent(a)!.name}`).join(' ');
+    if ((names && !message.trim()) || withPaths(message, paths).trim() !== s.text().description.trim()) {
       const words = withPaths(joined(message, names), paths);
       if (words.trim()) s.set('description', joined(s.text().description, words));
     }

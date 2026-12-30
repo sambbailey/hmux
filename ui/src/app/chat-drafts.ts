@@ -1,10 +1,16 @@
 import { Injectable, signal } from '@angular/core';
 
+export interface OpenPicks {
+  model?: string;
+  effort?: string;
+}
+
 /** Unsent drafts per Claude tab, so switching tabs keeps what you typed. */
 @Injectable({ providedIn: 'root' })
 export class ChatDrafts {
   private readonly drafts = new Map<string, string>();
   private readonly attached = new Map<string, string[]>();
+  private readonly picked = new Map<string, OpenPicks>();
   private readonly watchers = new Map<string, (text: string, files: string[]) => void>();
   private readonly revSig = signal(0);
   /** Goes up with each change, for a box to show what someone else put in it. */
@@ -16,6 +22,14 @@ export class ChatDrafts {
   private changed(id: string): void {
     this.revSig.update((n) => n + 1);
     this.watchers.get(id)?.(this.get(id), this.files(id));
+  }
+  /** The model and effort picked for a planner that isn't open yet. */
+  picks(id: string): OpenPicks {
+    return this.picked.get(id) ?? {};
+  }
+  setPicks(id: string, picks: OpenPicks): void {
+    this.picked.set(id, picks);
+    this.revSig.update((n) => n + 1);
   }
   files(id: string): string[] {
     return this.attached.get(id) ?? [];

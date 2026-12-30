@@ -718,6 +718,16 @@ export class ChatPaneComponent implements OnInit, Findable {
       else if (el && this.hidden) el.scrollTop = this.scrollAt;
       this.hidden = false;
     });
+    // On a ticket's page the fields can open over the chat: its end stays in sight.
+    effect((done) => {
+      const el = this.scroller()?.nativeElement;
+      if (!el || !this.embedded() || typeof ResizeObserver === 'undefined') return;
+      const o = new ResizeObserver(() => {
+        if (this.stick && untracked(this.chatShown) && untracked(this.findState).index < 0) el.scrollTop = el.scrollHeight;
+      });
+      o.observe(el);
+      done(() => o.disconnect());
+    });
     // "Open chat" on a stop: show the place it happened, once the chat has it.
     afterRenderEffect(() => {
       const to = this.chatJump.target();

@@ -7,6 +7,8 @@ import { clearStartPicks } from '../chat-footer.component';
 import { ChatDrafts, ChatPaneComponent } from '../chat-pane.component';
 import { setClaudeModels } from '../model';
 import { DEFAULT_SETTINGS } from '../settings';
+import { VoiceEvent } from '../voice';
+import { VoiceService } from '../voice.service';
 import { WorkspaceStore } from '../workspace-store';
 import { BacklogPageComponent } from './backlog-page.component';
 import { AUTOSAVE_MS } from './ticket-editor.service';
@@ -681,5 +683,80 @@ describe('BacklogPageComponent', () => {
     await settle();
     await click('Write it myself');
     expect(field('Detail').value).toBe('Work on this\n\n@Board\n\n/r/x.ts');
+  });
+
+  it('a dictated first message does not come back once it is sent', async () => {
+    let open!: (id: string) => void;
+    let hear!: (e: VoiceEvent) => void;
+    const { click, settle, tabs, api } = await setup({
+      t: null,
+      api: {
+        ticketPlanOpen: vi.fn(() => new Promise<string>((r) => (open = r))),
+        voiceStatus: async () => ({ supported: true }),
+        voiceStart: async () => {},
+        voiceStop: async () => {},
+        voiceCancel: async () => {},
+        onVoiceEvent: async (cb: typeof hear) => ((hear = cb), () => {}),
+      },
+    });
+    const key = tabs.keyOf('w', 0);
+    await TestBed.inject(VoiceService).start(key, 'composer', false);
+    hear({ t: 'text', settled: '', volatile: 'snooze a toast' });
+    await settle();
+    await click('Send');
+    expect(api.ticketCreate.mock.calls[0][2]).toBe('snooze a toast');
+    hear({ t: 'text', settled: 'snooze a toast', volatile: '' });
+    await settle();
+    open('pl1');
+    await settle();
+    expect([TestBed.inject(ChatDrafts).get(key), TestBed.inject(ChatDrafts).get('pl1')]).toEqual(['', '']);
+  });
+
+  it('Esc from a field lets Claude’s later words for it show', async () => {
+    const { click, field, settle, show, el } = await setup({ agents: [agent('running')] });
+    await click('Open ticket');
+    field('Done when').focus();
+    await settle();
+    // WebKit sends no blur when the focused field is removed.
+    field('Done when').addEventListener('blur', (e) => e.stopImmediatePropagation(), true);
+    field('Done when').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    await show(ticket({ acceptance: 'One\nTwo', updatedMs: 5 }));
+    expect(el.querySelector('.checks')!.textContent).toBe('2 checks');
+  });
+
+  it('a turn that starts while the owner is in a field waits for them', async () => {
+    const { field, write, settle, setAgents, view, line } = await setup({ agents: [agent()], t: ticket({ plan: [step(1)] }) });
+    write('Detail', 'half a wo');
+    setAgents(agent('running'));
+    await settle();
+    expect(view()).toBe('ticket');
+    expect(document.activeElement).toBe(field('Detail'));
+    expect(line()).toContain('Claude is working');
+    field('Done when').focus();
+    await settle();
+    expect(document.activeElement).toBe(field('Done when'));
+    field('Done when').blur();
+    await settle();
+    expect(view()).toBe('planning');
+  });
+
+  it('picks are still there after a look at another tab', async () => {
+    const a = await setup({ t: null });
+    (a.f.componentInstance as unknown as { pick(c: string, v: string): void }).pick('model', 'claude-sonnet-5-5');
+    a.f.destroy();
+    const f = TestBed.createComponent(BacklogPageComponent);
+    f.componentRef.setInput('workspaceId', 'w');
+    f.componentRef.setInput('ticketId', 0);
+    f.detectChanges();
+    await f.whenStable();
+    expect((f.componentInstance as unknown as { held(): unknown }).held()).toEqual({ model: 'claude-sonnet-5-5', effort: 'high' });
+  });
+
+  it('an agent and a screenshot on a blank page are not enough to send', async () => {
+    const { f, button, settle } = await setup({ t: null, before: attach(['agent:a1/Board']) });
+    (f.componentInstance as unknown as { session(): { setScreenshots(p: string[]): void } }).session().setScreenshots(['/a.png']);
+    await settle();
+    expect(button('Send').disabled).toBe(true);
   });
 });

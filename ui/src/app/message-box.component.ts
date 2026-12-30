@@ -508,7 +508,7 @@ export class MessageBoxComponent implements OnInit {
   }
 
   /** The box was emptied into a message: dictation carries on into the next one. */
-  private cutVoice(): void {
+  cutVoice(): void {
     if (!this.mineVoice()) return;
     this.voice.cut();
     this.voicing = false;

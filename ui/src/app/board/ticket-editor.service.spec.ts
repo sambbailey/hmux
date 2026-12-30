@@ -303,6 +303,12 @@ describe('TicketEditorService', () => {
       expect(api.ticketCreate).toHaveBeenCalledExactlyOnceWith(WS, 'an idea', 'an idea\n\n@Board\n\n/r/x.ts', '', ['/a.png'], true);
     });
 
+    it('keeps an agent on its own by name', async () => {
+      blank();
+      await editor.closeBlank(WS, '', ['agent:a1/Board']);
+      expect(api.ticketCreate.mock.calls[0][2]).toBe('@Board');
+    });
+
     it('does not repeat a message that is already the detail', async () => {
       const wait = deferred<TicketDto>();
       api.ticketCreate.mockReturnValue(wait.promise);

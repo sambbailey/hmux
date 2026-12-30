@@ -305,6 +305,30 @@ describe('ChatPaneComponent in a ticket', () => {
     expect(host.up).toBe(false);
   });
 
+  it('stays at the end when the pane gets shorter, unless the owner scrolled up', async () => {
+    let resized: () => void = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resized = cb; }
+      observe() {}
+      disconnect() {}
+    });
+    const { f, el } = await ticket({ type: 'ready' }, [brief, text('A plan')]);
+    const body = q(el, '.body')!;
+    Object.defineProperty(body, 'scrollHeight', { get: () => 1000, configurable: true });
+    Object.defineProperty(body, 'clientHeight', { get: () => 300, configurable: true });
+    body.scrollTop = 700;
+    body.dispatchEvent(new Event('scroll'));
+    body.scrollTop = 400;
+    resized();
+    expect(body.scrollTop).toBe(1000);
+    body.scrollTop = 100;
+    body.dispatchEvent(new Event('scroll'));
+    resized();
+    expect(body.scrollTop).toBe(100);
+    f.destroy();
+    vi.unstubAllGlobals();
+  });
+
   it('the ↵ that confirms an input method\'s word does not send', async () => {
     const { f, el, api } = await ticket({ type: 'ready' }, [brief]);
     const box = q(el, 'textarea') as HTMLTextAreaElement;
