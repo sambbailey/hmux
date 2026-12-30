@@ -274,8 +274,12 @@ impl TicketEngine {
     }
 }
 
+/// One thing the check says the owner should have been asked: the question,
+/// its must-ask reason if any, and why.
+type Missed = (String, Option<&'static str>, String);
+
 /// `(question, must_ask_reason, why)` of each thing the check found.
-fn missed_arg(args: &Value) -> Result<Vec<(String, Option<&'static str>, String)>, String> {
+fn missed_arg(args: &Value) -> Result<Vec<Missed>, String> {
     let list = args
         .get("missed")
         .and_then(Value::as_array)
