@@ -750,6 +750,16 @@ describe('ChatPaneComponent', () => {
     expect(q(qa(t.el, '.queue .q-item')[0], '.q-text')!.textContent!.trim()).toBe('Fix login: Is it safe?');
   });
 
+  it('a queued message that has to wait says why', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue([{ id: 1, text: 'a', files: [], why: 'Sends when T-14 finishes this turn' }, { id: 2, text: 'b', files: [] }]);
+    await flush(t.f);
+    const rows = qa(t.el, '.queue .q-item');
+    expect(q(rows[0], '.q-why')!.textContent!.trim()).toBe('Sends when T-14 finishes this turn');
+    expect(q(rows[1], '.q-why')).toBeNull();
+  });
+
   it('the queue panel counts, collapses and clears', async () => {
     const t = setup({ type: 'running' });
     await flush(t.f);

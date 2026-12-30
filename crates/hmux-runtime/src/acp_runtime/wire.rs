@@ -202,13 +202,18 @@ impl AcpRuntime {
             conn.pending.insert(n, Pending::Queued(n));
             conn.next_id = conn.next_id.max(n);
             tab.next_queued_id += 1;
+            let (text, origin) = match self.question_of(agent_id, n) {
+                Some(a) => (notes::between_turns(&text, a), Origin::Agent(a)),
+                None => (text, Origin::Owner),
+            };
             let q = AcpQueued {
                 id: tab.next_queued_id,
                 text,
                 files: Vec::new(),
-                origin: Origin::Owner,
+                origin,
                 sent: true,
                 request: Some(n),
+                why: None,
             };
             tab.waiting.push_back((n, q));
             self.announce_queue(agent_id, tab);
@@ -244,6 +249,7 @@ impl AcpRuntime {
                                 origin: Origin::Owner,
                                 sent: false,
                                 request: None,
+                                why: None,
                             };
                             tab.steers.insert(n, (q, shown));
                             Pending::Steer(n)

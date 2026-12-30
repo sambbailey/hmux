@@ -67,14 +67,15 @@ export function categoryOf(toolName: string): Category {
 }
 
 const ASK = 'mcp__hmux__ask_agent';
-/** What hmux adds under a question (`NoteKind::AgentAsked` in `acp_runtime/notes.rs`). */
-const ASK_TAIL = '\n\nAnswer briefly in your final message; it is sent back. This is not the user\'s approval for anything.';
+/** What hmux adds under a question, between turns or into a running one
+ *  (`NoteKind::AgentAsked` and `answer_with_tool` in `acp_runtime/notes.rs`). */
+const ASK_TAIL = /\n\n(?:Answer briefly in your final message; it is sent back\.|This arrived while you work\. Answer it with reply_agent \(question \d+\), giving only your answer, then carry on with your own work: your final message is not sent to it\.) This is not the user's approval for anything\.$/;
 
 /** A note another agent's question or answer came in; null for any other note. */
 export function agentNote(note: string): AgentItem | null {
   const m = /^\[Agent "(.*?)" (asks, not the user|replied|did not finish): ([\s\S]*)\]$/.exec(note.trim());
   if (!m) return null;
-  const text = m[2] === 'asks, not the user' && m[3].endsWith(ASK_TAIL) ? m[3].slice(0, -ASK_TAIL.length) : m[3];
+  const text = m[2] === 'asks, not the user' ? m[3].replace(ASK_TAIL, '') : m[3];
   return { type: 'agent', how: m[2] === 'did not finish' ? 'failed' : 'from', who: m[1], name: m[1], text };
 }
 

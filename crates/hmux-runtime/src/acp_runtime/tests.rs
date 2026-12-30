@@ -3322,6 +3322,7 @@ fn a_steer_the_adapter_says_came_too_late_is_sent_as_a_prompt() {
                 origin: Origin::Owner,
                 sent: false,
                 request: None,
+                why: None,
             },
         );
     }
@@ -3412,6 +3413,7 @@ fn send_now_while_idle_sends_at_once() {
             origin: Origin::Owner,
             sent: false,
             request: None,
+            why: None,
         });
     f.rt.send_now(&f.id, 7).unwrap();
     wait_for("sent", || prompt_texts(&f) == ["hi", "later"]);

@@ -821,3 +821,355 @@ fn local_has_no_hmux_tools() {
     let local = add(&f, "local", None);
     assert_eq!(f.rt.mcp_servers(&local), serde_json::json!([]));
 }
+
+// ---- A question that joins a running turn ----
+
+/// What a host's log holds of a Claude tab in a long turn: it can queue prompts.
+fn long_turn() -> Vec<String> {
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}});
+    let init_reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1,
+        "agentCapabilities": {"loadSession": true, "_meta": {"claudeCode": {"promptQueueing": true}}}}});
+    vec![
+        sent(init),
+        out(init_reply),
+        sent(prompt_req(3, "long work")),
+    ]
+}
+
+fn set_up_for_replies(f: &Fx, id: &str) {
+    let mut store = lock(&f.core.store);
+    let i = store
+        .agent_mut(&AgentId(id.into()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap();
+    i.session_id = Some("sess-1".into());
+    i.replies = true;
+}
+
+fn busy_with(f: &Fx, to: &str, log: Vec<String>) -> Attached {
+    set_up_for_replies(f, to);
+    let mut lines = log;
+    lines.push(LIVE.into());
+    let mut h = attach(f, vec![(to.to_string(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || f.rt.state(to) == AcpTabState::Running);
+    h.remove(to).unwrap()
+}
+
+/// A Claude tab that mentioned another, which is in a long turn.
+fn asking_a_busy_tab() -> (Fx, String, Attached) {
+    let (f, to) = mentioned(Script::default(), "claude");
+    let h = busy_with(&f, &to, long_turn());
+    (f, to, h)
+}
+
+fn question(f: &Fx, asker: &str) -> u64 {
+    lock(&f.core.store)
+        .agent(&AgentId(asker.into()))
+        .unwrap()
+        .acp
+        .as_ref()
+        .unwrap()
+        .asks[0]
+        .waiting
+        .expect("a question is open")
+}
+
+/// Claude takes the waiting prompt in: the prompt before it is answered.
+fn folds_in(f: &Fx, to: &str, h: &mut Attached, previous: u64) {
+    h.send(&end_turn(previous).to_string());
+    wait_for("taken in", || f.rt.queue(to).is_empty());
+}
+
+#[test]
+fn an_ask_joins_a_long_turn_and_only_the_explicit_reply_goes_back() {
+    let (f, to, mut h) = asking_a_busy_tab();
+    f.rt.ask_agent(&f.id, &to, "is a.rs right?").unwrap();
+    let n = question(&f, &f.id);
+    let written = h.written();
+    assert!(written.contains("session/prompt"), "{written}");
+    assert!(written.contains("is a.rs right?"), "{written}");
+    assert!(written.contains("not the user"), "{written}");
+    assert!(written.contains("not the user's approval"), "{written}");
+    assert!(written.contains("reply_agent"), "{written}");
+    assert!(written.contains(&n.to_string()), "{written}");
+    assert!(f.rt.queue(&to)[0].sent);
+    folds_in(&f, &to, &mut h, 3);
+    assert_eq!(f.rt.state(&to), AcpTabState::Running, "the turn carries on");
+    f.rt.reply_agent(&to, n, "yes, it is").unwrap();
+    wait_for("told", || !reports(&f).is_empty());
+    h.send(&chunk("my own work is done").to_string());
+    h.send(&end_turn(4).to_string());
+    wait_for("ready", || f.rt.state(&to) == AcpTabState::Ready);
+    f.rt.sweep_asks(0);
+    settle();
+    let r = reports(&f);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert!(r[0].contains("replied: yes, it is"), "{r:?}");
+    assert!(!told(&f).contains("my own work is done"));
+    assert!(f.rt.reply_agent(&to, n, "again").is_err(), "once only");
+}
+
+#[test]
+fn two_askers_each_get_their_own_answer() {
+    let (f, to, mut h) = asking_a_busy_tab();
+    let other = add(&f, "claude", Some("Other"));
+    f.rt.grant_asks(&other, std::slice::from_ref(&to));
+    f.rt.ask_agent(&f.id, &to, "first question").unwrap();
+    let a = question(&f, &f.id);
+    f.rt.ask_agent(&other, &to, "second question").unwrap();
+    let b = question(&f, &other);
+    folds_in_one(&f, &to, &mut h, 3, 1);
+    folds_in(&f, &to, &mut h, 4);
+    f.rt.reply_agent(&to, b, "answer for the other").unwrap();
+    f.rt.reply_agent(&to, a, "answer for the first").unwrap();
+    wait_for("both told", || reports(&f).len() == 2);
+    wait_for("both shown", || {
+        blocks_text(&f, &f.id).contains("answer for the first")
+            && blocks_text(&f, &other).contains("answer for the other")
+    });
+    assert!(!blocks_text(&f, &f.id).contains("answer for the other"));
+    assert!(!blocks_text(&f, &other).contains("answer for the first"));
+}
+
+fn folds_in_one(f: &Fx, to: &str, h: &mut Attached, previous: u64, left: usize) {
+    h.send(&end_turn(previous).to_string());
+    wait_for("taken in", || f.rt.queue(to).len() == left);
+}
+
+#[test]
+fn a_turn_that_ends_with_no_reply_asks_once_more_then_says_so() {
+    let (f, to, mut h) = asking_a_busy_tab();
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    let n = question(&f, &f.id);
+    folds_in(&f, &to, &mut h, 3);
+    h.send(&chunk("work done").to_string());
+    h.send(&end_turn(4).to_string());
+    wait_for("asked again", || h.written().contains("have not replied"));
+    f.rt.sweep_asks(0);
+    assert!(!idle_grant(&f), "still open");
+    h.send(&chunk("still no").to_string());
+    h.send(&end_turn(5).to_string());
+    wait_for("told", || !reports(&f).is_empty());
+    assert!(reports(&f)[0].contains("did not finish: it was not answered"));
+    assert!(!told(&f).contains("work done"));
+    assert_eq!(h.written().matches("have not replied").count(), 1);
+    assert!(f.rt.reply_agent(&to, n, "late").is_err());
+}
+
+#[test]
+fn a_reply_after_being_asked_again_goes_back() {
+    let (f, to, mut h) = asking_a_busy_tab();
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    let n = question(&f, &f.id);
+    folds_in(&f, &to, &mut h, 3);
+    h.send(&end_turn(4).to_string());
+    wait_for("asked again", || h.written().contains("have not replied"));
+    f.rt.reply_agent(&to, n, "sorry: fine").unwrap();
+    h.send(&end_turn(5).to_string());
+    wait_for("told", || !reports(&f).is_empty());
+    assert!(reports(&f)[0].contains("replied: sorry: fine"));
+    assert_eq!(reports(&f).len(), 1);
+}
+
+#[test]
+fn a_stop_after_the_question_went_in_tells_the_asker() {
+    let (f, to, mut h) = asking_a_busy_tab();
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    folds_in(&f, &to, &mut h, 3);
+    f.rt.cancel(&to);
+    h.send(&json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "cancelled"}}).to_string());
+    wait_for("told", || !reports(&f).is_empty());
+    assert!(reports(&f)[0].contains("stopped before it finished"));
+}
+
+#[test]
+fn a_stop_before_the_question_went_in_keeps_it_for_later() {
+    let (f, to, mut h) = asking_a_busy_tab();
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    f.rt.cancel(&to);
+    for id in [3, 4] {
+        h.send(
+            &json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "cancelled"}}).to_string(),
+        );
+    }
+    wait_for("ready", || f.rt.state(&to) == AcpTabState::Ready);
+    f.rt.sweep_asks(0);
+    assert!(!idle_grant(&f), "not lost");
+    let q = f.rt.queue(&to);
+    assert_eq!((q.len(), q[0].sent), (1, false));
+    assert!(q[0].why.is_some(), "a waiting message says why");
+    assert_eq!(h.written().matches("reply_agent").count(), 1);
+}
+
+#[test]
+fn a_question_that_cannot_join_says_why_it_waits() {
+    let (f, to) = mentioned(
+        Script {
+            sub_hang: true,
+            ..Script::default()
+        },
+        "codex",
+    );
+    f.rt.prompt(&to, "the owner's work").unwrap();
+    wait_for("busy", || f.rt.state(&to) == AcpTabState::Running);
+    f.rt.prompt(&to, "mine").unwrap();
+    f.rt.ask_agent(&f.id, &to, "a question").unwrap();
+    let why: Vec<Option<String>> = f.rt.queue(&to).into_iter().map(|q| q.why).collect();
+    assert_eq!(
+        why,
+        [
+            None,
+            Some("Sends when Codex finishes this turn".to_string())
+        ]
+    );
+}
+
+/// Its tool list is from before the reply tool.
+#[test]
+fn a_session_without_the_reply_tool_gets_the_question_after_its_turn() {
+    let (f, to) = mentioned(Script::default(), "claude");
+    set_up_for_replies(&f, &to);
+    lock(&f.core.store)
+        .agent_mut(&AgentId(to.clone()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap()
+        .replies = false;
+    let mut lines = long_turn();
+    lines.push(LIVE.into());
+    let h = attach(&f, vec![(to.clone(), lines)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || f.rt.state(&to) == AcpTabState::Running);
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    assert_eq!(h[&to].written(), "");
+    assert!(f.rt.queue(&to)[0].why.is_some());
+}
+
+/// The store as hmux leaves it with `n` written to Claude Code's queue as request 4.
+fn asked_mid_turn(f: &Fx, to: &str, n: u64, queued: bool) {
+    let mut s = lock(&f.core.store);
+    let g = s.agent_mut(&AgentId(f.id.clone())).unwrap();
+    g.acp.as_mut().unwrap().asks[0].waiting = Some(n);
+    let i = s
+        .agent_mut(&AgentId(to.into()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap();
+    i.asked = vec![hmux_core::store::AskedMidTurn {
+        question: n,
+        request: 4,
+        again: false,
+    }];
+    if queued {
+        i.queue = vec![hmux_core::store::SavedMessage {
+            text: QUESTION.into(),
+            files: Vec::new(),
+            origin: format!("agent:{n}"),
+            held: false,
+            sent: true,
+            request: Some(4),
+        }];
+    }
+}
+
+#[test]
+fn a_question_waiting_in_claude_across_a_restart_goes_in_once() {
+    let (f, to) = mentioned(Script::default(), "claude");
+    asked_mid_turn(&f, &to, 7, true);
+    let mut log = long_turn();
+    log.push(sent(prompt_req(4, QUESTION)));
+    let mut h = busy_with(&f, &to, log);
+    f.rt.sweep_asks(0);
+    let q = f.rt.queue(&to);
+    assert_eq!((q.len(), q[0].sent), (1, true), "not restored twice");
+    folds_in(&f, &to, &mut h, 3);
+    f.rt.reply_agent(&to, 7, "after the restart").unwrap();
+    wait_for("told", || !reports(&f).is_empty());
+    assert_eq!(h.written(), "", "nothing sent again");
+}
+
+#[test]
+fn a_question_taken_in_before_a_restart_can_still_be_answered() {
+    let (f, to) = mentioned(Script::default(), "claude");
+    asked_mid_turn(&f, &to, 7, false);
+    let mut log = long_turn();
+    log.push(sent(prompt_req(4, QUESTION)));
+    log.push(out(end_turn(3)));
+    let _h = busy_with(&f, &to, log);
+    f.rt.sweep_asks(0);
+    assert!(!idle_grant(&f), "not lost");
+    f.rt.reply_agent(&to, 7, "after the restart").unwrap();
+    wait_for("told", || !reports(&f).is_empty());
+    assert_eq!(reports(&f).len(), 1);
+}
+
+#[test]
+fn a_turn_that_ended_unanswered_while_hmux_was_closed_is_asked_once_more() {
+    let (f, to) = mentioned(Script::default(), "claude");
+    asked_mid_turn(&f, &to, 7, false);
+    set_up_for_replies(&f, &to);
+    let mut log = long_turn();
+    log.push(sent(prompt_req(4, QUESTION)));
+    log.push(out(end_turn(3)));
+    log.push(out(end_turn(4)));
+    log.push(LIVE.into());
+    let h = attach(&f, vec![(to.clone(), log)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("asked again", || {
+        h[&to].written().contains("have not replied")
+    });
+    f.rt.sweep_asks(0);
+    assert!(!idle_grant(&f));
+}
+
+#[test]
+fn reply_agent_over_the_socket_answers() {
+    let (f, to, mut h) = asking_a_busy_tab();
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    let n = question(&f, &f.id);
+    folds_in(&f, &to, &mut h, 3);
+    let tok = f.rt.issue_token(&to);
+    let call = |args| super::super::mcp::handle(&f.rt, &mcp_req(&to, "reply_agent", &tok, args));
+    let empty = call(json!({"question": n, "text": " "})).unwrap();
+    assert!(!empty.ok);
+    let r = call(json!({"question": n, "text": "done"})).unwrap();
+    assert!(r.ok);
+    wait_for("told", || !reports(&f).is_empty());
+}
+
+#[test]
+fn an_answered_question_replayed_after_a_restart_never_becomes_the_owners() {
+    let (f, to) = mentioned(Script::default(), "claude");
+    asked_mid_turn(&f, &to, 7, false);
+    lock(&f.core.store)
+        .agent_mut(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap()
+        .asks[0]
+        .waiting = None;
+    let mut log = long_turn();
+    log.push(sent(prompt_req(4, QUESTION)));
+    log.push(sent(
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}}),
+    ));
+    for id in [3, 4] {
+        log.push(out(
+            json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "cancelled"}}),
+        ));
+    }
+    set_up_for_replies(&f, &to);
+    log.push(LIVE.into());
+    let h = attach(&f, vec![(to.clone(), log)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("ready", || f.rt.state(&to) == AcpTabState::Ready);
+    settle();
+    assert!(f.rt.queue(&to).is_empty(), "{:?}", f.rt.queue(&to));
+    assert_eq!(h[&to].written(), "");
+}

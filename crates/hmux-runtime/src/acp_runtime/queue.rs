@@ -109,7 +109,10 @@ impl AcpRuntime {
             AcpTabState::Running
             | AcpTabState::Permission { .. }
             | AcpTabState::Question { .. }
-                if origin == Origin::Owner && !no_clear && Self::can_queue_ahead(tab) =>
+                if !no_clear
+                    && (origin == Origin::Owner && Self::can_queue_ahead(tab)
+                        || matches!(origin, Origin::Agent(_))
+                            && self.can_take_question(agent_id, tab)) =>
             {
                 // As in Claude Code: it waits in Claude Code's own queue, and Claude takes
                 // it in at its next step without stopping what it's doing.
@@ -121,6 +124,7 @@ impl AcpRuntime {
                     origin,
                     sent: false,
                     request: None,
+                    why: None,
                 };
                 self.send_ahead(agent_id, tab, q);
                 return Ok(());
@@ -137,6 +141,7 @@ impl AcpRuntime {
                     origin,
                     sent: false,
                     request: None,
+                    why: None,
                 });
                 self.announce_queue(agent_id, tab);
                 return Ok(());
@@ -165,7 +170,7 @@ impl AcpRuntime {
     pub fn queue(&self, agent_id: &str) -> Vec<AcpQueued> {
         self.tabs()
             .get(agent_id)
-            .map(Self::queue_view)
+            .map(|t| self.queue_view(agent_id, t))
             .unwrap_or_default()
     }
 
@@ -366,6 +371,12 @@ impl AcpRuntime {
         // Told once Claude takes it in (see `take_in_next`): until then it can come back.
         let text = if q.text.trim_start().starts_with('/') {
             q.text.clone()
+        } else if let Origin::Agent(n) = q.origin {
+            self.note_asked(agent_id, n, id);
+            with_notes(
+                self.mention_notes(agent_id).as_deref(),
+                &notes::mid_turn(&q.text, n),
+            )
         } else {
             with_notes(self.mention_notes(agent_id).as_deref(), &q.text)
         };
@@ -386,15 +397,17 @@ impl AcpRuntime {
         self.announce_queue(agent_id, tab);
     }
 
-    /// The owner's messages waiting in hmux's queue go to Claude Code's (oldest
-    /// first) when a running turn can take them; anyone else's wait for it to end.
+    /// The owner's messages and other agents' questions waiting in hmux's queue go
+    /// to Claude Code's (oldest first) when a running turn can take them; the rest
+    /// wait for it to end.
     pub(super) fn send_queue_ahead(&self, agent_id: &str, tab: &mut Tab) {
         if !Self::can_queue_ahead(tab) {
             return;
         }
+        let questions = self.can_take_question(agent_id, tab);
         let held = &tab.held;
         let (owner, rest): (Vec<_>, Vec<_>) = tab.queue.drain(..).partition(|q| {
-            q.origin == Origin::Owner
+            (q.origin == Origin::Owner || questions && matches!(q.origin, Origin::Agent(_)))
                 && !held.contains(&q.id)
                 && !self.cannot_clear(agent_id, &q.text)
         });
@@ -415,6 +428,11 @@ impl AcpRuntime {
         }
         if self.clears(agent_id, &q.text) {
             self.conversation_cleared(agent_id, tab);
+        }
+        if let Origin::Agent(n) = q.origin {
+            if !tab.asked.contains(&n) && self.open_ask(agent_id, n).is_some() {
+                tab.asked.push(n);
+            }
         }
         let at = tab.conv.len();
         tab.conv.push_prompt(&shown_prompt(&q.text, &q.files));
@@ -442,7 +460,9 @@ impl AcpRuntime {
                     .unwrap_or("error")
             ));
         }
-        if tab.quiet {
+        if matches!(q.origin, Origin::Agent(n) if self.open_ask(agent_id, n).is_none()) {
+            // Answered already: it is not owed again.
+        } else if tab.quiet {
             tab.hold(q);
         } else {
             q.sent = false;
@@ -511,16 +531,44 @@ impl AcpRuntime {
     }
 
     /// What the queue shows: the prompts Claude Code holds, then hmux's own.
-    pub(super) fn queue_view(tab: &Tab) -> Vec<AcpQueued> {
-        tab.waiting
-            .iter()
-            .map(|(_, q)| q.clone())
-            .chain(tab.queue.iter().cloned())
+    pub(super) fn queue_view(&self, agent_id: &str, tab: &Tab) -> Vec<AcpQueued> {
+        let waiting = tab.waiting.iter().map(|(_, q)| q.clone());
+        waiting
+            .chain(tab.queue.iter().map(|q| {
+                let mut q = q.clone();
+                if matches!(q.origin, Origin::Agent(_)) {
+                    q.why = Some(self.why_it_waits(agent_id, tab, q.id));
+                }
+                q
+            }))
             .collect()
     }
 
+    /// The queue row's line for another agent's message that has not gone in.
+    fn why_it_waits(&self, agent_id: &str, tab: &Tab, id: u64) -> String {
+        let name = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .map_or_else(|| "this agent".to_string(), |a| a.name.clone());
+        if tab.held.contains(&id) {
+            return "Waits for you to send it".to_string();
+        }
+        match tab.state() {
+            AcpTabState::Starting
+            | AcpTabState::Running
+            | AcpTabState::Permission { .. }
+            | AcpTabState::Question { .. }
+                if !tab.hold_queue =>
+            {
+                format!("Sends when {name} finishes this turn")
+            }
+            _ => format!("Sends after {name}'s next turn"),
+        }
+    }
+
     pub(super) fn announce_queue(&self, agent_id: &str, tab: &Tab) {
-        self.0.sink.queue_changed(agent_id, &Self::queue_view(tab));
+        self.0
+            .sink
+            .queue_changed(agent_id, &self.queue_view(agent_id, tab));
     }
 
     /// Send a message into the running turn. It shows in the transcript once the
@@ -742,6 +790,7 @@ impl AcpRuntime {
             origin,
             sent: false,
             request: None,
+            why: None,
         };
         match self.send_saved(agent_id, tab, q) {
             Ok(()) => true,
@@ -774,12 +823,17 @@ impl AcpRuntime {
                     origin,
                     sent: false,
                     request: None,
+                    why: None,
                 });
                 self.announce_queue(agent_id, tab);
             }
         }
-        // Live mid-turn: the owner's waiting messages go to Claude Code's queue.
+        // Live mid-turn: what waits and can join goes to Claude Code's queue.
         self.send_queue_ahead(agent_id, tab);
+        // Live and idle: a turn that ended unseen may still owe a reply.
+        if !sent && tab.state() == AcpTabState::Ready {
+            self.chase_asked(agent_id, tab);
+        }
         sent
     }
 }

@@ -209,6 +209,9 @@ pub struct AcpQueued {
     /// The adapter request that carried it, if it was ever written to one.
     #[serde(skip)]
     pub request: Option<u64>,
+    /// Why another agent's message has not gone in yet, for the queue row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// A slash command the adapter advertises (`available_commands_update`).
