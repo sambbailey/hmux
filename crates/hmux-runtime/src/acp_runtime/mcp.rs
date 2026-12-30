@@ -391,6 +391,17 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
                 }
             }
         }
+        "reply_agent" => {
+            let msg = arg(args, "text");
+            let n = args.get("question").and_then(Value::as_u64);
+            match n {
+                Some(n) if !msg.trim().is_empty() => match rt.reply_agent(lead, n, msg) {
+                    Ok(body) => text(rt, lead, body),
+                    Err(e) => Response::err(0, "ask", e),
+                },
+                _ => Response::err(0, "bad_args", "reply_agent needs a question and a text"),
+            }
+        }
         "message_agent" => match rt.message_subagent(lead, arg(args, "agent"), arg(args, "text")) {
             Ok(()) => text(rt, lead, "Sent.".to_string()),
             Err(e) => fail(e),

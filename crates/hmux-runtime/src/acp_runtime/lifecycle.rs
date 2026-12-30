@@ -66,6 +66,8 @@ impl AcpRuntime {
         self.restore_in_flight(agent_id);
         tab.owner_stopped = false;
         // A new adapter: the old one's request ids mean nothing to it.
+        self.drop_asked(agent_id, tab, "it stopped before it answered");
+        self.with_info(agent_id, |i| i.asked.clear());
         self.restore_queue(agent_id, tab);
         for q in &mut tab.queue {
             q.request = None;

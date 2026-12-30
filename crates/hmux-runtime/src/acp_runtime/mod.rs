@@ -243,6 +243,8 @@ struct Tab {
     teammate: bool,
     /// Who started the turn in progress (subagent tabs).
     turn_origin: Option<Origin>,
+    /// Other agents' questions the running turn took in and owes a `reply_agent` for.
+    asked: Vec<u64>,
     /// Who started the prompt about to be sent; consumed by `send_prompt`.
     next_origin: Option<Origin>,
     /// Who sent `queued`, the prompt waiting for the adapter to start.

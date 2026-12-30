@@ -1546,6 +1546,10 @@ hmx-chat-pane[data-layout='dock'] .q.joined { max-height: 40cqh; border: 0; bord
 /* The line above the box already says Claude has a question. */
 hmx-chat-pane[data-layout='dock'] .q.joined :is(.q-icon, .q-head-title) { display: none; }
 hmx-chat-pane[data-layout='dock'] .q.joined .q-tabs { margin-left: 0; margin-right: auto; }
+/* Why a queued message waits: the message keeps at least a quarter of the row and
+   the reason takes at most half, both cut with an ellipsis. */
+.q-item:has(.q-why) .q-text { flex: 1 0 25%; }
+.q-why { flex: 0 1 auto; min-width: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A question's choices as rows in the top of the box. */
 .q-rows { max-height: 40cqh; overflow-y: auto; padding: 8px 8px 6px; animation: hmx-rise 160ms var(--ease); }
 .q-ask { display: flex; align-items: flex-start; gap: 8px; padding: 0 0 4px 6px; color: var(--text); font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; }

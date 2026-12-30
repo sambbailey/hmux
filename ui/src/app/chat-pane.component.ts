@@ -338,6 +338,9 @@ function cannotRun(type: AcpTabState['type']): boolean {
                         (input)="onEditInput($any($event.target))" (keydown)="onEditKey($event)" (blur)="saveEdit()"></textarea>
                     } @else {
                     <span class="q-text" [title]="queuedText(m)">{{ queuedText(m) }}</span>
+                    @if (m.why) {
+                      <span class="q-why" [title]="m.why">{{ m.why }}</span>
+                    }
                     <span class="q-actions">
                       @if (!agent().runOn || m.text.trim() !== '/clear') {
                         <button type="button" class="q-icon q-now" aria-label="Send now" title="Interrupt Claude and send this now" (click)="sendNow(m)">
