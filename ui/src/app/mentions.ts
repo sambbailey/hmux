@@ -1,0 +1,147 @@
+/**
+ * A mention in a message's text is a Markdown link: `[@Name](agent:<id>/<name>)`
+ * until the message is sent, `[@name](file:///abs/path)` for a file and for the
+ * copy of an agent's chat. A `ref` is `agent:<id>/<name>` or an absolute path (a
+ * folder ends in `/`).
+ */
+import { chipAgent } from './at-agents';
+import { baseName, chipNames } from './at-mention';
+
+export interface Mention {
+  start: number;
+  end: number;
+  ref: string;
+}
+
+export type MentionPart = { text: string } | { ref: string; name: string; tail: string };
+
+const LINK = /\[@[^\]\n]*\]\((agent:|file:\/\/)([^\s()]*)\)/g;
+/** Punctuation that stays on a chip's line. */
+const TAIL = /^[.,;:!?…)\]}'"’”]*/;
+const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
+
+/** As the runtime's `file_uri` encodes a path. */
+const encode = (part: string) =>
+  encodeURIComponent(part).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+const fileUri = (path: string) => 'file://' + path.split('/').map(encode).join('/');
+
+export function mentionLink(ref: string): string {
+  const label = baseName(ref).replace(/[[\]@\r\n]/g, '-');
+  const agent = chipAgent(ref);
+  return `[@${label}](${agent ? `agent:${agent.id}/${encode(agent.name)}` : fileUri(ref)})`;
+}
+
+/** The ref a link's target names; null when it names none. */
+function refOf(scheme: string, target: string): string | null {
+  try {
+    if (scheme === 'file://') return target.startsWith('/') ? target.split('/').map(decodeURIComponent).join('/') : null;
+    const cut = target.indexOf('/');
+    return cut < 0 ? null : `agent:${target.slice(0, cut)}/${decodeURIComponent(target.slice(cut + 1))}`;
+  } catch {
+    return null;
+  }
+}
+
+export function mentionsIn(text: string): Mention[] {
+  return [...text.matchAll(LINK)].flatMap((m) => {
+    const ref = refOf(m[1], m[2]);
+    return ref === null ? [] : [{ start: m.index, end: m.index + m[0].length, ref }];
+  });
+}
+
+/** `text` with each link replaced by what `as` makes of it. */
+function replaceLinks(text: string, as: (ref: string, link: string) => string): string {
+  let out = '';
+  let from = 0;
+  for (const m of mentionsIn(text)) {
+    out += text.slice(from, m.start) + as(m.ref, text.slice(m.start, m.end));
+    from = m.end;
+  }
+  return out + text.slice(from);
+}
+
+export function mentionParts(text: string): MentionPart[] {
+  const mentions = mentionsIn(text);
+  const names = chipNames([...new Set(mentions.map((m) => m.ref))]);
+  const parts: MentionPart[] = [];
+  let from = 0;
+  for (const m of mentions) {
+    if (m.start > from) parts.push({ text: text.slice(from, m.start) });
+    const tail = TAIL.exec(text.slice(m.end))![0];
+    parts.push({ ref: m.ref, name: names[m.ref], tail });
+    from = m.end + tail.length;
+  }
+  if (from < text.length) parts.push({ text: text.slice(from) });
+  return parts;
+}
+
+/** Exactly the text the chips render. */
+export const shownText = (text: string) =>
+  mentionParts(text)
+    .map((p) => ('ref' in p ? p.name + p.tail : p.text))
+    .join('');
+
+export const plainMentions = (text: string) => replaceLinks(text, (ref) => `@${baseName(ref)}`);
+
+export const withoutAgents = (text: string) => replaceLinks(text, (ref, link) => (chipAgent(ref) ? '' : link)).trim();
+
+export const agentLinks = (text: string) =>
+  mentionsIn(text)
+    .filter((m) => chipAgent(m.ref))
+    .map((m) => text.slice(m.start, m.end))
+    .join(' ');
+
+const images = (text: string) => [...new Set(mentionsIn(text).map((m) => m.ref).filter((r) => !chipAgent(r) && IMAGE.test(r)))];
+
+/** A message as a ticket's words, where no chip can show. */
+export function forTicket(text: string): { text: string; images: string[] } {
+  return {
+    text: replaceLinks(text, (ref) => (chipAgent(ref) ? `@${baseName(ref)}` : ref)),
+    images: images(text),
+  };
+}
+
+/** The message as it is sent: each agent's chat copied once and linked at its places. */
+export async function sendable(
+  text: string,
+  copy: (id: string, name: string) => Promise<string>,
+): Promise<{ text: string; images: string[]; mentions: string[] }> {
+  const agents = new Map<string, string>();
+  for (const m of mentionsIn(text)) {
+    const agent = chipAgent(m.ref);
+    if (agent && !agents.has(agent.id)) agents.set(agent.id, agent.name);
+  }
+  const paths = new Map(await Promise.all([...agents].map(async ([id, name]) => [id, await copy(id, name)] as const)));
+  const sent = replaceLinks(text, (ref, link) => {
+    const agent = chipAgent(ref);
+    return agent ? mentionLink(paths.get(agent.id)!) : link;
+  });
+  return { text: sent, images: images(text), mentions: [...agents.keys()] };
+}
+
+/** How the transcript will show a prompt: the runtime's `shown_prompt`. */
+export function shownPrompt(text: string, files: string[]): string {
+  const names = files.filter((f) => !text.includes(`](${fileUri(f)})`)).map((f) => `@${baseName(f)}`);
+  return [plainMentions(text), names.join(' ')].filter(Boolean).join('\n\n');
+}
+
+/** `edited`, a message shown with `@name`s, with `original`'s links back over those left intact. */
+export function restoreMentions(edited: string, original: string): string {
+  let out = '';
+  let from = 0;
+  for (const m of mentionsIn(original)) {
+    const name = `@${baseName(m.ref)}`;
+    let at = edited.indexOf(name, from);
+    // `@a.ts` is not in `@a.tsx`.
+    while (at >= 0 && !name.endsWith('/') && /^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(edited.slice(at + name.length))) {
+      at = edited.indexOf(name, at + 1);
+    }
+    if (at < 0) continue;
+    out += edited.slice(from, at) + original.slice(m.start, m.end);
+    from = at + name.length;
+  }
+  return out + edited.slice(from);
+}
+
+/** A copy of an agent's chat, saved for a message that mentioned it. */
+export const isChatCopy = (path: string) => /\/chats\/\d{15,}\/[^/]+$/.test(path);

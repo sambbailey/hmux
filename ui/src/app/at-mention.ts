@@ -19,8 +19,9 @@ export function atQuery(draft: string, caret: number, inside = ''): AtQuery | nu
     if (at > 0 && !/\s/.test(text[at - 1])) continue;
     const query = text.slice(at + 1);
     const typed = inside && query.startsWith(inside) ? query.slice(inside.length) : query;
-    if (/\s/.test(typed)) return null;
-    const rest = draft.slice(caret).search(/\s/);
+    // A link is a mention already made.
+    if (/\s|\[@/.test(typed)) return null;
+    const rest = draft.slice(caret).search(/\s|\[@/);
     return { start: at, end: rest < 0 ? draft.length : caret + rest, query };
   }
   return null;

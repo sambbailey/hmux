@@ -12,6 +12,11 @@ describe('atQuery', () => {
   it('is not an email address, a finished word or text before the @', () => {
     for (const d of ['sam@ex|', '@board |', 'a| @b', 'plain|']) expect(at(d)).toBeNull();
   });
+  it('stops at a mention link and never opens in one', () => {
+    expect(at('see [@a b](file:///a%20b) |')).toBeNull();
+    expect(at('see @[@a](file:///a)|')).toBeNull();
+    expect(at('@bo|[@a b](file:///a%20b)')).toEqual({ start: 0, end: 3, query: 'bo' });
+  });
   it('allows spaces only in a folder the list put there', () => {
     expect(at('@My Files/a|', 'My Files/')?.query).toBe('My Files/a');
     expect(at('@My Files/a b|', 'My Files/')).toBeNull();
