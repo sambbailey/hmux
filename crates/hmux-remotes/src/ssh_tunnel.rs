@@ -415,7 +415,8 @@ mod tests {
     }
 
     fn wait_for(f: impl Fn() -> bool) {
-        let end = std::time::Instant::now() + Duration::from_secs(5);
+        // Waits for what must happen are long: they are there to catch a hang, not load.
+        let end = std::time::Instant::now() + Duration::from_secs(60);
         while !f() {
             assert!(std::time::Instant::now() < end, "timed out");
             std::thread::sleep(Duration::from_millis(2));
@@ -585,7 +586,8 @@ mod tests {
         let ms = Duration::from_millis;
         let t =
             std::thread::spawn(move || supervise(&[], &spawn, &probe, 1, ms(5), ms(5), &st, &sp));
-        let end = std::time::Instant::now() + Duration::from_secs(5);
+        // Waits for what must happen are long: they are there to catch a hang, not load.
+        let end = std::time::Instant::now() + Duration::from_secs(60);
         while *status.lock().unwrap() != Status::Up && !t.is_finished() {
             assert!(std::time::Instant::now() < end, "never up");
             std::thread::sleep(ms(5));

@@ -88,7 +88,9 @@ fn host() -> TestHost {
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
     );
-    let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+    let mut tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+    // A command on a busy Mac can outlast the 10 s the app gives it.
+    tmux.set_timeout(std::time::Duration::from_secs(60));
     let mut store = Store::load(&paths.store).unwrap();
     let ws = store.add_workspace("p", dir.path()).unwrap().0;
     let server = Arc::new(Server { tmux, dir });
@@ -138,7 +140,7 @@ impl TestHost {
         self.server.tmux.live_sessions().unwrap().contains(&session)
     }
     fn recovered(&self) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         while self.state.recovering() {
             assert!(Instant::now() < end, "recovery did not finish");
             std::thread::sleep(Duration::from_millis(20));
@@ -428,7 +430,7 @@ impl Tabs {
         std::fs::read_to_string(&self.prompts).unwrap_or_default()
     }
     fn wait(&self, what: &str, f: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         while !f() {
             assert!(Instant::now() < end, "timed out: {what}: {}", self.sent());
             std::thread::sleep(Duration::from_millis(20));
@@ -653,7 +655,7 @@ fn ended_command(h: &TestHost, line: &str) -> String {
     std::fs::write(dir.join("commands.json"), json.to_string()).unwrap();
     let (id, _) = h.state.run_project_command(&h.ws, "build").unwrap();
     let session = h.state.tmux_session_of(&id.0).unwrap();
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(60);
     while h.server.tmux.exit_status(&session).unwrap().is_none() {
         assert!(Instant::now() < end, "the command did not end");
         std::thread::sleep(Duration::from_millis(20));

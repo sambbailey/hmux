@@ -5,7 +5,8 @@ use std::time::Instant;
 
 mod real;
 
-const PATIENCE: Duration = Duration::from_secs(10);
+// Waits for what must happen are long: they are there to catch a hang, not load.
+const PATIENCE: Duration = Duration::from_secs(60);
 /// The number the tests give a start.
 const RUN: u64 = 7;
 
