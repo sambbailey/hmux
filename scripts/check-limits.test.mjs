@@ -65,7 +65,7 @@ test('a window within a day', (t) => {
   const conf = ['HMUX_CHECKS_NIGHT_START=01:00', 'HMUX_CHECKS_NIGHT_END=05:00'];
   for (const [now, first] of [
     ['00:59', '4 15'],
-    ['01:00', '8 5'],
+    ['01:00', '6 5'],
     ['05:00', '4 15'],
   ]) {
     assert.equal(limits(t, { conf, now }).first, first, now);

@@ -12,7 +12,7 @@ Before writing or changing any UI (Angular components, CSS) or drawing a mock or
 
 ## Tests
 
-Full test runs queue on this machine (one at a time unless its settings file allows more): start a whole suite as `hmux full-run -- <command>`. `npm test`, `scripts/ticket-checks.sh` and `scripts/ci-local.sh` queue by themselves. Targeted tests don't need it.
+Full test runs queue on this machine (one at a time unless its settings file allows more): start a whole suite as `hmux full-run -- <command>`. `npm test`, `scripts/ticket-checks.sh` and `scripts/ci-local.sh` queue by themselves. Targeted tests don't need it. The number of runs and the checks' build jobs and nice level are per machine: `docs/machine-settings.md`.
 
 Ticket agents: run only the tests for what you changed, then submit. Submitting runs the full checks (`scripts/ticket-checks.sh`), so don't run them yourself first. After failed checks, rerun what failed, then submit. Do a full run yourself only if the ticket's acceptance criteria or approved plan ask for one.
 

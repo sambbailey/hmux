@@ -79,7 +79,9 @@ number HMUX_CHECKS_DAY_JOBS 4 1 64
 day_jobs=$value
 number HMUX_CHECKS_DAY_NICE 15 0 19
 day_nice=$value
-number HMUX_CHECKS_NIGHT_JOBS 8 1 64
+# 6: the fewest jobs within 10% of the fastest cold test build on a 12-core Mac
+# (docs/qa/2026-12-30-t46-timings.md).
+number HMUX_CHECKS_NIGHT_JOBS 6 1 64
 night_jobs=$value
 number HMUX_CHECKS_NIGHT_NICE 5 0 19
 night_nice=$value
