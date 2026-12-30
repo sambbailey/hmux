@@ -3040,3 +3040,12 @@ fn an_epic_counts_its_merged_sub_tasks() {
     let sub = all.iter().find(|t| t.id == 2).unwrap();
     assert_eq!((sub.label.as_str(), sub.parent_id), ("T-1.1", Some(1)));
 }
+
+#[test]
+fn board_settings_carry_the_must_ask_note() {
+    let (eng, _wt) = engine(None);
+    for project in [None, Some(P)] {
+        let dto = board_config_get(&eng, project).unwrap();
+        assert_eq!(dto.must_ask_note, hmux_core::must_ask::settings_note());
+    }
+}

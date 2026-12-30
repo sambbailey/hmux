@@ -195,6 +195,7 @@ pub fn review_decisions_block(
     let mut alone = String::new();
     let mut answered = String::new();
     let mut asked: Option<&serde_json::Value> = None;
+    let mut must_asks = false;
     for e in events {
         let p = &e.payload;
         let text = |k: &str| p[k].as_str().unwrap_or_default();
@@ -233,8 +234,15 @@ pub fn review_decisions_block(
                 } else {
                     "The owner"
                 };
+                let head = match q["must_ask_label"].as_str() {
+                    Some(label) => {
+                        must_asks = true;
+                        format!("Must ask ({label})")
+                    }
+                    None => "Asked".to_string(),
+                };
                 answered.push_str(&format!(
-                    "\n- Asked: {}\n",
+                    "\n- {head}: {}\n",
                     q["question"].as_str().unwrap_or_default()
                 ));
                 if let Some(d) = q["detail"].as_str().filter(|d| !d.is_empty()) {
@@ -247,10 +255,13 @@ pub fn review_decisions_block(
     }
     let mut out = String::new();
     if !alone.is_empty() {
-        out.push_str(&format!("\nThe agent settled these without asking the owner, rating each from 1 (routine) to 10 (the owner's call). Accept sound ones. Send back any that changes what the owner approved, or could lose data, spend money or publish something, and was rated too low. Send the ticket back if any of these should have been a 10.\n{alone}"));
+        out.push_str(&format!("\nThe agent settled these without asking the owner, rating each from 1 (routine) to 11 (must ask). Accept sound ones. Send back any that changes what the owner approved, or could lose data, spend money or publish something, and was rated too low. Send the ticket back if any of these should have been an 11.\n{alone}"));
     }
     if !answered.is_empty() {
         out.push_str(&format!("\nThe agent asked these and was answered. The owner's answers override the ticket and the plan where they differ.\n{answered}"));
+        if must_asks {
+            out.push_str("\nIf a must-ask reason does not fit its question, say so in your review; that alone is not a reason to send the ticket back.\n");
+        }
     }
     (!out.is_empty()).then_some(out)
 }
@@ -905,9 +916,43 @@ mod tests {
         };
         let out = review_decisions_block(&[ev], 1, None, false).unwrap();
         assert!(
-            out.contains("Send the ticket back if any of these should have been a 10."),
+            out.contains("Send the ticket back if any of these should have been an 11."),
             "{out}"
         );
+    }
+
+    #[test]
+    fn the_reviewer_sees_why_it_was_a_must_ask() {
+        let label = hmux_core::must_ask::MustAsk::Interrupt.label();
+        let block = |must_ask: Option<&str>| {
+            let ev = |id, kind: &str, payload| EventRow {
+                id,
+                ticket_id: 1,
+                run_id: Some(1),
+                ms: 0,
+                kind: kind.into(),
+                payload,
+            };
+            let events = [
+                ev(
+                    1,
+                    "ask",
+                    serde_json::json!({"question": "quit it?", "level": 11, "must_ask_label": must_ask}),
+                ),
+                ev(2, "answer", serde_json::json!({"answer": "yes"})),
+            ];
+            review_decisions_block(&events, 1, None, false).unwrap()
+        };
+        let with = block(Some(label));
+        assert!(
+            with.contains(&format!("- Must ask ({label}): quit it?")),
+            "{with}"
+        );
+        assert!(with.contains("If a must-ask reason does not fit"), "{with}");
+        let without = block(None);
+        assert!(without.contains("- Asked: quit it?"), "{without}");
+        assert!(!without.contains("must-ask reason"), "{without}");
+        assert!(!without.contains("Must ask"), "{without}");
     }
 
     #[test]

@@ -3438,3 +3438,20 @@ fn an_11_without_a_valid_reason_is_refused() {
         assert_asks(&e, tool, args);
     }
 }
+
+#[test]
+fn an_open_must_ask_carries_its_label() {
+    let label = MustAsk::Network.label();
+    for tool in LEVEL_TOOLS {
+        let Some(e) = rated_env(10, false) else {
+            return;
+        };
+        let args = json!({"level": LEVEL_SCALE, "must_ask_reason": MustAsk::Network.key()});
+        assert_asks(&e, tool, args);
+        assert_eq!(one_ask(&e).must_ask.as_deref(), Some(label), "{tool}");
+        let open = crate::tickets::commands::ticket_open_ask(&e.eng, AGENT)
+            .unwrap()
+            .expect("open ask");
+        assert_eq!(open.must_ask.as_deref(), Some(label), "{tool}");
+    }
+}
