@@ -445,8 +445,7 @@ mod tests {
 
     fn exe(p: &Path, version: &str) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, format!("#!/bin/sh\necho 'opencode v{version}'\n")).unwrap();
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hmux_test_util::write_executable(p, format!("#!/bin/sh\necho 'opencode v{version}'\n"));
     }
 
     #[test]

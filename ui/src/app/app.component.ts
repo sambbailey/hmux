@@ -3098,7 +3098,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const list = this.workspaces();
     const i = list.findIndex((w) => w.id === id);
     if (i < 0) return;
-    const shown = this.workspace()?.id === id;
+    const on = this.workspace();
     this.store.forgetLastAgent(id);
     delete this.boardWas[id];
     if (this.editingWsId() === id) this.editingWsId.set(null);
@@ -3108,7 +3108,8 @@ export class AppComponent implements OnInit, OnDestroy {
     const gone = this.linked.twins().get(id);
     const left = list.filter((w) => w.id !== id && !(gone && w.id === gone.id && this.linked.offline(gone.id)));
     this.workspaces.set(left);
-    if (!shown) return;
+    // What is on screen may be the offline twin that went with it, not the removed id itself.
+    if (!on || left.includes(on)) return;
     // The backend selected the same neighbour when it removed the workspace.
     const next = list.slice(i + 1).find((w) => left.includes(w)) ?? left.at(-1) ?? null;
     this.selectedWorkspaceId.set(next?.id ?? null);

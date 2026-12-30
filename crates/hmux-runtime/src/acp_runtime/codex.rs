@@ -228,10 +228,8 @@ mod tests {
     use super::*;
 
     fn exe(p: &Path, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hmux_test_util::write_executable(p, format!("#!/bin/sh\n{script}\n"));
     }
 
     #[test]

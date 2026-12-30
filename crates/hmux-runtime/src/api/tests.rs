@@ -1494,8 +1494,7 @@ fn git_runs_in_a_new_project_only_once_it_is_trusted() {
     // A repository whose own config names a program for git to run.
     let ran = dir.path().join("ran");
     let hook = dir.path().join("hook.sh");
-    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    hmux_test_util::write_executable(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
     assert!(git(&["config", "core.fsmonitor", hook.to_str().unwrap()]));
     let _ = std::fs::remove_file(&ran);
 
@@ -1873,7 +1872,6 @@ const SIM_ON: &str = "00000000-0000-0000-0000-000000000004";
 
 /// A host whose `simctl` is a script: `SIM` is off until `boot`, `SIM_ON` runs.
 fn sim_host(extra: &str) -> (TestHost, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let h = host();
     let dir = h._dir.path().join("sim");
     std::fs::create_dir(&dir).unwrap();
@@ -1901,8 +1899,7 @@ case "$1" in
 esac
 "#
     );
-    std::fs::write(&ctl, script).unwrap();
-    std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hmux_test_util::write_executable(&ctl, script);
     let path = ctl.clone();
     h.state
         .sims

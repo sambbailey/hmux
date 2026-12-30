@@ -293,7 +293,6 @@ fn parse_devices(json: &str) -> Result<Vec<SimDevice>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     const LIST: &str = include_str!("../tests/fixtures/simctl-devices.json");
     const U: &str = "00000000-0000-0000-0000-000000000002";
@@ -308,12 +307,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("simctl");
         let d = dir.path().display();
-        std::fs::write(
+        hmux_test_util::write_executable(
             &p,
             format!("#!/bin/sh\nD='{d}'\necho \"$*\" >> \"$D/log\"\n{body}\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         Fake {
             ctl: Simctl::at(p),
             dir,

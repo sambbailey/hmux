@@ -2167,13 +2167,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn commit_hook_failure_reports_and_changes_nothing() {
-        use std::os::unix::fs::PermissionsExt;
         let Some(t) = repo() else { return };
         let d = t.path();
         let hook = d.join(".git/hooks/pre-commit");
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        fs::write(&hook, "#!/bin/sh\necho 'lint says no' >&2\nexit 1\n").unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        hmux_test_util::write_executable(&hook, "#!/bin/sh\necho 'lint says no' >&2\nexit 1\n");
         write(d, "a.txt", "changed\n");
         let before = g(d, &["rev-parse", "HEAD"]);
         let e = commit(d, &["a.txt".into()], "msg").unwrap_err();

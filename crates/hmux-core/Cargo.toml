@@ -15,4 +15,5 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true
+hmux-test-util.workspace = true
 regex.workspace = true
