@@ -110,6 +110,23 @@ pub fn ticket_plan_undo(
 }
 
 #[tauri::command(async)]
+pub fn ticket_pick_model(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    tier: hmux_runtime::tickets::ModelTier,
+) -> Result<(), String> {
+    api::ticket_pick_model(
+        &TauriHost(app),
+        api::TicketPickModelArgs {
+            workspace_id,
+            id,
+            tier,
+        },
+    )
+}
+
+#[tauri::command(async)]
 pub fn ticket_update(
     app: AppHandle,
     workspace_id: String,

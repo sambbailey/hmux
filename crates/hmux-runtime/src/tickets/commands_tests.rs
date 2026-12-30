@@ -1585,7 +1585,7 @@ mod plan_steps {
         plan_add_step, plan_add_subtask, plan_remove_step, plan_save_design, plan_save_steps,
         plan_update_step, reset_plan, ticket_pick_model, ticket_plan_undo, StepInput, StepPatch,
     };
-    use crate::tickets::{ModelPick, ModelTier, PickedBy, StepStatus, TicketState};
+    use crate::tickets::{ModelPick, ModelTier, PickedBy, StepStatus, TicketKind, TicketState};
 
     /// A project folder that is a git repo holding `src/a.rs`. A repo, so the
     /// worker a start spawns succeeds: in a plain folder it blocks the ticket at
@@ -1826,6 +1826,55 @@ mod plan_steps {
         )
         .unwrap();
         assert!(!save(Some(sub)).contains("plan_pick_model"));
+    }
+
+    #[test]
+    fn model_pick_is_sent_only_while_it_can_change() {
+        use crate::tickets::commands::{board_state, ticket_detail};
+        let (eng, _wt, _d, id) = setup();
+        let sent = || {
+            let one = ticket_detail(&eng, P, id).unwrap().ticket.model_pick;
+            let listed = board_state(&eng, P)
+                .unwrap()
+                .tickets
+                .into_iter()
+                .find(|t| t.id == id)
+                .unwrap()
+                .model_pick;
+            assert_eq!(one, listed);
+            one
+        };
+        let set = |v: serde_json::Value| {
+            eng.with_db(|db| config::save_override(db, Some(P), &v))
+                .unwrap()
+        };
+        assert_eq!(sent(), None, "advisor off");
+        set(json!({"advisor_enabled": true}));
+        let none = sent().expect("sent without a pick");
+        assert_eq!(
+            (none.tier.as_str(), none.by.clone(), none.reason.as_str()),
+            ("base", None, "")
+        );
+        assert_eq!(none.base, "claude-sonnet-5-5");
+        assert_eq!(none.stronger, "claude-opus-5-5");
+        ticket_pick_model(&eng, P, id, ModelTier::Stronger).unwrap();
+        set_state(&eng, id, TicketState::Backlog, Some(1));
+        let owned = sent().expect("approved and waiting");
+        assert_eq!(
+            (owned.tier.as_str(), owned.by.as_deref()),
+            ("stronger", Some("owner"))
+        );
+        set(json!({"advisor_planner_picks": false}));
+        assert_eq!(sent(), None, "setting off");
+        set(json!({"advisor_planner_picks": true, "advisor_base_model": "claude-opus-5-5"}));
+        assert_eq!(sent(), None, "one model, nothing to pick");
+        set(json!({"advisor_base_model": "claude-sonnet-5-5"}));
+        set_state(&eng, id, TicketState::InProgress, Some(1));
+        assert_eq!(sent(), None, "started");
+        set_state(&eng, id, TicketState::Backlog, None);
+        eng.with_db(|db| db.set_kind(P, id, TicketKind::Epic))
+            .unwrap();
+        assert_eq!(sent(), None, "epic");
     }
 
     #[test]

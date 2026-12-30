@@ -970,6 +970,18 @@ export interface PlanChangeDto {
 export type PlanStage = 'talk' | 'design' | 'plan' | 'approve' | 'approved';
 export type AutoPlanState = 'queued' | 'planning' | 'asking' | 'ready' | 'failed';
 
+/** The model a ticket starts on, sent while the owner can still change it. */
+export interface ModelPickDto {
+  tier: 'base' | 'stronger';
+  /** Null when nobody has picked: it starts on the base model. */
+  by: 'planner' | 'owner' | null;
+  /** The planner's one line. */
+  reason: string;
+  /** The Advisor's base and escalation model ids. */
+  base: string;
+  stronger: string;
+}
+
 export interface TicketDto {
   id: number;
   title: string;
@@ -1053,6 +1065,8 @@ export interface TicketDto {
   autoPlan?: AutoPlanState | null;
   /** What the planner asked, while `autoPlan` is `asking`. */
   autoPlanQuestion?: string | null;
+  /** Absent from an older remote; null once the ticket can't be changed. */
+  modelPick?: ModelPickDto | null;
 }
 export interface BoardDto {
   isGit: boolean;
@@ -2153,6 +2167,9 @@ export class HmuxApi {
     return this.t.call<string>('ticket_plan_open', { workspaceId, id, ...first });
   }
   /** Undo one change the planning chat made (a `plan_edit` or `plan_subtask` event). */
+  ticketPickModel(workspaceId: string, id: number, tier: 'base' | 'stronger'): Promise<void> {
+    return this.t.call<void>('ticket_pick_model', { workspaceId, id, tier });
+  }
   ticketPlanUndo(workspaceId: string, id: number, event: number): Promise<void> {
     return this.t.call<void>('ticket_plan_undo', { workspaceId, id, event });
   }

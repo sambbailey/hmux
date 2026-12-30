@@ -40,7 +40,7 @@ import type {
   BoardConfigDto,
   BoardDto,
   FileChangeDto, TicketCommitsDto,
-  PlanStepDto,
+  ModelPickDto, PlanStepDto,
   TicketDetailDto,
   TicketDto,
   TicketState,
@@ -1858,7 +1858,39 @@ export class MockHmuxApi implements Api {
         after: step(3, "Open a command's PTY as a terminal tab", ['workspace.rs', 'tabs.rs'], [], null),
       },
     });
-    return [talk, design, epic, building];
+    return [talk, design, epic, building, ...this.seedModelPicks(make, step)];
+  }
+  /** Every state of the model line in T-57's mock. */
+  private seedModelPicks(
+    make: (title: string, extra: Partial<TicketDto>) => TicketDto,
+    step: (n: number, title: string, files: string[], newFiles: string[], sub: number | null) => PlanStepDto,
+  ): TicketDto[] {
+    const pick = (tier: 'base' | 'stronger', by: ModelPickDto['by'], reason = ''): ModelPickDto => ({
+      tier, by, reason, base: 'claude-sonnet-5-5', stronger: 'claude-opus-5-5',
+    });
+    const planned = (id: number, title: string, modelPick: ModelPickDto, extra: Partial<TicketDto> = {}) => make(title, {
+      id, planStage: 'approve', design: 'A merge cut off by a restart is picked up again.',
+      plan: [step(1, 'Test a merge cut off by a restart', ['tickets/reconcile.rs'], [], null), step(2, 'Pick the merge up again', ['tickets/merge.rs'], [], null)],
+      modelPick, ...extra,
+    });
+    const why = 'Changes merging and what happens after a restart.';
+    const split = make('Save drafts on the server', {
+      id: 70, kind: 'epic', planStage: 'approve', design: 'Drafts are saved as they are typed.', subtaskIds: [71, 72],
+      plan: [step(1, 'Add the drafts table', ['db.rs'], [], 71), step(2, 'Show the time under the title', ['draft.component.ts'], [], 72)],
+    });
+    const part = (id: number, n: number, title: string, modelPick: ModelPickDto) =>
+      make(title, { id, parentId: 70, subtaskIndex: n, modelPick });
+    return [
+      planned(64, 'Retry a merge after a restart', pick('stronger', 'planner', why)),
+      planned(65, 'Rename the export button', pick('stronger', 'owner')),
+      planned(66, 'Tidy the settings copy', pick('base', null)),
+      planned(67, 'Resume merges when hmux reopens', pick('stronger', 'planner', why), {
+        planStage: 'approved', planApprovedMs: Date.now() - 600_000,
+      }),
+      split,
+      part(71, 1, 'Save the draft on the server', pick('stronger', 'planner', 'Adds a migration to saved data.')),
+      part(72, 2, 'Show when it was saved', pick('base', 'planner', 'One line of text in one place.')),
+    ];
   }
   private ticketOf(ws: string, id: number): TicketDto {
     const t = this.boardOf(ws).find((x) => x.id === id);
@@ -1935,6 +1967,12 @@ export class MockHmuxApi implements Api {
     });
     this.acpSet(agent.id, { type: 'ready' });
     return agent.id;
+  }
+  async ticketPickModel(workspaceId: string, id: number, tier: 'base' | 'stronger'): Promise<void> {
+    const t = this.ticketOf(workspaceId, id);
+    if (t.state !== 'backlog' || !t.modelPick) throw `T-${id} has already started`;
+    t.modelPick = { ...t.modelPick, tier, by: 'owner', reason: '' };
+    this.boardChanged(workspaceId);
   }
   async ticketPlanUndo(_workspaceId: string, _id: number, _event: number): Promise<void> {}
   async ticketPlanApprove(workspaceId: string, id: number): Promise<string | null> {

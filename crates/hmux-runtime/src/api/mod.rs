@@ -241,6 +241,7 @@ rpc_commands! {
     ticket_update(TicketUpdateArgs) => ticket_update;
     ticket_plan_open(TicketPlanOpenArgs) => ticket_plan_open;
     ticket_plan_undo(TicketPlanUndoArgs) => ticket_plan_undo;
+    ticket_pick_model(TicketPickModelArgs) => ticket_pick_model;
     ticket_plan_approve(TicketArgs) => ticket_plan_approve;
     ticket_reorder(TicketReorderArgs) => ticket_reorder;
     ticket_start(TicketArgs) => ticket_start;
