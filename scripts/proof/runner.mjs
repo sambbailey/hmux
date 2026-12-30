@@ -47,6 +47,7 @@ async function measure(page, base) {
   const tokens = new Set();
   const still = await page.addStyleTag({ content: STILL });
   const pictured = new Set();
+  const chosen = page.viewportSize();
   const settle = async (width, theme) => {
     await page.setViewportSize({ width, height: HEIGHT });
     await page.emulateMedia({ colorScheme: theme });
@@ -75,7 +76,7 @@ async function measure(page, base) {
   }
   await still.evaluate((el) => el.remove());
   await page.emulateMedia({ colorScheme: null });
-  await page.setViewportSize({ width: largest, height: HEIGHT });
+  await page.setViewportSize(chosen);
   return { layout, styles: { used: [...used.values()], tokens: [...tokens] } };
 }
 

@@ -72,3 +72,16 @@ test('a command script passes on exit 0 and keeps its output', async () => {
   assert.match(bad.error, /exit 3/);
   assert.match(slow.error, /timed out/);
 });
+
+test('a screen leaves the window at the size the script chose', { skip }, async () => {
+  const { s } = await one(
+    `
+    await page.setViewportSize({ width: 700, height: 800 });
+    await screen('Narrow');
+    const { width, height } = page.viewportSize();
+    expect(width === 700 && height === 800, 'still 700 by 800, got ' + width + ' by ' + height);
+  `,
+    { measure: true, sizes: [375, 1280] },
+  );
+  assert.equal(s.ok, true, s.error);
+});
