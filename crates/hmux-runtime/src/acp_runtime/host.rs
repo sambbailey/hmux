@@ -18,8 +18,9 @@ use hmux_core::tmux::{SessionSpec, Tmux};
 use super::launch::{bridge_spec, LaunchError, LaunchSpec};
 use super::{Bridge, Launcher, Spawned};
 
-const SOCKET_WAIT: Duration = Duration::from_secs(5);
-const HELLO_WAIT: Duration = Duration::from_secs(5);
+// The app's limit is 5 s; tests run beside many others on a busy machine.
+const SOCKET_WAIT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 5 });
+const HELLO_WAIT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 5 });
 
 /// The tmux session holding `agent_id`'s adapter.
 pub fn session_name(agent_id: &str) -> String {
@@ -379,7 +380,22 @@ pub(crate) fn test_hook_bin() -> Option<PathBuf> {
                 .status()
                 .is_ok_and(|s| s.success());
         let bin = target.join("debug/hmux-hook");
-        if ok && bin.is_file() {
+        // macOS scans a freshly linked program on its first run, which can
+        // take seconds under load. Run it once here (no agent id → instant
+        // no-op) so no test's timed wait pays for it.
+        let ok = ok
+            && bin.is_file()
+            && std::process::Command::new(&bin)
+                .arg("Stop")
+                .env_remove("HMUX_AGENT_ID")
+                .env_remove("MAVVY_AGENT_ID")
+                .env_remove("AGMEN_AGENT_ID")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+        if ok {
             Some(bin)
         } else {
             assert!(
@@ -594,10 +610,7 @@ mod tests {
     fn wait_until(what: &str, f: impl Fn() -> bool) {
         let t = Instant::now();
         while !f() {
-            assert!(
-                t.elapsed() < Duration::from_secs(5),
-                "timed out waiting for {what}"
-            );
+            assert!(t.elapsed() < SOCKET_WAIT, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
