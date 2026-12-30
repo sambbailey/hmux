@@ -1,0 +1,9 @@
+#!/bin/sh
+# A stand-in for Claude Code: enough for hmux to count Claude as installed and
+# signed in. It talks to nobody. Every call is noted in $HOME/claude-calls.log.
+echo "$*" >> "$HOME/claude-calls.log"
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","email":"proof@example.invalid","orgName":"Proof","subscriptionType":"max"}' ;;
+  "--version ") echo '2.1.0 (Claude Code stand-in)' ;;
+  *) echo "claude stand-in: no answer for: $*" >&2; exit 1 ;;
+esac
