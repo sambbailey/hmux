@@ -89,8 +89,10 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
         <h3 class="sec-title">Agent summary</h3>
         @if (summary(); as s) {
           <div class="summary">{{ s }}</div>
-        } @else {
+        } @else if (detail()) {
           <div class="summary muted">No summary from the agent.</div>
+        } @else if (!detailError()) {
+          <div class="summary muted">Loading…</div>
         }
       </section>
       @if (check(); as c) {
@@ -127,7 +129,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
           <hmx-ticket-commits class="commit-list" [compact]="true" [workspaceId]="workspaceId()" [ticketId]="ticket().id" [branch]="ticket().branch" [version]="ticket().updatedMs" />
         }
         @if (files(); as fs) {
-          @if (!fs.length && !loadError()) {
+          @if (!fs.length && !changesError()) {
             <div class="muted">No changes.</div>
           }
           @if (fs.length) {
@@ -215,7 +217,9 @@ export class ReviewDrawerComponent {
   protected readonly isBusy = isBusy;
   protected readonly sentBackLine = SENT_BACK_LINE;
   protected readonly waiting = computed(() => waitsForSlot(this.ticket()));
-  protected readonly loadError = signal('');
+  protected readonly detailError = signal('');
+  protected readonly changesError = signal('');
+  protected readonly loadError = computed(() => this.detailError() || this.changesError());
   protected readonly actionError = signal('');
   protected readonly checkText = checkSummary;
   protected readonly conflicts = computed(() => this.ticket().baseConflicts ?? []);
@@ -249,29 +253,40 @@ export class ReviewDrawerComponent {
     this.since.set(v);
   }
 
+  /** The details and the diff load side by side: a big diff must not hold back the summary. */
   private async load(t: TicketDto, since: boolean): Promise<void> {
     const seq = ++this.seq;
+    const current = () => this.alive && seq === this.seq;
+    await Promise.all([this.loadDetail(t, current), this.loadChanges(t, since, current)]);
+  }
+
+  private async loadDetail(t: TicketDto, current: () => boolean): Promise<void> {
     try {
-      const [d, changes] = await Promise.all([
-        this.api.ticketDetail(this.workspaceId(), t.id),
-        this.api.ticketChanges(this.workspaceId(), t.id, since),
-      ]);
-      if (!this.alive || seq !== this.seq) return;
+      const d = await this.api.ticketDetail(this.workspaceId(), t.id);
+      if (!current()) return;
       this.detail.set(d);
+      this.detailError.set('');
       void this.api.ticketCommits(this.workspaceId(), t.id).then(
-        (c) => this.alive && seq === this.seq && this.commitCount.set(c.commits.length),
+        (c) => current() && this.commitCount.set(c.commits.length),
         () => {},
       );
-      this.files.set(changes.map((f) => ({ path: f.path, status: f.status, rows: fileRows(f) })));
-      this.loadError.set('');
     } catch (e) {
-      if (this.alive && seq === this.seq) {
-        this.loadError.set(errText(e));
-        this.files.update((f) => f ?? []);
-      }
+      if (current()) this.detailError.set(errText(e));
     }
   }
 
+  private async loadChanges(t: TicketDto, since: boolean, current: () => boolean): Promise<void> {
+    try {
+      const changes = await this.api.ticketChanges(this.workspaceId(), t.id, since);
+      if (!current()) return;
+      this.files.set(changes.map((f) => ({ path: f.path, status: f.status, rows: fileRows(f) })));
+      this.changesError.set('');
+    } catch (e) {
+      if (!current()) return;
+      this.changesError.set(errText(e));
+      this.files.update((f) => f ?? []);
+    }
+  }
 
   protected onEscape(e: Event): void {
     e.stopPropagation();

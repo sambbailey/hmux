@@ -144,6 +144,26 @@ describe('ReviewDrawerComponent', () => {
     expect(el.textContent).toContain('No summary from the agent.');
   });
 
+  it('shows the summary and checks while the diff still loads', async () => {
+    let done!: (c: FileChangeDto[]) => void;
+    const ticketChanges = vi.fn(() => new Promise<FileChangeDto[]>((r) => (done = r)));
+    const { el, f } = await setup(ticket(), { ticketChanges });
+    expect(el.querySelector('.summary')!.textContent).toContain('Did the thing');
+    expect(el.querySelector('.check')).toBeTruthy();
+    expect(el.textContent).toContain('Loading…');
+    expect(el.querySelector('hmx-file-diffs')).toBeNull();
+    done(CHANGES);
+    await settle(f);
+    expect(el.querySelector('hmx-file-diffs')).toBeTruthy();
+    expect(el.textContent).not.toContain('Loading…');
+  });
+
+  it('does not claim there is no summary before the details load', async () => {
+    const { el } = await setup(ticket(), { ticketDetail: vi.fn(() => new Promise(() => {})) });
+    expect(el.querySelector('.summary')!.textContent).toBe('Loading…');
+    expect(el.querySelector('hmx-file-diffs')).toBeTruthy();
+  });
+
   it('since-last-review toggles request', async () => {
     const { f, el, api } = await setup(ticket());
     expect(api.ticketChanges).toHaveBeenLastCalledWith('w1', 4, false);
