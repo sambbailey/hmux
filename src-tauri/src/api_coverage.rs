@@ -80,6 +80,8 @@ mod tests {
         "answer_open_question",
         "open_tickets",
         "link_info",
+        "link_identity",
+        "link_identity_fill",
         "link_remove",
         "link_options",
         "link_set",
