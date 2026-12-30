@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -17,7 +18,7 @@ use anyhow::{anyhow, Result};
 use super::combine::{self, Clash, ClashWhy, Combined, LandId};
 use super::config::MergeStyle;
 
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use crate::acp_runtime::worktree::git;
 
@@ -173,27 +174,88 @@ pub struct FileChange {
     pub new: Option<String>,
 }
 
+#[derive(Clone)]
 enum Blob {
     Absent,
     Text(String),
     Skipped,
 }
 
-fn blob(repo: &Path, r: &str, path: &str) -> Blob {
-    let spec = format!("{r}:{path}");
-    let Ok(size) = git(repo, &["cat-file", "-s", &spec]) else {
-        return Blob::Absent;
-    };
-    if size.parse::<usize>().map(|n| n > MAX_BLOB).unwrap_or(true) {
-        return Blob::Skipped;
+/// Run `git -C repo <args>` with one object id per line on stdin.
+fn cat_file(repo: &Path, mode: &str, oids: &[&str]) -> Result<Vec<u8>> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["cat-file", mode])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
+    let mut input = oids.join("\n");
+    input.push('\n');
+    // Written from its own thread: git answers while it reads, so writing
+    // everything first can fill both pipes and hang.
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let o = child.wait_with_output()?;
+    let written = writer.join();
+    if !o.status.success() {
+        return Err(anyhow!("git cat-file failed: {}", stderr_of(&o)));
     }
-    match raw(repo, &["show", &spec]) {
-        Ok(o) if o.status.success() => match String::from_utf8(o.stdout) {
-            Ok(t) if !t.contains('\0') => Blob::Text(t),
+    written.map_err(|_| anyhow!("git cat-file input failed"))??;
+    Ok(o.stdout)
+}
+
+/// Contents of many blobs by object id, in two git calls however many there
+/// are: sizes first, so a blob over [`MAX_BLOB`] is never read. Ids missing
+/// from the result are not in the repo.
+fn blobs(repo: &Path, oids: &[&str]) -> Result<HashMap<String, Blob>> {
+    let mut out = HashMap::new();
+    if oids.is_empty() {
+        return Ok(out);
+    }
+    let sizes = cat_file(repo, "--batch-check=%(objectname) %(objectsize)", oids)?;
+    let mut wanted = Vec::new();
+    for line in String::from_utf8_lossy(&sizes).lines() {
+        // A missing object answers `<oid> missing`.
+        let Some((oid, size)) = line.split_once(' ') else {
+            continue;
+        };
+        match size.parse::<usize>() {
+            Ok(n) if n > MAX_BLOB => {
+                out.insert(oid.to_string(), Blob::Skipped);
+            }
+            Ok(_) => wanted.push(oid.to_string()),
+            Err(_) => {}
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(out);
+    }
+    let ids: Vec<&str> = wanted.iter().map(String::as_str).collect();
+    let data = cat_file(repo, "--batch=%(objectname) %(objectsize)", &ids)?;
+    let malformed = || anyhow!("malformed git cat-file output");
+    // Each answer: `<oid> <size>\n<contents>\n`.
+    let mut rest = data.as_slice();
+    while !rest.is_empty() {
+        let eol = rest
+            .iter()
+            .position(|b| *b == b'\n')
+            .ok_or_else(malformed)?;
+        let head = std::str::from_utf8(&rest[..eol])?;
+        let (oid, size) = head.split_once(' ').ok_or_else(malformed)?;
+        let size: usize = size.parse().map_err(|_| malformed())?;
+        let start = eol + 1;
+        let body = rest.get(start..start + size).ok_or_else(malformed)?;
+        let blob = match std::str::from_utf8(body) {
+            Ok(t) if !t.contains('\0') => Blob::Text(t.to_string()),
             _ => Blob::Skipped,
-        },
-        _ => Blob::Absent,
+        };
+        out.insert(oid.to_string(), blob);
+        rest = rest.get(start + size + 1..).ok_or_else(malformed)?;
     }
+    Ok(out)
 }
 
 fn text_of(b: Blob) -> Option<String> {
@@ -204,49 +266,75 @@ fn text_of(b: Blob) -> Option<String> {
 }
 
 /// Files changed between `from` and `to` (two-dot), with both sides' text.
+/// Takes the same few git calls for one file or hundreds.
 pub fn changes(repo: &Path, from: &str, to: &str) -> Result<Vec<FileChange>> {
-    let o = raw(repo, &["diff", "--name-status", "-M", "-z", from, to])?;
+    let o = raw(
+        repo,
+        &["diff", "--raw", "--no-abbrev", "-M", "-z", from, to],
+    )?;
     if !o.status.success() {
         return Err(anyhow!("git diff failed: {}", stderr_of(&o)));
     }
-    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    let text = String::from_utf8_lossy(&o.stdout);
     let mut parts = text.split('\0').filter(|s| !s.is_empty());
     let malformed = || anyhow!("malformed diff output");
-    let mut out = Vec::new();
-    while let Some(code) = parts.next() {
-        let first = code.chars().next().unwrap_or('M');
-        let (old_path, path) = if matches!(first, 'R' | 'C') {
-            let old = parts.next().ok_or_else(malformed)?;
-            (Some(old), parts.next().ok_or_else(malformed)?)
-        } else {
-            (None, parts.next().ok_or_else(malformed)?)
+    struct Entry<'a> {
+        path: &'a str,
+        status: char,
+        old: Option<&'a str>,
+        new: Option<&'a str>,
+    }
+    let mut entries = Vec::new();
+    // `:<old mode> <new mode> <old id> <new id> <status>`, then the path (old
+    // and new path for a rename or copy).
+    while let Some(meta) = parts.next() {
+        let f: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+        let &[_, _, old, new, code] = f.as_slice() else {
+            return Err(malformed());
         };
+        let first = code.chars().next().unwrap_or('M');
+        if matches!(first, 'R' | 'C') {
+            parts.next().ok_or_else(malformed)?;
+        }
+        let path = parts.next().ok_or_else(malformed)?;
         let status = match first {
             'A' | 'C' => 'A',
             'D' => 'D',
             'R' => 'R',
             _ => 'M',
         };
-        let old = match status {
-            'A' => Blob::Absent,
-            _ => blob(repo, from, old_path.unwrap_or(path)),
-        };
-        let new = match status {
-            'D' => Blob::Absent,
-            _ => blob(repo, to, path),
-        };
-        let (old, new) = match (old, new) {
-            (Blob::Skipped, _) | (_, Blob::Skipped) => (None, None),
-            (o, n) => (text_of(o), text_of(n)),
-        };
-        out.push(FileChange {
-            path: path.to_string(),
+        entries.push(Entry {
+            path,
             status,
-            old,
-            new,
+            old: (status != 'A').then_some(old),
+            new: (status != 'D').then_some(new),
         });
     }
-    Ok(out)
+    let oids: Vec<&str> = entries
+        .iter()
+        .flat_map(|e| [e.old, e.new])
+        .flatten()
+        .collect();
+    let found = blobs(repo, &oids)?;
+    let side = |oid: Option<&str>| {
+        oid.and_then(|o| found.get(o).cloned())
+            .unwrap_or(Blob::Absent)
+    };
+    Ok(entries
+        .iter()
+        .map(|e| {
+            let (old, new) = match (side(e.old), side(e.new)) {
+                (Blob::Skipped, _) | (_, Blob::Skipped) => (None, None),
+                (o, n) => (text_of(o), text_of(n)),
+            };
+            FileChange {
+                path: e.path.to_string(),
+                status: e.status,
+                old,
+                new,
+            }
+        })
+        .collect())
 }
 
 /// `(files changed, insertions, deletions)` between `from` and `to`.
@@ -1315,6 +1403,47 @@ mod tests {
         assert_eq!((big.status, &big.old, &big.new), ('M', &None, &None));
         let (files, add, del) = diff_stat(d.path(), &from, "HEAD").unwrap();
         assert_eq!((files, add, del), (2, 1, 1));
+    }
+
+    /// Enough files that both pipes to git fill up, plus contents that could
+    /// throw off reading the answers: empty, no final newline, the same text
+    /// twice, and a path with a newline.
+    #[test]
+    fn changes_reads_thousands_of_files() {
+        let Some(d) = init() else { return };
+        let from = rev(d.path(), "HEAD").unwrap();
+        for i in 0..2000 {
+            write(
+                d.path(),
+                &format!("f{i}.txt"),
+                &format!("file {i}\n").repeat(20),
+            );
+        }
+        write(d.path(), "empty.txt", "");
+        write(d.path(), "no-eol.txt", "x\ny");
+        write(d.path(), "same1.txt", "same\n");
+        write(d.path(), "same2.txt", "same\n");
+        write(d.path(), "odd\nname.txt", "odd\n");
+        run(d.path(), &["add", "-A"]);
+        run(d.path(), &["commit", "-q", "-m", "many"]);
+        let ch = changes(d.path(), &from, "HEAD").unwrap();
+        assert_eq!(ch.len(), 2005);
+        let new = |p: &str| {
+            ch.iter()
+                .find(|c| c.path == p)
+                .unwrap()
+                .new
+                .clone()
+                .unwrap()
+        };
+        for i in [0, 999, 1999] {
+            assert_eq!(new(&format!("f{i}.txt")), format!("file {i}\n").repeat(20));
+        }
+        assert_eq!(new("empty.txt"), "");
+        assert_eq!(new("no-eol.txt"), "x\ny");
+        assert_eq!(new("same1.txt"), "same\n");
+        assert_eq!(new("same2.txt"), "same\n");
+        assert_eq!(new("odd\nname.txt"), "odd\n");
     }
 
     #[test]
