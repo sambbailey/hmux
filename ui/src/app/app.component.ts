@@ -3093,7 +3093,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** Remove a workspace; if it was on screen, show the next (else previous, else first-run). */
+  /** Remove a workspace; if it (or a twin dropped with it) was on screen, show the next (else previous, else first-run). */
   private dropWorkspace(id: string): void {
     const list = this.workspaces();
     const i = list.findIndex((w) => w.id === id);
