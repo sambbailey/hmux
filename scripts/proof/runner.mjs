@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const HEIGHT = 900;
 const LIMIT_MS = 120_000;
@@ -19,6 +20,64 @@ const largest = Math.max(...sizes);
 fs.mkdirSync(job.out, { recursive: true });
 
 const result = { sandbox: true, scripts: [], screens: [] };
+
+const beside = (name) => fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), name), 'utf8');
+const rules = job.measure ? { layout: beside('layout.js'), styles: beside('styles.js') } : null;
+
+const SHOTS_PER_SCREEN = 10;
+const THEMES = ['light', 'dark'];
+const STILL = '*, *::before, *::after { animation: none !important; transition: none !important; }';
+
+/** A picture of the page with `box` outlined. */
+async function outlined(page, box, file) {
+  const mark = await page.evaluateHandle((b) => {
+    const el = document.createElement('div');
+    el.style.cssText = `position:absolute;left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px;outline:2px solid #ff2d55;pointer-events:none;z-index:2147483647`;
+    document.documentElement.appendChild(el);
+    return el;
+  }, box);
+  await page.screenshot({ path: path.join(job.out, file), fullPage: true });
+  await mark.evaluate((el) => el.remove());
+}
+
+/** The layout rules at every size in light and dark, then the style values. */
+async function measure(page, base) {
+  const layout = [];
+  const used = new Map();
+  const tokens = new Set();
+  const still = await page.addStyleTag({ content: STILL });
+  const pictured = new Set();
+  const settle = async (width, theme) => {
+    await page.setViewportSize({ width, height: HEIGHT });
+    await page.emulateMedia({ colorScheme: theme });
+    await page.waitForTimeout(300);
+  };
+  for (const size of sizes) {
+    for (const theme of THEMES) {
+      await settle(size, theme);
+      for (const f of await page.evaluate(rules.layout)) {
+        let shot = null;
+        const key = `${f.rule} ${f.selector}`;
+        if (!pictured.has(key) && pictured.size < SHOTS_PER_SCREEN) {
+          pictured.add(key);
+          shot = `${base}-${pictured.size}-${f.rule}-${size}-${theme}.png`;
+          await outlined(page, f.box, shot);
+        }
+        layout.push({ size, theme, ...f, shot });
+      }
+    }
+  }
+  for (const theme of THEMES) {
+    await settle(largest, theme);
+    const found = await page.evaluate(rules.styles);
+    for (const u of found.used) used.set(`${u.prop} ${u.value}`, used.get(`${u.prop} ${u.value}`) ?? u);
+    for (const t of found.tokens) tokens.add(t);
+  }
+  await still.evaluate((el) => el.remove());
+  await page.emulateMedia({ colorScheme: null });
+  await page.setViewportSize({ width: largest, height: HEIGHT });
+  return { layout, styles: { used: [...used.values()], tokens: [...tokens] } };
+}
 
 const slug = (text) =>
   String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'screen';
@@ -92,7 +151,8 @@ async function browserScript(browser, script, record) {
       const file = `${script.id.replace(/[^\w-]/g, '-')}-${shots}-${slug(name)}.png`;
       await page.screenshot({ path: path.join(job.out, file), fullPage: true });
       record.shots.push(file);
-      result.screens.push({ name: String(name), script: script.id, layout: [], styles: null });
+      const found = rules ? await measure(page, file.slice(0, -4)) : { layout: [], styles: null };
+      result.screens.push({ name: String(name), script: script.id, ...found });
     };
     const AsyncFunction = (async () => {}).constructor;
     const body = new AsyncFunction('page', 'expect', 'screen', 'reload', 'url', script.body);
