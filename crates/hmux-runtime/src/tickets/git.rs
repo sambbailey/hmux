@@ -281,10 +281,24 @@ pub fn add_detached(repo: &Path, dir: &Path, sha: &str) -> Result<()> {
 /// Drop a checkout made by [`add_detached`], with whatever was done to it.
 pub fn drop_detached(repo: &Path, dir: &Path) {
     let path = dir.to_string_lossy();
-    let _ = raw(repo, &["worktree", "remove", "--force", &path]);
+    let _ = raw(repo, &["worktree", "remove", "--force", "--force", &path]);
     if dir.exists() {
         let _ = std::fs::remove_dir_all(dir);
         let _ = raw(repo, &["worktree", "prune"]);
+    }
+}
+
+/// [`drop_detached`] for a checkout whose repository the caller does not know.
+pub fn drop_found(dir: &Path) {
+    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    match raw(dir, &common) {
+        Ok(o) if o.status.success() => {
+            let repo = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+            drop_detached(&repo, dir);
+        }
+        _ => {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 

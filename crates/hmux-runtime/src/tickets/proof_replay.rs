@@ -287,6 +287,15 @@ impl Drop for Copy {
     }
 }
 
+/// A build of the ticket's version, gone when this is.
+struct BuildDir(PathBuf);
+
+impl Drop for BuildDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn take_turn(ctx: &ReplayCtx, what: &str) -> Result<Slot, CouldNotRun> {
     (ctx.turn)(what).ok_or_else(|| CouldNotRun("the run was stopped".into()))
 }
@@ -419,6 +428,8 @@ fn run_ticket(ctx: &ReplayCtx, sub: &Submission) -> Result<JobResult, Trouble> {
     } else {
         ctx.run_dir.join("build")
     };
+    // Dropped however the run ends.
+    let _built = BuildDir(ctx.run_dir.join("build"));
     build(ctx, &cwd, &out)?;
     let version = Version { cwd, out };
     let mut result = run_in_env(ctx, &version, sub.scripts.clone(), ctx.run_dir)?;
@@ -440,9 +451,6 @@ fn run_ticket(ctx: &ReplayCtx, sub: &Submission) -> Result<JobResult, Trouble> {
         result.screens.retain(|s| !failed.contains(&s.script));
         result.scripts.extend(second.scripts);
         result.screens.extend(second.screens);
-    }
-    if ctx.run_dir.join("build").exists() {
-        let _ = fs::remove_dir_all(ctx.run_dir.join("build"));
     }
     Ok(result)
 }

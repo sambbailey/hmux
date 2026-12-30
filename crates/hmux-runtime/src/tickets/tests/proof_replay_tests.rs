@@ -519,3 +519,22 @@ fn a_screen_no_script_measured_is_said() {
     let note = "No script measured the screen “Settings”, named for app.js.";
     assert!(r.notes.iter().any(|n| n == note), "{:?}", r.notes);
 }
+
+struct NoBrowser;
+
+impl Runner for NoBrowser {
+    fn run(&self, _: &Job) -> Result<JobResult, String> {
+        Err("no browser".into())
+    }
+}
+
+#[test]
+fn a_run_that_could_not_finish_keeps_no_build() {
+    let f = fixture();
+    let cfg = BoardConfig {
+        proof_build_command: "touch $HMUX_PROOF_OUT/built".into(),
+        ..Default::default()
+    };
+    assert!(run_with(&f, &cfg, &submission(), &NoBrowser).is_err());
+    assert!(!f.tmp.path().join("proofs/T-1/1/build").exists());
+}

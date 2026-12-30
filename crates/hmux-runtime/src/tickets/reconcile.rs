@@ -30,6 +30,7 @@ impl TicketEngine {
     /// Reconcile every project's tickets once at startup, then schedule.
     pub fn reconcile_all(&self) {
         super::proof_agent::sweep_pictures(&self.host().proofs_root(), SystemTime::now());
+        self.sweep_left_over_runs();
         let projects = match self.with_db(|db| db.projects()) {
             Ok(p) => p,
             Err(e) => {

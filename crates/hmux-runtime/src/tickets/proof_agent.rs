@@ -159,15 +159,32 @@ fn status_of(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Every `env` folder a ticket's runs left, so a leftover app can be stopped.
-fn env_dirs(ticket_dir: &Path) -> Vec<PathBuf> {
-    let Ok(runs) = fs::read_dir(ticket_dir) else {
-        return Vec::new();
-    };
-    runs.flatten()
-        .flat_map(|r| [r.path().join("env"), r.path().join("agent/env")])
-        .filter(|d| d.join("env.json").is_file())
+/// The folders in `dir`.
+fn folders(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
         .collect()
+}
+
+/// End what a killed run left: its app, its copies of the repository and its
+/// builds. The app goes first, as its stop command may read the build.
+fn clear_run(run: &Path) {
+    let envs = folders(run).into_iter().map(|d| d.join("env"));
+    for dir in envs.chain([run.join("env")]) {
+        if dir.join("env.json").is_file() {
+            proof_env::stop_left_over(&dir);
+        }
+    }
+    if run.join("broken").exists() {
+        git::drop_found(&run.join("broken"));
+    }
+    for name in ["build", "agent"] {
+        let _ = fs::remove_dir_all(run.join(name));
+    }
 }
 
 /// Delete pictures older than 30 days under `root`; reports stay.
@@ -966,6 +983,32 @@ impl TicketEngine {
         })
     }
 
+    /// Clear every run folder of what a kill left, whatever became of its
+    /// ticket. Only for start-up: the data folder's lock keeps other hmuxes
+    /// out of it, and a live session's run is left alone.
+    pub(super) fn sweep_left_over_runs(&self) {
+        let live: Vec<PathBuf> = lock(&self.inner.proofs)
+            .values()
+            .map(|s| s.run_dir.clone())
+            .collect();
+        for project in folders(&self.host().proofs_root()) {
+            for dir in folders(&project) {
+                let name = dir.file_name().unwrap_or_default().to_string_lossy();
+                if name.starts_with("base-") {
+                    if dir.join("src").exists() {
+                        git::drop_found(&dir.join("src"));
+                    }
+                    continue;
+                }
+                for run in folders(&dir) {
+                    if !live.contains(&run) {
+                        clear_run(&run);
+                    }
+                }
+            }
+        }
+    }
+
     /// Release the ticket's Proof agent: its app, its tab and the turn.
     pub(super) fn stop_proof(&self, project: &str, id: u32) {
         let session = lock(&self.inner.proofs).remove(&(project.to_string(), id));
@@ -1003,6 +1046,7 @@ impl TicketEngine {
                     eventlog::log(format!("proof app not stopped: {left}"));
                 }
                 lock(&s.turn).take();
+                let _ = fs::remove_dir_all(s.run_dir.join("agent"));
             }
             if let Some(a) = agent {
                 eng.host().archive_tab(&a);
@@ -1056,14 +1100,6 @@ impl TicketEngine {
     pub(super) fn reconcile_proving(&self, project: &str, id: u32, run: &Run) {
         if lock(&self.inner.proofs).contains_key(&(project.to_string(), id)) {
             return;
-        }
-        let ticket_dir = self
-            .host()
-            .proofs_root()
-            .join(screenshots::safe_component(project))
-            .join(format!("T-{id}"));
-        for dir in env_dirs(&ticket_dir) {
-            proof_env::stop_left_over(&dir);
         }
         if let Some(a) = run.proof_agent_id.as_deref().filter(|a| *a != STARTING) {
             self.host().archive_tab(a);

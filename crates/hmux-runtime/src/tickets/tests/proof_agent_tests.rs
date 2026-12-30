@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::tickets::proof_agent::sweep_pictures;
+use crate::tickets::proof_env;
 use crate::tickets::proof_replay::{Job, JobResult, Runner, ScriptResult};
 
 /// Scripts pass in `proof_try` and on the ticket, and fail on the base; a body
@@ -495,4 +496,63 @@ fn an_unnamed_script_that_passed_for_the_agent_only_is_returned() {
     let out = call(&e, &a, "proof_submit", sub).unwrap();
     assert!(out.starts_with("Not stored"), "{out}");
     assert!(out.contains("script `screens` failed"), "{out}");
+}
+
+/// The folder of the ticket's one proof run.
+fn run_dir(e: &Env) -> std::path::PathBuf {
+    let ticket = e.host.worktree_root.join(".proofs").join(P).join("T-1");
+    let mut runs = std::fs::read_dir(&ticket).unwrap().flatten();
+    runs.next().unwrap().path()
+}
+
+/// What `git worktree list` says about the project.
+fn worktrees(e: &Env) -> String {
+    let out = std::process::Command::new("git")
+        .args(["worktree", "list"])
+        .current_dir(&e.repo_path)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn a_restart_ends_the_app_and_copies_a_killed_replay_left() {
+    let Some(e) = proved_and_merging(Arc::new(Scripts)) else {
+        return;
+    };
+    let run = run_dir(&e);
+    let base = run.parent().unwrap().parent().unwrap().join("base-old");
+    for copy in [run.join("broken"), base.join("src")] {
+        let path = copy.to_str().unwrap().to_string();
+        run_git(&e.repo_path, &["worktree", "add", "-q", "--detach", &path]);
+    }
+    for dir in ["build", "agent/build"] {
+        std::fs::create_dir_all(run.join(dir)).unwrap();
+    }
+    let serve =
+        "printf '{\"url\":\"http://127.0.0.1:%s/\"}' $HMUX_PROOF_PORT > $HMUX_PROOF_READY\n\
+                 exec python3 -m http.server $HMUX_PROOF_PORT --bind 127.0.0.1";
+    let env = proof_env::start(serve, &run.join("build"), &run.join("env"), "").unwrap();
+    let (port, waiter) = env.abandon();
+
+    e.eng.reconcile_all();
+
+    wait_until("the app to end", || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+    });
+    waiter.join().unwrap();
+    wait_until("the merge", || state(&e, 1).state == TicketState::Done);
+    assert!(!worktrees(&e).contains(".proofs"), "{}", worktrees(&e));
+    for dir in ["build", "agent", "broken"] {
+        assert!(!run.join(dir).exists(), "{dir}");
+    }
+}
+
+#[test]
+fn a_stopped_proof_keeps_no_build() {
+    let Some((e, _)) = proving() else { return };
+    let agent = run_dir(&e).join("agent");
+    std::fs::create_dir_all(agent.join("build")).unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_until("the build to go", || !agent.exists());
 }

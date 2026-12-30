@@ -351,6 +351,19 @@ fn port_closes(port: u16) -> bool {
     true
 }
 
+#[cfg(test)]
+impl AppEnv {
+    /// As a killed hmux leaves it: running, with nobody to stop it. It is
+    /// still reaped, as the system would. Returns its port.
+    pub(super) fn abandon(mut self) -> (u16, thread::JoinHandle<()>) {
+        let mut child = self.child.take().unwrap();
+        let waiter = thread::spawn(move || {
+            let _ = child.wait();
+        });
+        (self.port, waiter)
+    }
+}
+
 /// Stop the app. An error names what is left.
 pub fn stop(mut env: AppEnv, stop_cmd: &str) -> Result<(), String> {
     run_stop_command(stop_cmd, &env.out, &env.dir, env.port);

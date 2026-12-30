@@ -471,7 +471,7 @@ pub fn run(scripts: &Path) {
         let left: Vec<&str> = trees
             .lines()
             .filter_map(|l| l.strip_prefix("worktree "))
-            .filter(|p| Path::new(p) != repo && !p.contains("/.proofs/"))
+            .filter(|p| Path::new(p) != repo)
             .collect();
         assert!(left.is_empty(), "worktrees left: {left:?}");
     }
