@@ -4051,6 +4051,7 @@ mod tests {
             Usage {
                 five_hour: None,
                 seven_day: Some(UsageWindow {
+                    poll_only: false,
                     pct,
                     resets_at: Some(T / 1000 + 86_400),
                 }),
@@ -4156,6 +4157,7 @@ mod tests {
             let at = |t: u64, five: (f64, u64), seven: (f64, u64)| {
                 let win = |(pct, hours): (f64, u64)| {
                     Some(UsageWindow {
+                        poll_only: false,
                         pct,
                         resets_at: Some(T / 1000 + hours * H),
                     })
@@ -4204,6 +4206,7 @@ mod tests {
             const H: u64 = 3600;
             let win = |pct: f64, hours: u64| {
                 Some(UsageWindow {
+                    poll_only: false,
                     pct,
                     resets_at: Some(T / 1000 + hours * H),
                 })
