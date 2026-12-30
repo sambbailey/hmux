@@ -1,3 +1,4 @@
+import { ticketLookups } from './board/ticket-tab-icon.testing';
 import { TestBed } from '@angular/core/testing';
 import type { AgentDto } from './api.service';
 import { SideTabComponent, type TabHost } from './side-tab.component';
@@ -6,6 +7,8 @@ import { tabHost } from './side-tab.testing';
 const agent = (over: Partial<AgentDto> = {}): AgentDto => ({ id: 'a', name: 'Fix login', status: 'running', kind: 'acp', ...over });
 
 describe('SideTabComponent', () => {
+  beforeEach(() => TestBed.configureTestingModule({ providers: ticketLookups() }));
+
   function render(inputs: Record<string, unknown>, over: Partial<TabHost> = {}) {
     const f = TestBed.createComponent(SideTabComponent);
     document.body.appendChild(f.nativeElement);

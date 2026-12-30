@@ -39,17 +39,18 @@
             <span class="ov-branch" [title]="t.branch"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.6-7 1.6-7 3.8"/></svg><span>{{ t.branch }}</span></span>
           }
           <span class="ov-slash" aria-hidden="true">/</span>
-          <span class="side-title" data-tauri-drag-region>@if (t.agent; as a) {<hmx-agent-icon [agent]="a" [connecting]="false" />}<span class="side-title-name" [title]="t.name">{{ t.name }}</span></span>
+          <ng-container [ngTemplateOutlet]="barTitleTpl" />
           @if (t.ticket; as x) { <span class="ov-id mono">{{ x.t.label }}</span> }
         }
       } @else {
       <span class="divider" aria-hidden="true"></span>
-      @if (selectedAgent(); as sa) {
-        <span class="side-title" data-tauri-drag-region><hmx-agent-icon [agent]="sa" [connecting]="false" /><span class="side-title-name">{{ sa.name }}</span></span>
-      } @else if (selectedSim(); as ss) {
-        <span class="side-title" data-tauri-drag-region><hmx-sim-icon [tablet]="simTablet(ss)" /><span class="side-title-name">{{ ss.name }}</span></span>
+      <ng-container [ngTemplateOutlet]="barTitleTpl" />
       }
-      }
+      <ng-template #barTitleTpl>
+        @if (barTitle(); as t) {
+          <span class="side-title" data-tauri-drag-region><hmx-tab-icon [agent]="t.agent" [sim]="t.sim" [tablet]="!!t.sim && simTablet(t.sim)" [ticket]="t.ticket" [workspace]="t.ws" /><span class="side-title-name" [title]="t.name">{{ t.name }}</span></span>
+        }
+      </ng-template>
       <div class="spacer" data-tauri-drag-region></div>
       @if (serverPhase() === 'reconnecting') {
         <span class="hmx-pill reconnecting" role="status"><span class="hmx-spin" aria-hidden="true"></span>Reconnecting…</span>
@@ -573,7 +574,7 @@
             @for (row of ticketTabRows(); track row.key) {
               @let tid = row.id;
               <hmx-side-tab
-                [ticket]="tid" [name]="ticketTabName(tid)" [ticketDto]="ticketOf(tid)" [planner]="plannerFor(tid)" [host]="tabHost" [rail]="onRail()"
+                [ticket]="tid" [name]="ticketTabName(tid)" [workspace]="w.id" [host]="tabHost" [rail]="onRail()"
                 [selected]="ticketTabOpen() === tid && !settingsOpen()"
                 [attr.data-ticket]="tid" [attr.title]="onRail() ? null : ticketTabName(tid)"
                 (pointerdown)="hovered.set(null)" (pointerover)="hoverTab($event, tid)" (pointerleave)="hovered.set(null)" (focusin)="hoverTab($event, tid)" (focusout)="hovered.set(null)"

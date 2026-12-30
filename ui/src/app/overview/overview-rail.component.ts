@@ -43,7 +43,7 @@ import { clusters, draggable, Group, hold, NeedCard, Shown, SidebarModel, WorkRo
               <ng-template #rowTpl let-r>
                 @if (!r.under || !r.agent?.reviewOf) {
                   <hmx-side-tab [attr.data-tab]="draggable(r)" [class.dragging]="!!drag.state() && drag.state()!.agentId === draggable(r)" [class.drop-over]="overTab() !== null && overTab() === draggable(r)" (pointerdown)="draggable(r) && tabDown.emit({ ev: $event, row: r })"
-                    [rail]="true" [under]="!!r.under" [agent]="r.agent" [sim]="r.sim" [ticket]="r.ticketTab" [name]="r.title" [host]="host()" [selected]="isOn(r)"
+                    [rail]="true" [under]="!!r.under" [agent]="r.agent" [sim]="r.sim" [ticket]="r.ticketTab" [workspace]="r.ws.id" [name]="r.title" [host]="host()" [selected]="isOn(r)"
                     (click)="open.emit(r)" (dblclick)="r.agent && jump.emit(r.agent.id)" (contextmenu)="tabMenu.emit({ ev: $event, row: r })" (remove)="closeTab.emit(r)" (restart)="restart.emit(r.agent!)"
                     (pointerover)="tipTab($event, r)" (focusin)="tipTab($event, r)"
                   />

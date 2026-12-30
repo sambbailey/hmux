@@ -1,8 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, effect, ElementRef, inject, input, output, untracked, viewChild } from '@angular/core';
-import { AgentIconComponent } from './agent-icon.component';
-import type { AgentDto, SimTabDto, TabDto, TeammateDto, TicketDto } from './api.service';
+import type { AgentDto, SimTabDto, TabDto, TeammateDto } from './api.service';
 import { BgTasks } from './bg-tasks';
-import { TicketTabIconComponent } from './board/ticket-tab-icon.component';
+import { TabIconComponent } from './tab-icon.component';
 import { NEW_TICKET } from './board/ticket-tabs.service';
 import { BurnerAnchorDirective } from './burner-popup';
 import { BurnerRowComponent } from './burner-row.component';
@@ -13,7 +12,6 @@ import { jobFromName, jobOf, mateDot } from './mate/job';
 import { lookOf } from './mate/looks';
 import { MateIconComponent } from './mate/mate-icon.component';
 import { PaneLoading } from './pane-loading.service';
-import { SimIconComponent } from './sim/sim-icon.component';
 import { SimStore } from './sim/sim-store';
 import { claudeLike } from './status';
 
@@ -57,7 +55,7 @@ export function labelledTab(e: Event): HTMLElement | null {
 @Component({
   selector: 'hmx-side-tab',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentIconComponent, BurnerAnchorDirective, BurnerRowComponent, ClaudeMarkComponent, MateIconComponent, SimIconComponent, TicketTabIconComponent],
+  imports: [BurnerAnchorDirective, BurnerRowComponent, ClaudeMarkComponent, MateIconComponent, TabIconComponent],
   host: {
     class: 'tab', role: 'presentation',
     '[class.rail]': 'rail()', '[class.tight]': 'tight()', '[class.selected]': 'selected()', '[class.editing]': 'editing()', '[class.with-burners]': '!!burners().length',
@@ -69,12 +67,9 @@ export function labelledTab(e: Event): HTMLElement | null {
       <hmx-mate-icon [job]="c.job" [look]="c.look" [dot]="c.dot" />
     } @else if (under()) {
       <span class="mate-dot" [attr.data-status]="agent()?.status" aria-hidden="true"></span>
-    } @else if (agent(); as a) {
-      <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" [heat]="heats.tabHeat(a)" />
-    } @else if (sim(); as s) {
-      <hmx-sim-icon [tablet]="host().simTablet(s)" />
     } @else {
-      <hmx-ticket-tab-icon [ticket]="ticketDto()" [planner]="planner()" />
+      <hmx-tab-icon [agent]="agent()" [connecting]="!!agent() && paneLoading.ids().has(agent()!.id)" [heat]="agent() ? heats.tabHeat(agent()!) : null"
+        [sim]="sim()" [tablet]="!!sim() && host().simTablet(sim()!)" [ticket]="ticket()" [workspace]="workspace()" />
     }
     @if (editing()) {
       <input #box class="rename" aria-label="Agent name" [value]="before()" [attr.maxlength]="maxName" (click)="$event.stopPropagation()" (dblclick)="$event.stopPropagation()"
@@ -174,7 +169,7 @@ export function labelledTab(e: Event): HTMLElement | null {
     :host(.rail) .pill { position: absolute; top: 2px; right: 1px; min-width: 14px; padding: 0 3px; font-size: 9px; line-height: 14px; }
     :host(.rail:hover) .pill { opacity: 0; }
     :host(.rail) .by { position: absolute; right: 4px; bottom: 3px; }
-    :host(.rail.sim-tab.off) hmx-sim-icon { opacity: 0.55; }
+    :host(.rail.sim-tab.off) hmx-tab-icon { opacity: 0.55; }
     :host(.rail) .close { top: 1px; right: 1px; translate: none; width: 15px; height: 15px; border-radius: 50%; background: var(--surface); box-shadow: 0 0 0 1px var(--border); }
     :host(.rail) .close svg { width: 7px; height: 7px; }
     :host(.rail) .rename {
@@ -199,8 +194,8 @@ export class SideTabComponent {
   /** Its time at the very edge, in line with the list's own figures. */
   readonly tight = input(false);
   readonly selected = input(false);
-  readonly ticketDto = input<TicketDto | null>(null);
-  readonly planner = input<AgentDto | null>(null);
+  /** The id of the workspace a ticket's tab is in. */
+  readonly workspace = input<string | null>(null);
 
   readonly remove = output<void>();
   readonly restart = output<void>();
