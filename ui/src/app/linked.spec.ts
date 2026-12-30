@@ -27,13 +27,15 @@ describe('linked workspaces', () => {
     const seen = withOffline([home, twin], {}, up).saved;
     const { list } = withOffline([home], seen, down);
     expect(list.map((w) => w.id)).toEqual(['a', 'far']);
+    expect(withOffline([home], seen, down).kept).toEqual(['far']);
+    expect(withOffline([home, twin], seen, down).kept).toEqual([]);
     expect(list[1].agents.map((a) => [a.id, a.status])).toEqual([['x', 'idle']]);
     expect(withOffline([home], {}, down).list[1].agents).toEqual([]);
   });
 
   it('forgets a twin that is gone from a connected remote, or unlinked', () => {
     const seen = withOffline([home, twin], {}, up).saved;
-    expect(withOffline([home], seen, up)).toEqual({ list: [home], saved: {} });
+    expect(withOffline([home], seen, up)).toEqual({ list: [home], saved: {}, kept: [] });
     expect(withOffline([{ ...home, link: undefined }], seen, down).saved).toEqual({});
   });
 });

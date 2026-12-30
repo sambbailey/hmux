@@ -43,8 +43,9 @@ function asleep(w: WorkspaceDto): WorkspaceDto {
  * A fetched list drops an unreachable remote's workspaces. A twin whose remote
  * is away stays, as last seen (empty when it never was).
  */
-export function withOffline(fetched: WorkspaceDto[], saved: Saved, up: (remoteId: string) => boolean): { list: WorkspaceDto[]; saved: Saved } {
+export function withOffline(fetched: WorkspaceDto[], saved: Saved, up: (remoteId: string) => boolean): { list: WorkspaceDto[]; saved: Saved; kept: string[] } {
   const list = [...fetched];
+  const kept: string[] = [];
   const next: Saved = {};
   const twins = twinsOf(fetched);
   for (const home of fetched) {
@@ -63,6 +64,7 @@ export function withOffline(fetched: WorkspaceDto[], saved: Saved, up: (remoteId
         : { id: link.remoteWorkspaceId, connectionId: link.remoteId, name: home.name, path: link.remotePath, agents: [], groups: [] };
     next[home.id] = twin;
     list.push(asleep(twin));
+    kept.push(twin.id);
   }
-  return { list, saved: next };
+  return { list, saved: next, kept };
 }

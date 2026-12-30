@@ -3021,7 +3021,9 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.editingWsId() === id) this.editingWsId.set(null);
     if (list[i].agents.some((a) => a.id === this.editingId())) this.editingId.set(null);
     for (const a of list[i].agents) this.notifications.forgetAgent(a.id);
-    this.workspaces.set(list.filter((w) => w.id !== id));
+    // A twin kept from memory goes with its link: it was never this Mac's to list by itself.
+    const gone = this.linked.twins().get(id);
+    this.workspaces.set(list.filter((w) => w.id !== id && !(gone && w.id === gone.id && this.linked.offline(gone.id))));
     if (!shown) return;
     // The backend selected the same neighbour when it removed the workspace.
     this.selectedWorkspaceId.set(next?.id ?? null);

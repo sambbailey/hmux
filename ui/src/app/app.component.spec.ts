@@ -8048,4 +8048,24 @@ describe('AppComponent with a linked workspace', () => {
     await settle(f);
     expect([board().workspaceId(), board().machines()?.far]).toEqual(['far', true]);
   });
+
+  it('a twin kept from memory is not asked for anything until it is fetched again', async () => {
+    const { h, el, f, getState } = await open();
+    await press(f, '3');
+    getState.mockResolvedValue({ workspaces: [mac], selectedWorkspaceId: 'w1' } as unknown as StateDto);
+    h.remotes.status.set({ r1: { state: 'reconnecting' } });
+    h['resync'](undefined);
+    await settle(f);
+    // Connected, but not listed yet: its pane would be asked of this Mac.
+    h.remotes.status.set({ r1: { state: 'connected' } });
+    await settle(f);
+    expect(el.querySelector('[data-cell="d1"]')).toBeNull();
+  });
+
+  it('removing the Mac workspace while the remote is away leaves neither', async () => {
+    const { f } = await open(linkedState, false);
+    const app = f.componentInstance as any;
+    app.dropWorkspace('w1');
+    expect(app.workspaces().map((w: any) => w.id)).toEqual([]);
+  });
 });

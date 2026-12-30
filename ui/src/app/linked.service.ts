@@ -1,4 +1,4 @@
-import { computed, inject, Injectable, Injector } from '@angular/core';
+import { computed, inject, Injectable, Injector, signal } from '@angular/core';
 import type { WorkspaceDto } from './api.service';
 import { listed, Saved, twinsOf, withOffline } from './linked';
 import { RemotesService } from './remotes.service';
@@ -32,6 +32,8 @@ export class LinkedService {
   /** The side each pair last showed. */
   private readonly lastSide = new Map<string, string>();
   private saved: Saved = read();
+  /** Twins on the list from memory: no fetch has them, so nothing can be asked of them yet. */
+  private readonly kept = signal<readonly string[]>([]);
 
   homeOf(id: string): string {
     return this.homes().get(id) ?? id;
@@ -51,7 +53,7 @@ export class LinkedService {
   offline(id: string): boolean {
     const home = this.homes().get(id);
     const twin = home ? this.twins().get(home) : undefined;
-    return !!twin && this.remotes.status()[twin.connectionId!]?.state !== 'connected';
+    return !!twin && (this.kept().includes(twin.id) || this.remotes.status()[twin.connectionId!]?.state !== 'connected');
   }
 
   /** An agent's or simulator's tab of an unreachable twin. */
@@ -73,8 +75,9 @@ export class LinkedService {
 
   /** A fetched list, with the twins of unreachable remotes kept. */
   apply(fetched: WorkspaceDto[]): WorkspaceDto[] {
-    const { list, saved } = withOffline(fetched, this.saved, (r) => this.remotes.status()[r]?.state === 'connected');
+    const { list, saved, kept } = withOffline(fetched, this.saved, (r) => this.remotes.status()[r]?.state === 'connected');
     this.saved = saved;
+    this.kept.set(kept);
     try {
       if (Object.keys(saved).length) localStorage.setItem(KEY, JSON.stringify(saved));
       else localStorage.removeItem(KEY);
