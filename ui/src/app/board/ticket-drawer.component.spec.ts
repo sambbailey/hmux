@@ -622,3 +622,15 @@ describe('TicketDrawerComponent checks queue', () => {
     expect(el.querySelector('hmx-ticket-bar')!.textContent).toContain('Waiting to run checks');
   });
 });
+
+describe('eventLine for Proof', () => {
+  const line = (kind: string, payload: unknown) => eventLine({ id: 1, ms: 0, kind, payload });
+  it('names each Proof event', () => {
+    expect(line('proof_pass', { outcome: 'partly' }).label).toBe('Proof: not fully proved');
+    expect(line('proof_held', { why: 'w' })).toEqual({ label: 'Proof: waits for you', detail: 'w' });
+    expect(line('proof_send_back', { notes: 'n', round: 1, max_rounds: 2 }).label).toBe('Proof sent back (round 1/2)');
+    expect(line('proof_gave_up', { notes: 'n' }).label).toBe('Proof gave up: round limit reached');
+    expect(line('proof_failed', { error: 'e' })).toEqual({ label: 'Proof couldn’t run', detail: 'e' });
+    expect(line('approve', { without_proof: true }).label).toBe('Approved without proof');
+  });
+});
