@@ -9,16 +9,19 @@ use super::config::{self, AgentTicketMode};
 use super::engine::{AgentEvent, TicketEngine};
 use super::plan::{auto_approve, check_plan, open_planner};
 use super::tools::{level_arg, must_ask_arg, within_limit, NEEDS_DECISION_TEXT};
-use super::{is_waiting, CreatedBy, Ticket, TicketState};
+use super::{is_waiting, CreatedBy, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::subagents::StartPicks;
 use crate::eventlog;
 
+/// A chat said the owner had already settled the ticket's plan with it.
+pub(super) const PLANNED_WITH_USER_EVENT: &str = "planned_with_user";
 /// A decision the planner took itself.
 pub(super) const DECIDED_EVENT: &str = "plan_decided";
 /// A question it put to the owner, and the owner's reply.
 pub(super) const QUESTION_EVENT: &str = "plan_question";
 pub(super) const ANSWER_EVENT: &str = "plan_answer";
 
+pub(super) const NEEDS_DESCRIPTION: &str = "Put what you and the user settled, or the path to the plan file, in the description: the agent builds from it.";
 const CARRY_ON: &str = "Carry on planning this ticket.";
 const OWNER_JOINED: &str =
     "The owner joined. Plan with them in the chat from here and wait for them to approve.";
@@ -160,6 +163,67 @@ pub(super) fn shown(t: &Ticket, a: Option<&AutoPlan>) -> Option<&'static str> {
 }
 
 impl TicketEngine {
+    /// Why a chat may not say the owner planned this ticket with it, if so.
+    /// `description` is the one the ticket will have. `Ok(false)`: the ticket
+    /// needs no plan, so there is nothing to skip.
+    pub(super) fn check_planned_with_user(
+        &self,
+        project: &str,
+        id: u32,
+        description: Option<&str>,
+    ) -> Result<bool, String> {
+        let (t, a, bare_epic) = self
+            .with_db(|db| {
+                let t = db
+                    .ticket(project, id)?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+                let bare = t.kind == TicketKind::Epic && db.children(project, id)?.is_empty();
+                Ok::<_, anyhow::Error>((t, db.auto_plan(project, id)?, bare))
+            })
+            .map_err(|e| format!("{e:#}"))?;
+        if !unplanned(&t, a.as_ref()) {
+            return Ok(false);
+        }
+        let lbl = t.label();
+        if !t.plan.is_empty() {
+            return Err(format!(
+                "{lbl} already has a plan; the user approves it on the ticket's page."
+            ));
+        }
+        if a.is_some_and(|a| a.phase == Phase::Manual) {
+            return Err(format!(
+                "The user is planning {lbl} on its page; leave it to them."
+            ));
+        }
+        if bare_epic {
+            return Err(format!(
+                "Add {lbl}'s sub-tasks first, then set planned_with_user."
+            ));
+        }
+        if description.unwrap_or(&t.description).trim().is_empty() {
+            return Err(NEEDS_DESCRIPTION.into());
+        }
+        Ok(true)
+    }
+
+    /// The owner settled this ticket's plan in the chat `agent_id`: hmux does
+    /// not plan it again. Its order and parking stay as they are.
+    pub(super) fn planned_with_user(&self, agent_id: &str, project: &str, id: u32) -> Result<()> {
+        self.skip_auto_plan(project, id)?;
+        let now = self.host().now_ms();
+        self.with_db(|db| {
+            db.add_event(
+                project,
+                id,
+                PLANNED_WITH_USER_EVENT,
+                &json!({"agent": agent_id}),
+                now,
+            )
+        })?;
+        self.after(project);
+        Ok(())
+    }
+
     /// The owner started the ticket: its planning stops.
     pub(super) fn skip_auto_plan(&self, project: &str, id: u32) -> Result<()> {
         let (checker, planner) = self.with_db(|db| {

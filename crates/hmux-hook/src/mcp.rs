@@ -380,6 +380,10 @@ fn after_edit_prop() -> Value {
     json!({"type": "string", "description": "A ticket (\"T-3\" or \"T-3.1\") that must be Done before this one starts; \"none\" stops it waiting (optional). For a sub-task it must be a sibling."})
 }
 
+fn planned_prop() -> Value {
+    json!({"type": "boolean", "description": "true only when the user has settled this ticket's design with you in this chat, or approved its plan file, and the description holds the result or the file's path. hmux then skips its own planning; after and parking still apply. Never set it for your own idea or while a question to the user is open. For an epic, set it with board_update once its sub-tasks exist (optional)."})
+}
+
 fn ask_agent_tool() -> Value {
     json!({
         "name": "ask_agent",
@@ -486,7 +490,7 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_create",
-            format!("Create a ticket in Backlog. If it has to wait for another ticket, pass after: it then starts once that one is Done, so never ask the user to come back and say when. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. For a plan, put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover what the ticket builds. A sub-task waits for the previous one unless you pass after or parallel. hmux plans the ticket before it can start, and asks the user only about decisions above their level. {SPLIT_RULES}"),
+            format!("Create a ticket in Backlog. If it has to wait for another ticket, pass after: it then starts once that one is Done, so never ask the user to come back and say when. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. For a plan, put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover what the ticket builds. A sub-task waits for the previous one unless you pass after or parallel. hmux plans the ticket before it can start, and asks the user only about decisions above their level. If the user already settled the plan with you, set planned_with_user so it is not planned twice. {SPLIT_RULES}"),
             json!({
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
@@ -494,19 +498,21 @@ fn board_tools() -> Vec<Value> {
                 "kind": {"type": "string", "enum": ["task", "epic"], "description": "task (default) or epic: an epic is split into sub-tasks that a lead agent runs on one shared branch. Sub-tasks cannot be epics."},
                 "parent_id": {"type": "integer", "description": "Make this a sub-task of that open epic (its ticket number). Only epics take sub-tasks, one level deep."},
                 "after": {"type": "string", "description": "A ticket (\"T-3\" or \"T-3.1\") that must be Done before this one starts (optional). For a sub-task it must be a sibling."},
-                "parallel": {"type": "boolean", "description": "Sub-tasks only: true lets it start without waiting for the previous sub-task (optional)."}
+                "parallel": {"type": "boolean", "description": "Sub-tasks only: true lets it start without waiting for the previous sub-task (optional)."},
+                "planned_with_user": planned_prop()
             }),
             &["title"],
         ),
         board_tool(
             "board_update",
-            format!("Change a Backlog ticket's title, description, acceptance criteria or what it starts after. Tickets that have started cannot be edited. {SPLIT_RULES}"),
+            format!("Change a Backlog ticket's title, description, acceptance criteria or what it starts after, or say the user already planned it with you. Tickets that have started cannot be edited. {SPLIT_RULES}"),
             json!({
                 "id": id_prop(),
                 "title": {"type": "string", "description": "New title (optional)."},
                 "description": {"type": "string", "description": "New description (optional)."},
                 "acceptance": {"type": "string", "description": "New acceptance criteria (optional)."},
-                "after": after_edit_prop()
+                "after": after_edit_prop(),
+                "planned_with_user": planned_prop()
             }),
             &["id"],
         ),
@@ -1631,6 +1637,11 @@ mod tests {
             assert!(!desc(n).contains("Allow"), "{n}");
         }
         assert!(desc("board_create").contains("parked"));
+        for n in ["board_create", "board_update"] {
+            let tool = t.iter().find(|t| t["name"] == n).unwrap();
+            let p = &tool["inputSchema"]["properties"]["planned_with_user"];
+            assert_eq!(p["type"], "boolean", "{n}");
+        }
         // One ticket by default; the split rules travel with every tool that splits.
         let create = desc("board_create");
         assert!(create.contains("One ticket is the default"), "{create}");

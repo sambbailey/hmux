@@ -253,17 +253,19 @@ impl TicketEngine {
     }
 
     pub fn create(&self, project: &str, t: NewTicket) -> Result<Ticket> {
-        self.create_ordered(project, t, None, None)
+        self.create_ordered(project, t, None, None, false)
     }
 
     /// `create`, with `order` (if any) deciding `starts_after` in the same
     /// step, so the ticket is never schedulable before it is set.
+    /// `planned`: the owner already planned it with `chat`.
     pub(super) fn create_ordered(
         &self,
         project: &str,
         mut t: NewTicket,
         order: Option<&Order>,
         chat: Option<&str>,
+        planned: bool,
     ) -> Result<Ticket> {
         let now = self.host().now_ms();
         let ticket = self.with_db(|db| {
@@ -292,6 +294,12 @@ impl TicketEngine {
                     ..AutoPlan::new(Phase::Queued)
                 };
                 db.set_auto_plan(project, made.id, &a)?;
+            }
+            if planned {
+                use super::autoplan::{Phase, PLANNED_WITH_USER_EVENT};
+                db.set_auto_plan(project, made.id, &AutoPlan::new(Phase::Skipped))?;
+                let by = serde_json::json!({ "agent": chat });
+                db.add_event(project, made.id, PLANNED_WITH_USER_EVENT, &by, now)?;
             }
             Ok(made)
         })?;

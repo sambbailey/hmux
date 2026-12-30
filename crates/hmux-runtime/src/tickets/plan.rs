@@ -262,6 +262,7 @@ pub(crate) fn plan_add_subtask(
         },
         Some(order),
         None,
+        false,
     )?;
     let now = eng.host().now_ms();
     eng.with_db(|db| {

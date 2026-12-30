@@ -832,3 +832,122 @@ fn autoplan_typing_takes_over_a_queued_or_failed_plan() {
                 if *a == agent && text.starts_with("The owner joined."))));
     }
 }
+
+fn board(e: &Env, tool: &str, args: Value) -> Result<String, String> {
+    let out = e.eng.board_call("chat-1", P, tool, &args);
+    e.eng.idle();
+    out
+}
+
+fn says_who(e: &Env, id: u32) -> bool {
+    e.eng
+        .with_db(|db| db.events(P, id))
+        .unwrap()
+        .iter()
+        .any(|ev| ev.kind == "planned_with_user" && ev.payload["agent"] == "chat-1")
+}
+
+#[test]
+fn planned_with_user_ticket_starts_without_a_planner() {
+    let e = env(json!({"agent_ticket_mode": "auto"}));
+    let args = json!({"title": "x", "description": "d", "planned_with_user": true});
+    let out = board(&e, "board_create", args).unwrap();
+    assert!(!out.contains("planned first"), "{out}");
+    assert_eq!(e.ticket(1).state, TicketState::InProgress);
+    assert_eq!(e.planner(1), None);
+    assert!(says_who(&e, 1));
+}
+
+#[test]
+fn planned_with_user_ticket_still_waits_for_its_order_and_parking() {
+    let e = env(json!({"agent_ticket_mode": "auto"}));
+    let first = e.add(CreatedBy::User, |_| {});
+    let args = json!({"title": "x", "description": "d", "after": "T-1", "planned_with_user": true});
+    board(&e, "board_create", args).unwrap();
+    let t = e.ticket(2);
+    assert_eq!(
+        (t.state, t.starts_after),
+        (TicketState::Backlog, Some(first))
+    );
+
+    let e = env(json!({"agent_ticket_mode": "hold"}));
+    let args = json!({"title": "x", "description": "d", "planned_with_user": true});
+    let out = board(&e, "board_create", args).unwrap();
+    assert!(out.contains("parked"), "{out}");
+    assert_eq!(e.ticket(1).state, TicketState::Backlog);
+    assert_eq!(e.planner(1), None);
+}
+
+#[test]
+fn planned_with_user_on_an_edit_stops_the_planner_and_keeps_the_order() {
+    let e = env(json!({"agent_ticket_mode": "auto"}));
+    let id = e.chat();
+    let planner = e.planner(id).unwrap();
+    let blocker = e.add(CreatedBy::User, |_| {});
+    let args = json!({"id": id, "after": format!("T-{blocker}"), "planned_with_user": true});
+    let out = board(&e, "board_update", args).unwrap();
+    assert!(out.contains("will not plan it again"), "{out}");
+    let t = e.ticket(id);
+    assert_eq!(
+        (t.state, t.starts_after),
+        (TicketState::Backlog, Some(blocker))
+    );
+    assert_eq!(e.phase(id), Phase::Skipped);
+    assert!(says_who(&e, id));
+    // The stopped planner's last events do not bring the planning back.
+    e.event(&planner, AgentEvent::TurnEnded);
+    assert_eq!(e.phase(id), Phase::Skipped);
+
+    board(&e, "board_update", json!({"id": id, "after": "none"})).unwrap();
+    assert_eq!(e.ticket(id).state, TicketState::InProgress);
+}
+
+#[test]
+fn planned_with_user_is_refused_when_it_cannot_be_true() {
+    let e = env(json!({"agent_ticket_mode": "auto"}));
+    let yes = |id: u32| json!({"id": id, "title": "new", "planned_with_user": true});
+    let err = board(
+        &e,
+        "board_create",
+        json!({"title": "x", "planned_with_user": true}),
+    );
+    assert!(err.unwrap_err().contains("description"));
+    let epic = json!({"title": "x", "description": "d", "kind": "epic"});
+    let mut planned = epic.clone();
+    planned["planned_with_user"] = json!(true);
+    assert!(board(&e, "board_create", planned).is_err());
+    board(&e, "board_create", epic).unwrap();
+    let err = board(&e, "board_update", yes(1)).unwrap_err();
+    assert!(err.contains("sub-tasks first"), "{err}");
+
+    let id = e.chat();
+    let manual = AutoPlan::new(Phase::Manual);
+    e.eng
+        .with_db(|db| db.set_auto_plan(P, id, &manual))
+        .unwrap();
+    let err = board(&e, "board_update", yes(id)).unwrap_err();
+    assert!(err.contains("on its page"), "{err}");
+    let ready = AutoPlan::new(Phase::Ready);
+    e.eng.with_db(|db| db.set_auto_plan(P, id, &ready)).unwrap();
+    e.save_plan(id, &[None]);
+    let err = board(&e, "board_update", yes(id)).unwrap_err();
+    assert!(err.contains("already has a plan"), "{err}");
+    // A refusal changes nothing.
+    assert_eq!(e.ticket(id).title, "t");
+}
+
+#[test]
+fn planned_with_user_epic_starts_once_its_sub_tasks_exist() {
+    let e = env(json!({"agent_ticket_mode": "auto"}));
+    let args = json!({"title": "x", "description": "d", "kind": "epic"});
+    board(&e, "board_create", args).unwrap();
+    board(&e, "board_create", json!({"title": "s", "parent_id": 1})).unwrap();
+    assert_eq!(e.ticket(1).state, TicketState::Backlog);
+    board(
+        &e,
+        "board_update",
+        json!({"id": 1, "planned_with_user": true}),
+    )
+    .unwrap();
+    assert_eq!(e.ticket(1).state, TicketState::InProgress);
+}
