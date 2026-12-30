@@ -286,6 +286,7 @@ fn window(v: Option<&Value>) -> Option<UsageWindow> {
     let v = v?;
     let pct = number(v.get("utilization")?)?;
     Some(UsageWindow {
+        poll_only: false,
         pct: pct.clamp(0.0, 100.0),
         resets_at: v
             .get("resets_at")

@@ -1816,6 +1816,7 @@ fn a_newly_seen_account_drops_the_old_usage_once() {
     let h = host();
     let reading = |observed_ms, resets_at| Usage {
         five_hour: Some(UsageWindow {
+            poll_only: false,
             pct: 80.0,
             resets_at: Some(resets_at),
         }),

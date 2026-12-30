@@ -2216,6 +2216,7 @@ fn hit_limit(f: &Fx) -> u64 {
     let reset = now / 1000 + 600;
     f.core.apply_usage(hmux_core::usage::Usage {
         five_hour: Some(hmux_core::usage::UsageWindow {
+            poll_only: false,
             pct: 100.0,
             resets_at: Some(reset),
         }),
@@ -2460,6 +2461,7 @@ fn credits_not_seen_lately_no_longer_count() {
     let reset = now / 1000 + 3_600;
     f.core.apply_usage(hmux_core::usage::Usage {
         five_hour: Some(hmux_core::usage::UsageWindow {
+            poll_only: false,
             pct: 100.0,
             resets_at: Some(reset),
         }),
@@ -2489,6 +2491,7 @@ fn credits_in_use_do_not_hold() {
     let reset = now / 1000 + 600;
     f.core.apply_usage(hmux_core::usage::Usage {
         five_hour: Some(hmux_core::usage::UsageWindow {
+            poll_only: false,
             pct: 100.0,
             resets_at: Some(reset),
         }),

@@ -127,6 +127,7 @@ fn plan_usage(windows: &Value) -> Option<Usage> {
                 .clamp(0.0, 99.0),
         };
         Some(UsageWindow {
+            poll_only: false,
             pct,
             resets_at: w["resetsAt"].as_u64(),
         })
