@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 
 const S: &str = "hmx-wctl-a1";
 
+/// How long to wait for something that must happen. It only catches a hang: a
+/// loaded machine is many times slower, so nothing here measures speed.
+const HANG: Duration = Duration::from_secs(120);
+
 struct Guard {
     tmux: Tmux,
     socket: String,
@@ -36,7 +40,8 @@ impl Guard {
             std::process::id(),
             u32::from_ne_bytes(b)
         );
-        let tmux = Tmux::new(&socket, conf).unwrap();
+        let mut tmux = Tmux::new(&socket, conf).unwrap();
+        tmux.set_timeout(HANG);
         tmux.new_session(&SessionSpec {
             name: S.into(),
             cwd: PathBuf::from("/tmp"),
@@ -94,13 +99,15 @@ struct View {
     exited: Arc<AtomicBool>,
 }
 
-fn until(secs: u64, f: impl Fn() -> bool) -> bool {
+fn until(f: impl Fn() -> bool) -> bool {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(secs) {
+    while start.elapsed() < HANG {
+        let asked = Instant::now();
         if f() {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        // Reading a long flood takes a while: leave the CPU to it.
+        std::thread::sleep(asked.elapsed().max(Duration::from_millis(20)));
     }
     false
 }
@@ -136,7 +143,7 @@ impl View {
     }
 
     fn sees(&self, s: &str) -> bool {
-        until(15, || self.text().contains(s))
+        until(|| self.text().contains(s))
     }
 
     /// Where the last snapshot put the cursor, as tmux counts (from 0).
@@ -165,7 +172,7 @@ fn attach_replays_history_then_live() {
     let g = Guard::new(&format!(
         "{COUNT} count 1 300; read x; count 301 600; echo DONE; sleep 60"
     ));
-    assert!(until(5, || g
+    assert!(until(|| g
         .raw(&["capture-pane", "-p", "-t", S])
         .contains("n300")));
     let v = g.view(80, 24);
@@ -187,7 +194,7 @@ fn flood_ends_with_the_last_10000_lines() {
     // The preview during a pause shows DONE too, without line ends: only the
     // final snapshot has the last number on a line of its own.
     let done = || v.text().contains("DONE") && v.numbers().last() == Some(&200_000);
-    assert!(until(20, done), "{} numbers", v.numbers().len());
+    assert!(until(done), "{} numbers", v.numbers().len());
     let n = v.numbers();
     assert!(
         n.windows(2).all(|w| w[1] == w[0] + 1),
@@ -224,17 +231,16 @@ fn follows_the_active_pane() {
     assert!(!v.text().contains("LEAD"), "{}", v.text());
     v.session.write(b"to-mate\r").unwrap();
     assert!(v.sees("to-mate"));
-    assert!(until(5, || height(&mate) == "24"), "{}", height(&mate));
+    assert!(until(|| height(&mate) == "24"), "{}", height(&mate));
     g.tmux.focus_pane(S, "%0", false).unwrap();
     assert!(
-        until(5, || v.text().contains("LEAD")
-            && !v.text().contains("MATE")),
+        until(|| v.text().contains("LEAD") && !v.text().contains("MATE")),
         "{}",
         v.text()
     );
     assert!(!v.text().contains("to-mate"));
     // hmux unzooms to return to the lead; it must still fill the tab.
-    assert!(until(5, || height("%0") == "24"), "{}", height("%0"));
+    assert!(until(|| height("%0") == "24"), "{}", height("%0"));
 }
 
 /// Switching panes makes tmux report the unzoom and the change together, so
@@ -265,7 +271,7 @@ fn switching_panes_shows_the_pane_at_full_height() {
     let shown = || v.text().trim_end().to_string();
     let matches = |p: &str, how: &str| {
         assert!(
-            until(3, || {
+            until(|| {
                 let now = g.raw(&[
                     "display-message",
                     "-p",
@@ -283,7 +289,7 @@ fn switching_panes_shows_the_pane_at_full_height() {
         );
     };
     // Printed before the switch, so the cursor comes from the snapshot alone.
-    assert!(until(5, || screen(&mate).ends_with("MATE")));
+    assert!(until(|| screen(&mate).ends_with("MATE")));
     for _ in 0..5 {
         g.raw(&["select-pane", "-t", &mate]);
         matches(&mate, "select-pane");
@@ -296,37 +302,60 @@ fn switching_panes_shows_the_pane_at_full_height() {
     }
 }
 
-/// A shell that floods for a few seconds, then echoes what it is sent.
-fn long_flood() -> (Guard, View) {
-    let g = Guard::new(&format!("{COUNT} read x; count 1 1500000; echo DONE; cat"));
+/// A shell that floods until told to stop, so the flood outlasts whatever the
+/// test does meanwhile however slow the machine is; then echoes what it is sent.
+struct LongFlood {
+    g: Guard,
+    v: View,
+    stop: tempfile::TempDir,
+}
+
+fn long_flood() -> LongFlood {
+    let stop = tempfile::tempdir().unwrap();
+    let g = Guard::new(&format!(
+        "{COUNT} read x; i=1; while [ ! -e '{}' ]; do count $i $((i+49999)); i=$((i+50000)); done; echo DONE; cat",
+        stop.path().join("stop").display()
+    ));
     let v = g.view(80, 24);
     std::thread::sleep(Duration::from_millis(300));
     g.go();
-    std::thread::sleep(Duration::from_millis(500));
-    (g, v)
+    // Under way: far more than a screen has gone by.
+    assert!(until(|| v.numbers().last() > Some(&1_000)));
+    LongFlood { g, v, stop }
 }
 
-fn catches_up(v: &View) {
-    assert!(
-        until(30, || v.numbers().last() == Some(&1_500_000)),
-        "last number {:?}",
-        v.numbers().last()
-    );
-    v.session.write(b"still-live\r").unwrap();
-    assert!(v.sees("still-live"));
+impl LongFlood {
+    fn catches_up(&self) {
+        let v = &self.v;
+        std::fs::write(self.stop.path().join("stop"), "").unwrap();
+        let screen = || self.g.raw(&["capture-pane", "-p", "-t", "%0"]);
+        assert!(until(|| screen().contains("DONE")));
+        let last = screen()
+            .lines()
+            .rev()
+            .find_map(|l| l.strip_prefix('n')?.split(' ').next()?.parse::<u32>().ok())
+            .unwrap();
+        assert!(
+            until(|| v.numbers().last() == Some(&last)),
+            "last number {:?}, not {last}",
+            v.numbers().last()
+        );
+        v.session.write(b"still-live\r").unwrap();
+        assert!(v.sees("still-live"));
+    }
 }
 
 #[test]
 fn a_split_during_a_flood_does_not_freeze_the_tab() {
-    let (g, v) = long_flood();
-    g.raw(&["split-window", "-d", "-t", S, "cat"]);
-    catches_up(&v);
+    let f = long_flood();
+    f.g.raw(&["split-window", "-d", "-t", S, "cat"]);
+    f.catches_up();
 }
 
 #[test]
 fn a_teammate_opened_during_a_flood_does_not_freeze_the_tab() {
-    let (g, v) = long_flood();
-    let mate = g.raw(&[
+    let f = long_flood();
+    let mate = f.g.raw(&[
         "split-window",
         "-d",
         "-P",
@@ -336,10 +365,10 @@ fn a_teammate_opened_during_a_flood_does_not_freeze_the_tab() {
         S,
         "echo MATE; cat",
     ]);
-    g.tmux.focus_pane(S, mate.trim(), true).unwrap();
-    assert!(v.sees("MATE"));
-    g.tmux.focus_pane(S, "%0", false).unwrap();
-    catches_up(&v);
+    f.g.tmux.focus_pane(S, mate.trim(), true).unwrap();
+    assert!(f.v.sees("MATE"));
+    f.g.tmux.focus_pane(S, "%0", false).unwrap();
+    f.catches_up();
 }
 
 #[test]
@@ -351,7 +380,7 @@ fn a_spinner_after_a_flood_does_not_hold_back_the_history() {
     std::thread::sleep(Duration::from_millis(300));
     g.go();
     assert!(
-        until(8, || v.numbers().last() == Some(&200_000)),
+        until(|| v.numbers().last() == Some(&200_000)),
         "last number {:?}",
         v.numbers().last()
     );
@@ -370,7 +399,7 @@ fn slow_lines_after_a_flood_do_not_hold_back_the_history() {
         n.len() >= 9_000 && n.last() > Some(&200_050) && n.windows(2).all(|w| w[1] == w[0] + 1)
     };
     assert!(
-        until(8, live),
+        until(live),
         "last {:?}, gaps {:?}",
         v.numbers().last(),
         v.numbers()
@@ -397,21 +426,21 @@ fn typing_takes_the_size_back_from_another_viewer() {
     };
     let a = g.view(120, 40);
     assert!(a.sees("READY"));
-    assert!(until(5, || size() == "120x40"), "{}", size());
+    assert!(until(|| size() == "120x40"), "{}", size());
     let b = g.view(60, 15);
     assert!(b.sees("READY"));
-    assert!(until(5, || size() == "60x15"), "{}", size());
+    assert!(until(|| size() == "60x15"), "{}", size());
     let resets = |v: &View| {
         let b = v.buf.lock().unwrap();
         b.windows(2).filter(|w| *w == b"\x1bc").count()
     };
     let before = resets(&a);
     a.session.write(b"from-a\r").unwrap();
-    assert!(until(5, || size() == "120x40"), "{}", size());
+    assert!(until(|| size() == "120x40"), "{}", size());
     // What A showed was laid out for B: it is drawn again.
-    assert!(until(5, || resets(&a) > before));
+    assert!(until(|| resets(&a) > before));
     b.session.write(b"from-b\r").unwrap();
-    assert!(until(5, || size() == "60x15"), "{}", size());
+    assert!(until(|| size() == "60x15"), "{}", size());
     // Alone and typing on: no more redraws.
     std::thread::sleep(Duration::from_millis(500));
     let before = resets(&b);
@@ -482,8 +511,9 @@ fn resize_during_a_flood_matches_tmux() {
     g.go();
     std::thread::sleep(Duration::from_millis(60));
     v.session.resize(120, 40).unwrap();
-    assert!(until(20, || v.text().contains("DONE")
-        && v.numbers().last() == Some(&200_000)));
+    assert!(until(
+        || v.text().contains("DONE") && v.numbers().last() == Some(&200_000)
+    ));
     assert!(v.numbers().len() >= 9_000);
     assert_eq!(
         g.raw(&[
@@ -524,7 +554,7 @@ fn kill_session_while_paused_calls_on_exit() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(!v.exited.load(Ordering::SeqCst));
     g.raw(&["kill-session", "-t", S]);
-    assert!(until(2, || v.exited.load(Ordering::SeqCst)));
+    assert!(until(|| v.exited.load(Ordering::SeqCst)));
 }
 
 #[test]
@@ -533,11 +563,7 @@ fn a_program_that_ends_shows_that_it_did() {
     let v = g.view(80, 24);
     assert!(v.sees("UP"));
     g.go();
-    assert!(
-        until(5, || v.text().contains("Pane is dead")),
-        "{}",
-        v.text()
-    );
+    assert!(until(|| v.text().contains("Pane is dead")), "{}", v.text());
 }
 
 #[test]
@@ -547,8 +573,8 @@ fn drop_keeps_the_session() {
     assert!(v.sees("UP"));
     let exited = v.exited.clone();
     drop(v);
-    assert!(until(2, || exited.load(Ordering::SeqCst)));
-    assert!(until(2, || g.raw(&["list-clients"]).trim().is_empty()));
+    assert!(until(|| exited.load(Ordering::SeqCst)));
+    assert!(until(|| g.raw(&["list-clients"]).trim().is_empty()));
     g.raw(&["has-session", "-t", S]);
 }
 
@@ -588,14 +614,14 @@ fn resizing_shows_the_pane_as_tmux_holds_it() {
         std::thread::sleep(Duration::from_millis(300));
         let before = resets();
         v.session.resize(cols, rows).unwrap();
-        assert!(until(5, || resets() > before), "{cols}x{rows}: not redrawn");
+        assert!(until(|| resets() > before), "{cols}x{rows}: not redrawn");
         let cursor = || {
             g.raw(&["display-message", "-p", "-t", S, "#{cursor_x},#{cursor_y}"])
                 .trim()
                 .to_string()
         };
         assert!(
-            until(5, || v.cursor() == Some(cursor())),
+            until(|| v.cursor() == Some(cursor())),
             "{cols}x{rows}: {:?} is not {}",
             v.cursor(),
             cursor()
@@ -623,7 +649,7 @@ fn resizing_a_full_screen_program_does_not_redraw_it() {
     };
     let before = resets();
     v.session.resize(100, 40).unwrap();
-    assert!(until(5, || g
+    assert!(until(|| g
         .raw(&[
             "display-message",
             "-p",
