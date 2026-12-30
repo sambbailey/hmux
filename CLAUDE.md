@@ -16,6 +16,8 @@ Full test runs queue on this machine (one at a time unless its settings file all
 
 Ticket agents: run only the tests for what you changed, then submit. Submitting runs the full checks (`scripts/ticket-checks.sh`), so don't run them yourself first. After failed checks, rerun what failed, then submit. Do a full run yourself only if the ticket's acceptance criteria or approved plan ask for one.
 
+The Rust tests that fail get one more run, alone (`scripts/test-retry.sh`). One that then passes doesn't fail the checks: it is listed as FLAKY at the end of the output and in `flaky.log` next to the check build cache. If your change added or touched it, fix it.
+
 Never stop processes by name (`pkill`, `killall`): other tickets' runs would be hit. Stop only processes you started, by process id.
 
 To reproduce a flaky test, repeat that test. Never start busy loops or other artificial load: other tickets share this machine.

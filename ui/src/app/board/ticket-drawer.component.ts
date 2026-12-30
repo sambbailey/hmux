@@ -168,6 +168,17 @@ export const DRAWER_STYLES = `
   }
   textarea:focus { border-color: var(--focus-border); outline: none; box-shadow: 0 0 0 3px var(--focus-ring); }
   button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .page { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container: ticketpage / inline-size; }
+  .rtitle { display: none; margin: 0; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
+  @container ticketpage (max-width: 720px) {
+    .hero { padding-left: 16px; padding-right: 16px; }
+    .cols { flex-direction: column; overflow-y: auto; }
+    .body { flex: none; overflow: visible; padding: 20px 16px 24px; }
+    .rail { order: -1; width: 100%; flex-direction: row; flex-wrap: wrap; gap: 10px 24px; padding: 16px; overflow: visible; border-left: 0; border-bottom: 1px solid var(--hairline); }
+    .rtitle, .rail > .muted { flex: 1 0 100%; }
+    .rtitle { display: block; }
+    .field { max-width: 100%; }
+  }
 `;
 
 const STATE_LABEL: Record<string, string> = { backlog: 'Backlog', in_progress: 'In progress', blocked: 'Needs you', review: 'Review', done: 'Done' };
@@ -191,24 +202,25 @@ export function stateLabel(state: string): string {
   template: `
     <hmx-ticket-bar [label]="labelOf(ticket())" [title]="ticket().title" [state]="label()" [dot]="dot()" (closed)="closed.emit()">
       @if (ticket().state !== 'backlog') {
-        <hmx-copy-report [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
+        <hmx-copy-report barMore data-keep-open [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
+      }
+      @if (isBacklog() && !editing() && ticket().proposed) {
+        <button barMore type="button" class="hmx-gbtn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
       }
       @if (isBacklog() && !editing()) {
-        @if (ticket().proposed) {
-          <button type="button" class="hmx-gbtn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
-        }
-        <button type="button" class="hmx-gbtn" [disabled]="busy()" (click)="startEdit()">Edit</button>
+        <button barMore type="button" class="hmx-gbtn" [disabled]="busy()" (click)="startEdit()">Edit</button>
       }
       @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
-        <button type="button" class="hmx-gbtn" (click)="confirming.set('reset')">Reset</button>
+        <button barMore type="button" class="hmx-gbtn" (click)="confirming.set('reset')">Reset</button>
       }
       @if (canDelete()) {
-        <button type="button" class="hmx-gbtn" (click)="confirming.set('delete')">Delete</button>
+        <button barMore type="button" class="hmx-gbtn bar-danger" (click)="confirming.set('delete')">Delete</button>
       }
       @if (isBacklog() && !editing()) {
         <button type="button" class="hmx-gbtn primary" [disabled]="busy() || noSubtasks()" [attr.title]="noSubtasks() ? 'Add sub-tasks first' : null" (click)="start()">Start</button>
       }
     </hmx-ticket-bar>
+    <div class="page">
     @if (ticket().branch) {
       <div class="hero">
         <div class="tabs" role="tablist" aria-label="Ticket sections">
@@ -374,6 +386,7 @@ export function stateLabel(state: string): string {
       }
     </div>
     <aside class="rail" aria-label="Details">
+      <h2 class="rtitle">{{ ticket().title }}</h2>
       <div class="field"><span class="fk">Status</span><span class="fv" [class.wrap]="ticket().checks">@if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }{{ label() }}</span></div>
       @if (ticket().agentId; as a) {
         <div class="field"><span class="fk">Agent</span><span class="fv"><button type="button" class="link" (click)="openTab.emit(a)">Open tab</button></span></div>
@@ -391,6 +404,7 @@ export function stateLabel(state: string): string {
         <div class="muted no-check">No check command: tests won't run automatically. Set one in board settings.</div>
       }
     </aside>
+    </div>
     </div>
     @if (confirming(); as c) {
       <hmx-confirm-dialog [title]="(c === 'delete' ? 'Delete ' : 'Reset ') + labelOf(ticket()) + '?'" [body]="confirmBody(c)"

@@ -3,6 +3,8 @@ import { CallView, GroupItem, Item, MateItem, groupSummary } from './transcript-
 import { DiffRow, lineDiff } from './diff';
 import { AgentLineComponent } from './agent-line.component';
 import { MateLineComponent } from './mate/mate-line.component';
+import { MentionTextComponent } from './mention.component';
+import { shownText } from './mentions';
 import { AgentDto, BgTaskDto, HmuxApi } from './api.service';
 import { BgTaskRowComponent } from './bg-task-row.component';
 import { clickedLink, renderMarkdown } from './markdown';
@@ -20,7 +22,7 @@ const PROMPT_LINES = 6;
 @Component({
   selector: 'hmx-transcript-blocks',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentLineComponent, BgTaskRowComponent, MarkdownDirective, MateLineComponent],
+  imports: [AgentLineComponent, BgTaskRowComponent, MarkdownDirective, MateLineComponent, MentionTextComponent],
   host: { '(click)': 'onLinkClick($event)' },
   template: `
     @for (it of items(); track $index) {
@@ -32,7 +34,7 @@ const PROMPT_LINES = 6;
       }
       @if (it.type === 'prompt') {
         <div class="prompt" [class.open]="isPromptOpen($index)">
-          <div class="prompt-text" [attr.data-f]="'i' + $index">{{ it.text }}</div>
+          <div class="prompt-text" [attr.data-f]="'i' + $index"><hmx-mention-text [text]="it.text" [among]="agents()" /></div>
           @if (longPrompt(it.text)) {
             <button type="button" class="expand-prompt" (click)="toggle(promptOpen, $index)">{{ isPromptOpen($index) ? 'collapse' : 'expand' }}</button>
           }
@@ -162,7 +164,8 @@ export class TranscriptBlocksComponent {
   protected readonly markerAt = computed(() => (this.items()[0]?.type === 'prompt' ? 1 : 0));
 
   protected longPrompt(t: string): boolean {
-    return t.length > PROMPT_CHARS || t.split('\n').length > PROMPT_LINES;
+    const shown = shownText(t);
+    return shown.length > PROMPT_CHARS || shown.split('\n').length > PROMPT_LINES;
   }
   protected summary(g: GroupItem): string {
     return groupSummary(g.calls);

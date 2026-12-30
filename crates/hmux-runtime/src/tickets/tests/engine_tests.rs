@@ -5577,22 +5577,28 @@ fn a_reset_ticket_shows_no_checks() {
     e.eng.idle();
 }
 
+/// A check command that waits for the gate: each release lets one command
+/// through, with the exit code written.
+fn gated_check(dir: &Path) -> (String, impl Fn(&str)) {
+    let gate = dir.join("gate");
+    let tmp = dir.join("tmp");
+    let command = format!(
+        "until [ -e '{g}' ]; do sleep 0.02; done; r=$(cat '{g}'); rm '{g}'; exit $r",
+        g = gate.display()
+    );
+    let release = move |code: &str| {
+        std::fs::write(&tmp, code).unwrap();
+        std::fs::rename(&tmp, &gate).unwrap();
+    };
+    (command, release)
+}
+
 #[test]
 fn an_old_check_does_not_clear_a_new_one() {
     // The old command passes, then fails: neither result is the new run's.
     for old_exit in ["0", "1"] {
         let dir = tempfile::tempdir().unwrap();
-        let gate = dir.path().join("gate");
-        // Each release lets one command through, with the exit code written.
-        let release = |code: &str| {
-            let tmp = dir.path().join("tmp");
-            std::fs::write(&tmp, code).unwrap();
-            std::fs::rename(&tmp, &gate).unwrap();
-        };
-        let command = format!(
-            "until [ -e '{g}' ]; do sleep 0.02; done; r=$(cat '{g}'); rm '{g}'; exit $r",
-            g = gate.display()
-        );
+        let (command, release) = gated_check(dir.path());
         let Some(e) = running(json!({"check_command": command}), 1) else {
             return;
         };
@@ -5621,6 +5627,89 @@ fn an_old_check_does_not_clear_a_new_one() {
         e.eng.idle();
         assert_eq!(state(&e, 1).state, TicketState::Review);
     }
+}
+
+/// T-1 approved and running its gated check before the merge, with the
+/// base's commit and the run from before. `late` commits after the submit, so
+/// the check is the one before a changed branch is refused.
+fn pre_merge_check(e: &Env, release: &impl Fn(&str), late: bool) -> (String, crate::tickets::Run) {
+    release("0");
+    to_review(e, 1, "b.txt", "b\n");
+    if late {
+        work(e, 1, "late.txt", "late\n");
+    }
+    let base = base_sha(e);
+    let run = e.eng.with_db(|db| db.active_run(P, 1)).unwrap().unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_until("running", || is(e, 1, ChecksState::Running));
+    (base, run)
+}
+
+#[test]
+fn a_stale_pre_merge_check_leaves_the_new_run_alone() {
+    for late_commit in [false, true] {
+        for old_exit in ["0", "1"] {
+            let case = format!("late_commit={late_commit}, old_exit={old_exit}");
+            let dir = tempfile::tempdir().unwrap();
+            let (command, release) = gated_check(dir.path());
+            let cfg = json!({"check_command": command, "rerun_checks_before_merge": "always"});
+            let Some(e) = running(cfg, 1) else {
+                return;
+            };
+            let (base, old) = pre_merge_check(&e, &release, late_commit);
+            e.eng.block_stopped(P, 1, TicketState::Review);
+            assert_eq!(state(&e, 1).state, TicketState::Blocked, "{case}");
+            // A new title gives the new run's branch another name.
+            e.eng
+                .with_db(|db| {
+                    db.transition(P, 1, |t| {
+                        t.title = "renamed".to_string();
+                        Ok(vec![])
+                    })
+                })
+                .unwrap();
+            e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+            wait_until("started again", || {
+                state(&e, 1).state == TicketState::InProgress
+                    && e.eng
+                        .with_db(|db| db.active_run(P, 1))
+                        .unwrap()
+                        .is_some_and(|r| r.id != old.id)
+            });
+            force(&e, 1, TicketState::Review, Some("merging"));
+            let new = e.eng.with_db(|db| db.active_run(P, 1)).unwrap().unwrap();
+            release(old_exit);
+            e.eng.idle();
+            let t = state(&e, 1);
+            assert_eq!(t.state, TicketState::Review, "{case}");
+            assert_eq!(t.sub_status.as_deref(), Some("merging"), "{case}");
+            let after = e.eng.with_db(|db| db.active_run(P, 1)).unwrap().unwrap();
+            assert_eq!(format!("{after:?}"), format!("{new:?}"), "{case}");
+            let events = e.eng.with_db(|db| db.events(P, 1)).unwrap();
+            for kind in ["checks_failed", "merge_error", "branch_changed"] {
+                assert!(events.iter().all(|x| x.kind != kind), "{kind}, {case}");
+            }
+            assert_eq!(base_sha(&e), base, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_ticket_blocked_during_its_pre_merge_check_is_not_merged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (command, release) = gated_check(dir.path());
+    let cfg = json!({"check_command": command, "rerun_checks_before_merge": "always"});
+    let Some(e) = running(cfg, 1) else {
+        return;
+    };
+    let (base, run) = pre_merge_check(&e, &release, false);
+    e.eng.block_stopped(P, 1, TicketState::Review);
+    release("0");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    assert_eq!(base_sha(&e), base);
+    assert!(e.eng.with_db(|db| db.active_run(P, 1)).unwrap().is_some());
+    assert!(branch_exists(&e, &run.branch));
 }
 
 #[test]

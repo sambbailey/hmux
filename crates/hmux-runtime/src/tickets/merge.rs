@@ -306,7 +306,7 @@ impl TicketEngine {
                     }
                 };
             if rerun {
-                let Some((passed, tail, _)) = self.check_once(project, &run, &cfg)? else {
+                let Some((passed, tail, _shown)) = self.check_once(project, &run, &cfg)? else {
                     return Ok(());
                 };
                 if !passed {
@@ -320,9 +320,13 @@ impl TicketEngine {
                     } else {
                         tail
                     };
-                    return self
-                        .apply(project, id, Input::ChecksFailed { output_tail })
-                        .map(|_| ());
+                    let failed = Input::ChecksFailed { output_tail };
+                    return self.apply_checked(project, id, run.id, failed).map(|_| ());
+                }
+                // Stopped or reset while the command ran: the ticket no longer
+                // wants this merge, and a reset deleted this worker's branch.
+                if !self.at_checks(project, id, run.id) {
+                    return Ok(());
                 }
             }
             if gated && proved.as_deref() != Some(tip.as_str()) {
@@ -549,12 +553,16 @@ impl TicketEngine {
         cfg: &config::BoardConfig,
         tip: &str,
     ) -> Result<()> {
+        // Held until the result is applied, so the screen shows no gap.
+        let mut _shown = None;
         if !cfg.check_command.trim().is_empty() {
-            let Some((passed, output_tail, _)) = self.check_once(project, run, cfg)? else {
+            let Some((passed, output_tail, shown)) = self.check_once(project, run, cfg)? else {
                 return Ok(());
             };
+            _shown = Some(shown);
             if !passed {
-                self.apply(project, id, Input::ChecksFailed { output_tail })?;
+                let failed = Input::ChecksFailed { output_tail };
+                self.apply_checked(project, id, run.id, failed)?;
                 return Ok(());
             }
         }
@@ -563,7 +571,7 @@ impl TicketEngine {
             "{} changed after it was submitted, so nothing was merged; look at the changes again, then approve",
             run.branch
         );
-        self.apply(project, id, Input::BranchChanged { error })?;
+        self.apply_checked(project, id, run.id, Input::BranchChanged { error })?;
         Ok(())
     }
 

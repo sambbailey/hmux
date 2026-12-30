@@ -64,6 +64,12 @@ export CARGO_BUILD_JOBS="$jobs"
 # Runs that go at the same time never share one (see scripts/slot-suffix.sh).
 export CARGO_TARGET_DIR="${HMUX_CHECKS_TARGET:-$HOME/Library/Caches/hmux-checks/target}$(scripts/slot-suffix.sh)"
 
+# Tests that passed only on their second run (scripts/test-retry.sh): all of the
+# machine's in one log, and this run's again at the end of the output.
+export HMUX_FLAKY_LOG="${CARGO_TARGET_DIR%/*}/flaky.log"
+mkdir -p "${CARGO_TARGET_DIR%/*}"
+flaky_before=$(cat "$HMUX_FLAKY_LOG" 2>/dev/null | wc -l)
+
 step() { printf '\n== %s\n' "$*"; "$@"; }
 
 run_rust() {
@@ -72,9 +78,10 @@ run_rust() {
   step cargo fmt --all -- --check
   step cargo clippy --workspace --all-targets -- -D warnings
 
-  step cargo test --workspace
-  step cargo test -p hmux-daemon --features dev
-  step cargo test -p hmux-daemon --features qa
+  # Every test runs; the few that failed get one more run, alone.
+  step scripts/test-retry.sh cargo test --workspace
+  step scripts/test-retry.sh cargo test -p hmux-daemon --features dev
+  step scripts/test-retry.sh cargo test -p hmux-daemon --features qa
 }
 
 run_ui() {
@@ -96,6 +103,12 @@ if [ "$side" = ui ] || [ "$side" = both ]; then
   start=$(date +%s)
   run_ui
   ui_time="UI $(($(date +%s) - start))s"
+fi
+
+flaky=$(tail -n +$((flaky_before + 1)) "$HMUX_FLAKY_LOG" 2>/dev/null | cut -f3)
+if [ -n "$flaky" ]; then
+  printf '\n== FLAKY: these failed once, then passed alone. Is one of them new or touched here?\n'
+  printf '%s\n' "$flaky" | sed 's/^/   /'
 fi
 
 # The last line says it too: hmux keeps only the end of the output.

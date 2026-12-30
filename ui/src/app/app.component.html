@@ -632,7 +632,7 @@
           }
           <!-- The linked remote's tabs: one list, under its own heading. Collapsed, a tray below the list, always in view. -->
           <ng-template #twinTpl let-t>
-            <div class="side-more side-remote" [class.off]="twinOffline()" role="group" [attr.aria-label]="twinName()" (scroll)="onStripScroll($event)">
+            <div class="side-more side-remote" [class.off]="twinOffline()" role="group" [attr.aria-label]="twinName()" hmxScrollEdges (scroll)="onStripScroll($event)">
               @if (!sideRail()) { <span class="side-line" aria-hidden="true"></span> }
               <hmx-machine-head [name]="twinName()" [counts]="twinCounts()" [folded]="twinFolded()" [offline]="twinOffline()" [rail]="onRail()" (toggle)="toggleTwinFold()">
                 <hmx-new-agent-menu floating [agents]="remoteAgents" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="false" (pick)="newAgent($event, t.id)" />
@@ -643,6 +643,9 @@
                 <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: far.tickets, ws: t }" />
                 <ng-container *ngTemplateOutlet="ticketTabsTpl; context: { $implicit: twinTicketRows(), ws: t }" />
                 <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: far.terminals, ws: t }" />
+                @if (sideRail() && !twinOffline()) {
+                  <hmx-new-agent-menu floating [agents]="remoteAgents" (addAgent)="openSettingsAt('agents')" (opened)="agentSetup.refreshIfPending()" [simulators]="false" (pick)="newAgent($event, t.id)" />
+                }
               }
             </div>
           </ng-template>

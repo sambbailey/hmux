@@ -40,15 +40,13 @@ fn spec(name: &str, cmd: &[&str], env: Vec<(String, String)>) -> SessionSpec {
 /// tmux did it, but its answer came too late.
 #[test]
 fn a_session_that_started_late_counts_as_started() {
-    use std::os::unix::fs::PermissionsExt;
     let g = setup();
     let bin = g.dir.path().join("tmux-late");
     let real = g.tmux.bin().display();
     let script = format!(
         "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = new-session ] && {{ '{real}' \"$@\"; exec sleep 30; }}; done\nexec '{real}' \"$@\"\n"
     );
-    std::fs::write(&bin, script).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hmux_test_util::write_executable(&bin, script);
     let conf = g.dir.path().join("hmux.tmux.conf");
     let mut late = Tmux::with_bin(g.tmux.socket_name(), conf, bin);
     late.set_timeout(Duration::from_secs(1));
@@ -408,7 +406,6 @@ fn remain_on_exit_keeps_session() {
 #[test]
 fn agent_shell_sources_interactive_rc() {
     // claude often lives in a dir added only by ~/.zshrc (~/.local/bin).
-    use std::os::unix::fs::PermissionsExt;
     if !std::path::Path::new("/bin/zsh").is_file() {
         return;
     }
@@ -418,8 +415,7 @@ fn agent_shell_sources_interactive_rc() {
     quiet_zdotdir(&zdot);
     std::fs::create_dir_all(&bin).unwrap();
     let fake = bin.join("qa-claude");
-    std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hmux_test_util::write_executable(&fake, "#!/bin/sh\nexit 0\n");
     std::fs::write(
         zdot.join(".zshrc"),
         format!("export PATH=\"{}:$PATH\"\n", bin.display()),

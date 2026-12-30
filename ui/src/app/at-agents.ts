@@ -6,11 +6,15 @@ import { AgentDto } from './api.service';
 const FIRST = 5;
 const SCHEME = 'agent:';
 
-/** An `@agent` chip among the attached files, until its message is sent: `agent:<id>/<name>`. */
+/** An agent's name as a file's: one part, and never an image's. */
+export function chipName(name: string): string {
+  const cleaned = name.replace(/[/\x00-\x1f]/g, '-').replace(/\.(?=(png|jpe?g|gif|webp|heic|bmp|tiff?|svg)$)/i, '-');
+  return /^\.*$/.test(cleaned) ? 'agent' : cleaned;
+}
+
+/** An agent's ref, in a mention link: `agent:<id>/<name>`. */
 export function agentChip(a: Pick<AgentDto, 'id' | 'name'>): string {
-  // The name becomes a file's: one part, and never an image's.
-  const name = a.name.replace(/[/\x00-\x1f]/g, '-').replace(/\.(?=(png|jpe?g|gif|webp|heic|bmp|tiff?|svg)$)/i, '-');
-  return `${SCHEME}${a.id}/${/^\.*$/.test(name) ? 'agent' : name}`;
+  return `${SCHEME}${a.id}/${chipName(a.name)}`;
 }
 
 /** The agent of a chip; null for a real file. */

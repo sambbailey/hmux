@@ -3394,10 +3394,11 @@ mod tests {
 
         /// Swap in a tmux stand-in that always fails, run `f`, restore.
         fn with_failing_tmux(fx: &mut Fx, f: impl FnOnce(&Fx)) {
-            use std::os::unix::fs::PermissionsExt;
             let bin = fx._dir.path().join("broken-tmux");
-            std::fs::write(&bin, "#!/bin/sh\necho 'server exploded' >&2\nexit 1\n").unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            hmux_test_util::write_executable(
+                &bin,
+                "#!/bin/sh\necho 'server exploded' >&2\nexit 1\n",
+            );
             let fake = Tmux::with_bin("hmux-test-broken", fx._dir.path().join("conf"), bin);
             let real = std::mem::replace(&mut fx.state.tmux, fake);
             f(fx);

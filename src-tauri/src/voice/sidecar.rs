@@ -162,14 +162,12 @@ impl Drop for SidecarEngine {
 mod tests {
     use super::*;
     use crate::voice::{VoiceEngine, VoiceEvent};
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     fn script(dir: &std::path::Path, body: &str) -> PathBuf {
         let p = dir.join("hmux-voice");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hmux_test_util::write_executable(&p, format!("#!/bin/sh\n{body}\n"));
         p
     }
 

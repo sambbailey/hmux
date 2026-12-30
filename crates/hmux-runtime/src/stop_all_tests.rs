@@ -420,7 +420,6 @@ fn stopping_leaves_no_session_and_every_agent_stopped() {
 
 #[test]
 fn only_a_tmux_that_says_it_is_empty_is_ended() {
-    use std::os::unix::fs::PermissionsExt;
     let h = start(&world(json!({})));
     let tmux = &h.world.tmux;
     h.terminal(AgentKind::Shell);
@@ -434,8 +433,7 @@ fn only_a_tmux_that_says_it_is_empty_is_ended() {
     let script = format!(
         "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = list-sessions ] && exec sleep 30; done\nexec '{real}' \"$@\"\n"
     );
-    std::fs::write(&bin, script).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hmux_test_util::write_executable(&bin, script);
     let conf = h.state.paths.tmux_conf.clone();
     let mut hung = Tmux::with_bin(tmux.socket_name(), conf, bin);
     hung.set_timeout(std::time::Duration::from_millis(500));

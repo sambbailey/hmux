@@ -1,3 +1,5 @@
+import { loadMessageEditor } from './message-box.component';
+import { boxField } from './message-box.testing';
 import type { Job } from './mate/job';
 import { OverviewViewService } from './overview/overview-view.service';
 import { SimStore } from './sim/sim-store';
@@ -252,6 +254,8 @@ function setup(
   });
   return Object.assign(handlers, { api, remotes: remotesStub, linkStarted });
 }
+
+beforeAll(() => loadMessageEditor());
 
 const twoAgents: StateDto = {
   workspaces: [
@@ -7630,13 +7634,13 @@ describe('simulator tabs', () => {
         for (let i = 0; i < 3; i++) await settle(r.f);
         expect(r.tab()).toBeTruthy();
       };
-      const box = () => r.el.querySelector<HTMLTextAreaElement>('hmx-chat-pane textarea')!;
+      const box = () => boxField(r.el.querySelector<HTMLElement>('hmx-chat-pane')!);
       return { ...r, opens, box };
     }
 
     it('does_not_take_the_selection_or_the_keyboard_from_another_tab', async () => {
       const { f, el, opens, box } = await chatting('a2');
-      const typing = box();
+      const typing = box().el;
       typing.focus();
       await opens();
       expect(f.componentInstance.selectedId()).toBe('a2');
@@ -7647,14 +7651,13 @@ describe('simulator tabs', () => {
 
     it('beside_the_tab_in_view_leaves_what_is_being_typed_there', async () => {
       const { f, el, opens, box } = await chatting('a1');
-      box().focus();
-      box().value = 'and then';
-      box().dispatchEvent(new Event('input'));
+      box().el.focus();
+      box().type('and then');
       await opens();
       expect(f.componentInstance.selectedId()).toBe('a1');
       expect(el.querySelector('hmx-group-view hmx-sim-pane')).toBeTruthy();
       expect(box().value).toBe('and then');
-      expect(document.activeElement).toBe(box());
+      expect(document.activeElement).toBe(box().el);
       f.destroy();
     });
 
@@ -7676,7 +7679,7 @@ describe('simulator tabs', () => {
       f.componentInstance.pickAgent('a2');
       await settle(f);
       await settle(f);
-      expect(document.activeElement).toBe(box());
+      expect(document.activeElement).toBe(box().el);
       f.destroy();
     });
 
@@ -8020,6 +8023,30 @@ describe('AppComponent with a linked workspace', () => {
     expect(tray.querySelector('hmx-rail-label')).toBeNull();
   });
 
+  it('collapsed, a + last in the tray opens a tab on the remote; none while folded or offline', async () => {
+    localStorage.setItem('hmux.sideRail', '1');
+    const { h, el, f } = await open();
+    const newAgent = vi.spyOn(f.componentInstance as any, 'newAgent').mockResolvedValue(undefined);
+    const plus = () => el.querySelector('.side-remote > hmx-new-agent-menu');
+    expect(el.querySelector('.side-remote')!.lastElementChild).toBe(plus());
+    plus()!.querySelector<HTMLButtonElement>('button.new')!.click();
+    await settle(f);
+    plus()!.querySelector<HTMLElement>('.row')!.click();
+    await settle(f);
+    expect(newAgent).toHaveBeenCalledWith('acp', 'far');
+
+    const head = el.querySelector<HTMLButtonElement>('.side-remote hmx-machine-head .head')!;
+    head.click();
+    await settle(f);
+    expect(plus()).toBeNull();
+    head.click();
+    await settle(f);
+    expect(plus()).not.toBeNull();
+    h.remotes.status.set({ r1: { state: 'reconnecting' } });
+    await settle(f);
+    expect(plus()).toBeNull();
+  });
+
   it('folds the section, and remembers it', async () => {
     const { el, f } = await open();
     el.querySelector<HTMLButtonElement>('.side-remote hmx-machine-head .head')!.click();
@@ -8174,5 +8201,23 @@ describe('AppComponent with a linked workspace', () => {
     const app = f.componentInstance as any;
     app.dropWorkspace('w1');
     expect([app.workspaces().map((w: any) => w.id), app.workspace().id, app.selectedId()]).toEqual([['w0'], 'w0', 'o1']);
+  });
+
+  it('removing the Mac workspace while the offline remote’s tab is on screen selects one that remains', async () => {
+    const other = { id: 'w0', name: 'other', path: '/o', groups: [], agents: [agent('o1')] };
+    const { f } = await open({ workspaces: [other, mac, far], selectedWorkspaceId: 'far' } as unknown as StateDto, false);
+    const app = f.componentInstance as any;
+    app.selectedId.set('d1');
+    expect([app.workspace().id, app.selectedId()]).toEqual(['far', 'd1']);
+    app.dropWorkspace('w1');
+    expect([app.workspaces().map((w: any) => w.id), app.workspace().id, app.selectedId()]).toEqual([['w0'], 'w0', 'o1']);
+  });
+
+  it('removing the Mac workspace leaves the remote’s tab on screen while the remote is up', async () => {
+    const { f } = await open();
+    const app = f.componentInstance as any;
+    await press(f, '3');
+    app.dropWorkspace('w1');
+    expect([app.workspace().id, app.selectedId()]).toEqual(['far', 'd1']);
   });
 });

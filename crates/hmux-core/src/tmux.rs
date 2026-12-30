@@ -1190,11 +1190,9 @@ mod tests {
 
     #[test]
     fn hung_tmux_command_times_out() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("slow-tmux");
-        std::fs::write(&bin, "#!/bin/sh\nexec sleep 5\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hmux_test_util::write_executable(&bin, "#!/bin/sh\nexec sleep 5\n");
         let mut t = Tmux::with_bin("hmux-test-timeout", dir.path().join("conf"), bin);
         t.set_timeout(Duration::from_millis(200));
         let start = Instant::now();
@@ -1248,11 +1246,9 @@ mod tests {
 
     #[test]
     fn tmux_output_is_captured() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("fake-tmux");
-        std::fs::write(&bin, "#!/bin/sh\necho 0 s1; echo 1 s2; echo 0 s3\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hmux_test_util::write_executable(&bin, "#!/bin/sh\necho 0 s1; echo 1 s2; echo 0 s3\n");
         let t = Tmux::with_bin("hmux-test-fake", dir.path().join("conf"), bin);
         assert_eq!(t.live_sessions().unwrap(), ["s1", "s3"]);
     }
