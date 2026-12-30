@@ -178,7 +178,8 @@ impl TicketEngine {
                 self.host()
                     .deny_permission(agent_id, "This check is read-only. Use another way.");
             }
-            AgentEvent::PermissionClosed => {}
+            // Not told yet: a checker's lost work is not acted on (planners too).
+            AgentEvent::PermissionClosed | AgentEvent::WorkLost => {}
             AgentEvent::TurnEnded | AgentEvent::Exited { .. } if self.held_by_limit() => {
                 self.drop_check(&project, id)
             }

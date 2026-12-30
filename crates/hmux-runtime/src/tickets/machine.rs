@@ -89,6 +89,8 @@ pub enum Input {
         children: usize,
     },
     TurnEnded,
+    /// A restart cut off the agent's turn or background commands.
+    WorkLost,
     /// An epic lead's turn ended. The engine counts its sub-tasks: `ready`
     /// wait at "ready to merge", `conflicts` wait on the lead to resolve a
     /// merge, `questions` wait on the lead's answer, `open_children` are not
@@ -254,6 +256,7 @@ impl Input {
             Input::Start => "start",
             Input::StartEpic { .. } => "start",
             Input::TurnEnded => "turn_ended",
+            Input::WorkLost => "work_lost",
             Input::LeadTurnEnded { .. } => "lead_turn_ended",
             Input::SubtasksDone => "subtasks_done",
             Input::LeadMerge => "lead_merge",
@@ -755,6 +758,16 @@ fn apply(
                 return Ok("");
             }
             Ok(turn_ended(t, run, cfg, "nudge_prompt", 0, s))
+        }
+        Input::WorkLost => {
+            if !in_progress || busy(t) {
+                return Ok("");
+            }
+            // Not the agent's fault: no nudge is counted. The prompt carries
+            // what was lost (see `Effect::Prompt`).
+            s.event("work_lost", json!({}));
+            s.prompt("nudge_prompt", None);
+            Ok("")
         }
         Input::LeadTurnEnded {
             ready,

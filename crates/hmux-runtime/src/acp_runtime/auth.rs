@@ -65,6 +65,19 @@ pub fn account_changed(prev: &Option<Who>, now: &AuthStatus) -> bool {
     prev.as_ref().is_some_and(|p| *p != who(now))
 }
 
+/// What differs from the last account seen, without naming anyone.
+pub fn change(prev: &Option<Who>, now: &AuthStatus) -> &'static str {
+    let Some((logged_in, email, _)) = prev else {
+        return "a first login";
+    };
+    match (*logged_in, now.logged_in) {
+        (true, false) => "a logout",
+        (false, true) => "a login",
+        _ if *email != now.email => "another account",
+        _ => "another organization",
+    }
+}
+
 /// What `claude auth login` did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -210,6 +223,8 @@ mod tests {
     #[test]
     fn account_changed_cases() {
         let a = Some((true, Some("a@x.com".to_string()), None));
+        assert_eq!(change(&a, &st(false, None)), "a logout");
+        assert_eq!(change(&a, &st(true, Some("b@x.com"))), "another account");
         assert!(!account_changed(&None, &st(true, Some("a@x.com"))));
         assert!(!account_changed(&a, &st(true, Some("a@x.com"))));
         assert!(!account_changed(
