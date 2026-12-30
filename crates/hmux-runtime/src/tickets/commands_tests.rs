@@ -2329,7 +2329,13 @@ mod plan_steps {
         own.sub = Some(sub);
         plan_save_steps(&eng, P, id, vec![own]).unwrap();
         ticket_plan_approve(&eng, P, id).unwrap();
-        assert_eq!(get(&eng, id).state, TicketState::InProgress);
+        let after = get(&eng, id);
+        assert_eq!(
+            after.state,
+            TicketState::InProgress,
+            "{:?}",
+            after.blocked_reason
+        );
         assert_eq!(approvals(&eng, id), 1);
     }
 

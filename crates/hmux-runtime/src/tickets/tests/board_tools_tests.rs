@@ -114,6 +114,26 @@ fn answer_next(e: &Env, allow: bool) -> std::thread::JoinHandle<()> {
     })
 }
 
+/// An agent's ticket starts only with an approved plan: approve every Backlog
+/// one and let the scheduler run.
+fn approve_plans(e: &Env) {
+    e.eng
+        .with_db(|db| {
+            for t in db.tickets(P)? {
+                if t.state == TicketState::Backlog {
+                    db.transition(P, t.id, |t| {
+                        t.plan_approved_ms = Some(1);
+                        Ok(vec![])
+                    })?;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    e.eng.schedule(P);
+    e.eng.idle();
+}
+
 fn confirm_calls(e: &Env) -> Vec<HostCall> {
     e.host
         .calls()
@@ -169,7 +189,7 @@ fn board_create_is_parked_in_hold_mode_even_with_auto_start() {
     .unwrap();
     e.eng.idle();
     assert!(
-        out.contains("Created T-1") && out.contains("parked"),
+        out.contains("Created T-1") && out.contains("waits for the user to approve"),
         "{out}"
     );
     let t = ticket(&e, 1).unwrap();
@@ -197,7 +217,7 @@ fn board_create_auto_mode_starts_without_confirm() {
         return;
     };
     let out = call(&e, "board_create", json!({"title": "Go now"})).unwrap();
-    e.eng.idle();
+    approve_plans(&e);
     assert!(
         out.contains("Created T-1") && !out.contains("parked"),
         "{out}"
@@ -265,8 +285,7 @@ fn auto_mode_releases_parked_chat_tickets_in_order() {
     e.eng
         .with_db(|db| config::save_override(db, Some(P), &auto))
         .unwrap();
-    e.eng.schedule(P);
-    e.eng.idle();
+    approve_plans(&e);
     let st = |t: &Ticket| ticket(&e, t.id).unwrap().state;
     assert_eq!(st(&a), TicketState::InProgress);
     assert_eq!(st(&b), TicketState::InProgress);
@@ -594,6 +613,7 @@ fn cancel_confirms_ends_the_wait() {
         return;
     };
     call(&e, "board_create", json!({"title": "Keep"})).unwrap();
+    approve_plans(&e);
     let eng = e.eng.clone();
     let h = std::thread::spawn(move || {
         while eng.pending_confirms().is_empty() {
@@ -646,6 +666,7 @@ fn refusals_come_before_any_card() {
 fn start_allowed_clears_proposed_and_starts() {
     let Some(e) = env(json!({})) else { return };
     call(&e, "board_create", json!({"title": "Go"})).unwrap();
+    approve_plans(&e);
     let h = answer_next(&e, true);
     assert_eq!(
         call(&e, "board_start", json!({"id": "T-1"})),
@@ -663,6 +684,7 @@ fn move_to_in_progress_starts_and_to_backlog_resets() {
         return;
     };
     call(&e, "board_create", json!({"title": "Work"})).unwrap();
+    approve_plans(&e);
     let h = answer_next(&e, true);
     assert_eq!(
         call(&e, "board_move", json!({"id": 1, "to": "in_progress"})),
@@ -804,6 +826,7 @@ fn start_and_move_on_a_full_board_report_queued() {
     for t in ["a", "b", "c"] {
         call(&e, "board_create", json!({"title": t})).unwrap();
     }
+    approve_plans(&e);
     let h = answer_next(&e, true);
     assert_eq!(
         call(&e, "board_start", json!({"id": 1})),
@@ -911,6 +934,7 @@ fn epic_create_and_start_warn_without_check_command() {
     let out = call(&e, "board_create", json!({"title": "Plain"})).unwrap();
     assert!(!out.contains("No check command"), "{out}");
     call(&e, "board_create", json!({"title": "Part", "parent_id": 1})).unwrap();
+    approve_plans(&e);
     let h = answer_next(&e, true);
     let out = call(&e, "board_start", json!({"id": 1})).unwrap();
     h.join().unwrap();
@@ -977,6 +1001,7 @@ fn chat_sub_tasks_start_one_at_a_time() {
         return;
     };
     let out = epic_with_subs(&e, &[json!({}), json!({}), json!({}), json!({})]);
+    approve_plans(&e);
     assert!(!out[0].contains("starts after"), "{}", out[0]);
     assert!(out[1].contains("T-1.2 starts after T-1.1."), "{}", out[1]);
     assert!(out[3].contains("T-1.4 starts after T-1.3."), "{}", out[3]);
@@ -995,6 +1020,7 @@ fn parallel_sub_tasks_start_together_within_the_limit() {
     };
     let p = json!({"parallel": true});
     let out = epic_with_subs(&e, &[p.clone(), p.clone(), p]);
+    approve_plans(&e);
     assert!(out.iter().all(|o| !o.contains("starts after")), "{out:?}");
     assert_eq!(running(&e), [2, 3]);
 }
@@ -1005,6 +1031,7 @@ fn deleting_a_link_does_not_start_the_rest_early() {
         return;
     };
     epic_with_subs(&e, &[json!({}), json!({}), json!({})]);
+    approve_plans(&e);
     e.eng.delete(P, 3).unwrap();
     e.eng.idle();
     assert_eq!(running(&e), [2]);
@@ -1089,4 +1116,65 @@ fn board_update_sets_and_clears_what_a_ticket_starts_after() {
     assert_eq!(ticket(&e, 4).unwrap().starts_after, None);
     set(3, "none").unwrap();
     assert_eq!(ticket(&e, 3).unwrap().starts_after, None);
+}
+
+#[test]
+fn board_start_and_move_refuse_an_unplanned_ticket_in_either_mode() {
+    for mode in ["auto", "hold"] {
+        let Some(e) = env(json!({"agent_ticket_mode": mode})) else {
+            return;
+        };
+        call(&e, "board_create", json!({"title": "x"})).unwrap();
+        for (tool, args) in [
+            ("board_start", json!({"id": 1})),
+            ("board_move", json!({"id": 1, "to": "in_progress"})),
+        ] {
+            let err = call(&e, tool, args).unwrap_err();
+            assert!(err.contains("is being planned"), "{mode} {tool}: {err}");
+        }
+        assert!(confirm_calls(&e).is_empty());
+        assert_eq!(ticket(&e, 1).unwrap().state, TicketState::Backlog);
+    }
+}
+
+#[test]
+fn a_leads_sub_task_on_a_running_epic_is_not_gated() {
+    let Some(e) = env(json!({})) else {
+        return;
+    };
+    let epic = e
+        .eng
+        .create(
+            P,
+            NewTicket {
+                title: "e".into(),
+                description: String::new(),
+                acceptance: String::new(),
+                created_by: CreatedBy::Chat,
+                proposed: true,
+                screenshots: Vec::new(),
+                starts_after: None,
+                kind: crate::tickets::TicketKind::Epic,
+                parent_id: None,
+            },
+        )
+        .unwrap();
+    let sub = e
+        .eng
+        .create(
+            P,
+            NewTicket {
+                title: "s".into(),
+                description: String::new(),
+                acceptance: String::new(),
+                created_by: CreatedBy::Ticket(epic.id),
+                proposed: false,
+                screenshots: Vec::new(),
+                starts_after: None,
+                kind: crate::tickets::TicketKind::Task,
+                parent_id: Some(epic.id),
+            },
+        )
+        .unwrap();
+    assert!(!crate::tickets::autoplan::unplanned(&sub, None));
 }

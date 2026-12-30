@@ -6,6 +6,7 @@
 use super::merger::MergeView;
 use std::path::{Path, PathBuf};
 
+use super::autoplan::{self, AutoPlan};
 use super::config::{self, PermissionMode, SaveError};
 use super::confirm::{ConfirmAction, ConfirmRequest};
 use super::db::Db;
@@ -107,6 +108,19 @@ pub struct TicketDto {
     /// Made by "Plan it with Claude" and not renamed yet: the title is a
     /// stopgap the UI hides.
     pub naming: bool,
+    /// Backlog only: where hmux's own planning stands (see `autoplan::shown`).
+    pub auto_plan: Option<String>,
+    /// What the planner asked, while `auto_plan` is `asking`.
+    pub auto_plan_question: Option<String>,
+}
+
+impl TicketDto {
+    fn set_auto_plan(&mut self, t: &Ticket, a: Option<&AutoPlan>) {
+        self.auto_plan = autoplan::shown(t, a).map(String::from);
+        self.auto_plan_question = a
+            .filter(|_| self.auto_plan.as_deref() == Some("asking"))
+            .and_then(|a| a.question.clone());
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -303,6 +317,8 @@ fn ticket_dto(
         // Callers that know the ticket's events refine this (`planner_edited`).
         plan_stage: plan_stage(t, false).to_string(),
         naming: false,
+        auto_plan: None,
+        auto_plan_question: None,
     }
 }
 
@@ -544,6 +560,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         let reviewing = db.reviewing_runs(project)?;
         let edited = db.planner_edited_ids(project)?;
         let namings = db.naming_titles(project)?;
+        let mut autos = db.auto_plans(project)?;
         for t in all.iter().cloned() {
             let waiting = is_waiting(&t, &all);
             let run = db.active_run(project, t.id)?;
@@ -569,6 +586,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 plan_stage(&t, is_edited),
                 is_naming(&t, namings.get(&t.id).map(String::as_str), is_edited),
             );
+            let auto = autos.remove(&t.id);
             rows.push((
                 t,
                 run,
@@ -579,6 +597,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 queue,
                 fam,
                 stage,
+                auto,
             ));
         }
         Ok((cfg, rows))
@@ -588,7 +607,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
     let tickets: Vec<TicketDto> = rows
         .iter()
         .map(
-            |(t, run, failing, last_error, active, waiting, queue, fam, stage)| {
+            |(t, run, failing, last_error, active, waiting, queue, fam, stage, auto)| {
                 let stat = match (&repo, run) {
                     (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
                         git::diff_stat(repo, &effective_base(repo, r), &r.branch).ok()
@@ -605,10 +624,12 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
                 let would_start = cfg.auto_start
                     && t.state == TicketState::Backlog
-                    && !(t.proposed || unapproved || *waiting);
+                    && !(t.proposed || unapproved || *waiting)
+                    && !autoplan::unplanned(t, auto.as_ref());
                 dto.limited_until = limited.filter(|_| would_start);
                 dto.plan_stage = stage.0.to_string();
                 dto.naming = stage.1;
+                dto.set_auto_plan(t, auto.as_ref());
                 fam.clone().apply(&mut dto);
                 dto
             },
@@ -833,6 +854,12 @@ pub fn ticket_park(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
             Some(epic) => !parent_ready(db, project, epic)?,
             None => false,
         };
+        // Answering from the ticket page parks first; the plan still approves itself.
+        if super::autoplan::in_hand(db.auto_plan(project, id)?.as_ref()) {
+            return db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"));
+        }
         db.transition(project, id, |t| {
             if t.state != TicketState::Backlog || super::machine::busy(t) {
                 bail!("{} has already started", t.label());
@@ -878,7 +905,18 @@ pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<StartO
         eng.start_waiting(project, id)?;
         return Ok(StartOutcome::Started);
     }
+    let before = eng.with_db(|db| {
+        let t = db.ticket(project, id)?;
+        Ok::<_, anyhow::Error>((t, db.auto_plan(project, id)?))
+    })?;
     let outcome = eng.start_if_free(project, id)?;
+    // Started by hand: the ticket needs no plan any more, so it can wait for
+    // a slot without the scheduler refusing it.
+    if let (Some(t), plan) = before {
+        if super::autoplan::unplanned(&t, plan.as_ref()) {
+            eng.skip_auto_plan(project, id)?;
+        }
+    }
     let now = eng.host().now_ms();
     eng.with_db(|db| {
         db.transition(project, id, |t| {
@@ -1420,6 +1458,8 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         stat,
     );
     ticket.checks_queued = eng.checks_queued(project, id);
+    let auto = eng.with_db(|db| db.auto_plan(project, id))?;
+    ticket.set_auto_plan(&d.ticket, auto.as_ref());
     if d.ticket.state == TicketState::Review {
         ticket.last_error = last_merge_error(&d.events);
         ticket.review_verdict = last_review_verdict(&d.events);

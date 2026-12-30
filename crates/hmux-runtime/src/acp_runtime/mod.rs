@@ -489,6 +489,19 @@ pub trait TicketTools: Send + Sync {
     fn plan_call(&self, _agent_id: &str, _tool: &str, _args: &Value) -> Result<String, String> {
         Err("plan tools are not available here".into())
     }
+    /// True when this agent is checking a ticket's plan.
+    fn is_plan_checker(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// Run `plan_check_done` for checker tab `agent_id`.
+    fn plan_check_call(
+        &self,
+        _agent_id: &str,
+        _tool: &str,
+        _args: &Value,
+    ) -> Result<String, String> {
+        Err("plan check tools are not available here".into())
+    }
     /// The read-only tool patterns a planner may use without a card.
     fn planner_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
         Vec::new()

@@ -432,6 +432,38 @@ describe('BacklogPageComponent', () => {
     expect(c.calls).toEqual([]);
   });
 
+  it('says where hmux planning stands', async () => {
+    const { status, show } = await setup({ t: ticket({ autoPlan: 'queued' }) });
+    expect(status()).toBe('Waiting to be planned');
+    await show(ticket({ autoPlan: 'planning' }));
+    expect(status()).toBe('Planning');
+    await show(ticket({ autoPlan: 'asking' }));
+    expect(status()).toBe('Needs your answer');
+    await show(ticket({ autoPlan: 'failed' }));
+    expect(status()).toBe('Couldn’t plan');
+    await show(ticket({ autoPlan: 'ready', proposed: false }));
+    expect(status()).toBe('Plan ready');
+  });
+
+  it('shows the planner’s question in full, with or without its chat', async () => {
+    const question = 'Start containers without asking?\nKeep the old store?';
+    const t = ticket({ proposed: false, autoPlan: 'asking', autoPlanQuestion: question });
+    for (const agents of [[agent('needs_you')], []]) {
+      const a = await setup({ t, agents });
+      expect(a.line()).toContain(question);
+      const dock = a.el.querySelector('.hmx-dockline')!;
+      expect(dock.classList.contains('full')).toBe(true);
+      expect(dock.querySelector('.dot')!.getAttribute('data-kind')).toBe('ask');
+      TestBed.resetTestingModule();
+    }
+  });
+
+  it('answering the planner’s question leaves the ticket in the queue', async () => {
+    const a = await setup({ t: ticket({ proposed: false, autoPlan: 'asking' }), agents: [agent('needs_you')] });
+    a.chat()!.sent.emit();
+    expect(a.calls).toEqual([]);
+  });
+
   it('opened to plan, it plans straight away, once', async () => {
     const a = await setup({ before: () => TestBed.inject(TicketTabsService).open('w', 7, { plan: true }) });
     expect(a.calls).toEqual(['planOpen']);

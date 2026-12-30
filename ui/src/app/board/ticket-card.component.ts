@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import { TicketDto } from '../api.service';
+import { AutoPlanState, TicketDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
 import { formatWhen } from '../usage';
 import { ClaudeMarkComponent } from '../claude-mark.component';
@@ -10,8 +10,20 @@ export function waitsForSlot(t: { state: string; subStatus?: string | null }): b
   return t.state === 'review' && t.subStatus === 'waiting for slot';
 }
 
+/** How hmux's own planning of a ticket reads on its card and page. */
+export const AUTO_PLAN_WORDS: Record<AutoPlanState, string> = {
+  queued: 'Waiting to be planned',
+  planning: 'Planning',
+  asking: 'Needs your answer',
+  ready: 'Plan ready',
+  failed: 'Couldn’t plan',
+};
+/** Planning waits for the owner. */
+const planStuck = (s: AutoPlanState | null | undefined) => s === 'asking' || s === 'failed';
+
 /** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
-export function ticketDot(t: Pick<TicketDto, 'state'> & { subStatus?: string | null }): string {
+export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan'> & { subStatus?: string | null }): string {
+  if (planStuck(t.autoPlan)) return 'needs_you';
   switch (t.state) {
     case 'in_progress': return 'running';
     case 'blocked': return 'needs_you';
@@ -51,16 +63,16 @@ export function labelFor(id: number, t: TicketDto | null | undefined): string {
   selector: 'hmx-ticket-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ClaudeMarkComponent],
-  host: { '[class.blocked]': 'ticket().state === "blocked"', '[class.planning]': 'planning()' },
+  host: { '[class.blocked]': 'ticket().state === "blocked" || stuck()', '[class.planning]': 'open()' },
   template: `
     @if (ticket().naming) { <div class="title naming" [title]="ticket().title">Naming…</div> } @else { <div class="title">{{ ticket().title }}</div> }
     <div class="row">
-      @if (planning() || hasAgent()) { <hmx-claude-mark [size]="12" /> }
-      <span class="who" [class.none]="!planning() && !hasAgent()">{{ who() }}</span>
+      @if (open() || hasAgent()) { <hmx-claude-mark [size]="12" /> }
+      <span class="who" [class.none]="!open() && !hasAgent()">{{ who() }}</span>
       @if (isEpic()) { <span class="hmx-tag">EPIC</span> }
       <span class="id mono">{{ label() }}</span>
     </div>
-    @if (ticket().state === 'blocked' && ticket().blockedDetail; as d) { <div class="ask" [title]="d">{{ d }}</div> }
+    @if (ask(); as d) { <div class="ask" [title]="d">{{ d }}</div> }
     @if (status(); as s) {
       <div class="row">
         @if (s.kind === 'ok') {
@@ -145,13 +157,21 @@ export class TicketCardComponent {
     const d = ticketDot(this.ticket());
     return d === 'running' && this.limitMs() !== null ? 'limited' : d;
   });
+  protected readonly stuck = computed(() => planStuck(this.ticket().autoPlan));
+  /** A planning chat is at work on it; one that only waits or has finished doesn't count. */
+  protected readonly open = computed(() => this.planning() && (this.ticket().autoPlan ?? 'planning') === 'planning');
+  /** The question it waits on. */
+  protected readonly ask = computed(() => {
+    const t = this.ticket();
+    return t.state === 'blocked' ? t.blockedDetail : t.autoPlanQuestion;
+  });
   protected readonly isEpic = computed(() => this.ticket().kind === 'epic');
   /** `T-90`, or `T-90.1` for the first sub-task of epic 90. */
   protected readonly label = computed(() => ticketLabel(this.ticket()));
   protected readonly hasAgent = computed(() => !!this.ticket().agentId && this.ticket().state !== 'backlog');
   /** Who has the ticket now. Ticket agents are always hmux's own Claude tabs. */
   protected readonly who = computed(() => {
-    if (this.planning()) return 'Planning';
+    if (this.open()) return 'Planning';
     if (!this.hasAgent()) return this.ticket().state === 'backlog' ? 'Not started' : 'No agent';
     if (this.reviewing() && !this.ticket().reviewQueuePosition) return 'Reviewer';
     return this.isEpic() ? 'Lead' : 'Claude';
@@ -166,6 +186,7 @@ export class TicketCardComponent {
   protected readonly status = computed<CardStatus | null>(() => {
     const t = this.ticket();
     if (t.state === 'blocked') return { text: 'Needs you', kind: 'needs' };
+    if (t.autoPlan && this.stuck()) return { text: AUTO_PLAN_WORDS[t.autoPlan], kind: 'needs' };
     if (waitsForSlot(t)) return { text: SENT_BACK_LINE, kind: 'plain' };
     if (t.state === 'review' && t.reviewQueuePosition) return { text: `In review queue · #${t.reviewQueuePosition}`, kind: 'reviewing' };
     if (this.reviewing()) return { text: `Reviewing…${this.round() > 1 ? ` round ${this.round()}/${this.rounds()}` : ''}`, kind: 'reviewing' };
@@ -180,7 +201,8 @@ export class TicketCardComponent {
     const count = m ? `${m[0]} of ${m[1]} merged` : '';
     if (t.checksQueued) return { text: 'Waiting to run checks', kind: 'plain' };
     if (t.state === 'in_progress') return { text: [count, t.progress].filter(Boolean).join(' · ') || 'Running', kind: 'plain' };
-    if (this.planning()) return null;
+    // The top row already says Planning while the planner works.
+    if (this.open()) return null;
     const text = [count, this.tags()].filter(Boolean).join(' · ');
     if (text) return { text, kind: t.state === 'review' && t.reviewVerdict === 'pass' ? 'ok' : 'plain' };
     return t.state === 'review' ? { text: 'Ready for review', kind: 'plain' } : null;
@@ -231,12 +253,14 @@ export class TicketCardComponent {
   protected readonly tags = computed(() => {
     const t = this.ticket();
     const out: string[] = [];
+    if (t.autoPlan) out.push(AUTO_PLAN_WORDS[t.autoPlan]);
     if (t.waiting && t.startsAfter != null) out.push(`After ${labelFor(t.startsAfter, this.waitsFor())}`);
     if (t.state === 'review' && t.reviewVerdict === 'pass') out.push('Reviewer passed');
     if (t.state === 'review' && t.reviewVerdict === 'gave_up') out.push('Reviewer gave up');
     if (t.state === 'review' && t.reviewVerdict === 'failed') out.push('Reviewer failed');
     if (t.createdByLabel) out.push(`From ${t.createdByLabel}`);
-    if (t.proposed) out.push(out.length ? 'draft' : 'Draft');
+    // Where planning stands says more than that it is a draft.
+    if (t.proposed && !t.autoPlan) out.push(out.length ? 'draft' : 'Draft');
     return out.join(' · ');
   });
 }
