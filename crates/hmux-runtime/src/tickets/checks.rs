@@ -31,7 +31,7 @@ pub fn slot(what: &str, wanted: impl Fn() -> bool) -> Option<Slot> {
 }
 
 #[cfg(not(test))]
-fn lock_path() -> PathBuf {
+pub(crate) fn lock_path() -> PathBuf {
     full_run::default_path()
 }
 

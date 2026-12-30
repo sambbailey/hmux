@@ -1,6 +1,7 @@
 //! Data shapes the UI reads (`get_state`, `usage-changed`, …) and the
 //! restart helper shared by the app and the QA driver.
 
+use crate::tickets::live_checks::ChecksDto;
 use hmux_core::claude_sessions;
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::settings::Settings;
@@ -89,6 +90,10 @@ pub struct AgentDto {
     /// Filled from `CoreState.limit_waits`, not the store.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limited_until: Option<u64>,
+    /// Its ticket's checks, while they wait for a turn or run. Filled from the
+    /// ticket engine; `status` is not changed by them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<ChecksDto>,
     /// An agent-team teammate of a Claude tab.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub teammate: bool,
@@ -171,6 +176,7 @@ impl From<&Agent> for AgentDto {
             run_name: a.run.as_ref().map(|r| r.name.clone()),
             run_end: a.run.as_ref().and_then(|r| r.ended),
             limited_until: None,
+            checks: None,
             teammate: a.acp.as_ref().is_some_and(|i| i.teammate),
             job: a.acp.as_ref().and_then(|i| i.shown_job()),
             look: a.acp.as_ref().and_then(|i| i.look.clone()),
@@ -361,6 +367,13 @@ pub fn fill_teammates(
         if let Some(t) = teammates.get(&a.id) {
             a.teammates = t.clone();
         }
+    }
+}
+
+/// Mark the agents whose ticket waits for or runs its checks.
+pub fn fill_checks(dto: &mut StateDto, checks: &std::collections::HashMap<String, ChecksDto>) {
+    for a in dto.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
+        a.checks = checks.get(&a.id).cloned();
     }
 }
 

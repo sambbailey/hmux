@@ -24,6 +24,8 @@ export interface TabHost {
   statusText(a: AgentDto): string;
   /** How long it has worked ("3:05"); null unless it is at work. */
   elapsed(a: AgentDto): string | null;
+  /** Its ticket's checks ("queued 2:10", "checks 3:05"); null when it has none. */
+  checks(a: AgentDto): string | null;
   /** How long a quiet one has been silent ("9m"); null unless quiet. */
   quiet(a: AgentDto): string | null;
   /** When the limit it waits for lifts ("16:10"). */
@@ -244,6 +246,8 @@ export class SideTabComponent {
     const host = this.host();
     const a = this.claude() ?? (this.agent()?.reviewOf ? this.agent() : null);
     if (!a) return null;
+    const checks = host.checks(a);
+    if (checks) return { kind: 'run', text: checks };
     const until = a.status === 'running' && !this.under() ? host.limitResets(a) : null;
     if (until) return { kind: 'until', text: until };
     const quiet = this.under() ? null : host.quiet(a);

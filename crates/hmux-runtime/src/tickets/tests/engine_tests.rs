@@ -1,3 +1,4 @@
+use crate::tickets::live_checks::{ChecksDto, ChecksState};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -2220,18 +2221,29 @@ fn reconcile_interrupted_checks() {
         .blocked_reason
         .unwrap()
         .contains("hmux restarted during checks"));
+    assert_eq!(e.eng.checks_of(P, 1), None);
 }
 
 #[test]
 fn reconcile_interrupted_checks_auto_resume_resubmits() {
-    let Some(e) = started(json!({"check_command": "true", "on_restart": "auto_resume"})) else {
-        return;
-    };
-    work(&e, 1, "w.txt", "w\n");
-    leave_sub_status(&e, 1, "running checks");
-    e.eng.reconcile_all();
-    e.eng.idle();
-    assert_eq!(state(&e, 1).state, TicketState::Review);
+    // The turn is free, and then held by another run.
+    for held in [false, true] {
+        let Some(e) = started(json!({"check_command": "sleep 1", "on_restart": "auto_resume"}))
+        else {
+            return;
+        };
+        work(&e, 1, "w.txt", "w\n");
+        leave_sub_status(&e, 1, "running checks");
+        let slot = held.then(|| crate::tickets::checks::slot("a test", || true));
+        e.eng.reconcile_all();
+        if held {
+            wait_until("waiting again", || is(&e, 1, ChecksState::Waiting));
+        }
+        drop(slot);
+        wait_until("running again", || is(&e, 1, ChecksState::Running));
+        e.eng.idle();
+        assert_eq!(state(&e, 1).state, TicketState::Review);
+    }
 }
 
 #[test]
@@ -5453,6 +5465,167 @@ fn a_queued_check_says_so() {
     e.eng.idle();
     assert!(!e.eng.checks_queued(P, 1));
     assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+fn checks(e: &Env, id: u32) -> Option<ChecksDto> {
+    e.eng.checks_of(P, id)
+}
+
+fn is(e: &Env, id: u32, state: ChecksState) -> bool {
+    checks(e, id).is_some_and(|c| c.state == state)
+}
+
+#[test]
+fn a_waiting_check_names_the_holder() {
+    for (what, holder) in [
+        (format!("hmux checks for T-7 of {P}"), Some("T-7")),
+        ("a test".to_string(), None),
+    ] {
+        let Some(e) = running(json!({"check_command": "true"}), 1) else {
+            return;
+        };
+        let slot = crate::tickets::checks::slot(&what, || true);
+        e.eng.input(P, 1, submit()).unwrap();
+        // The lock is shared by the tests of this process: another may hold it.
+        wait_until("waiting", || is(&e, 1, ChecksState::Waiting));
+        if slot.is_some() {
+            wait_until("holder", || {
+                checks(&e, 1).is_some_and(|c| c.holder.as_deref() == holder)
+            });
+        }
+        drop(slot);
+        e.eng.idle();
+        assert_eq!(checks(&e, 1), None);
+    }
+}
+
+#[test]
+fn two_submitted_tickets_one_runs_one_waits() {
+    let Some(e) = running(json!({"check_command": "sleep 1", "max_concurrent": 2}), 2) else {
+        return;
+    };
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("running", || is(&e, 1, ChecksState::Running));
+    e.eng.input(P, 2, submit()).unwrap();
+    wait_until("second waits", || {
+        checks(&e, 2).is_some_and(|c| c.holder.as_deref() == Some("T-1"))
+    });
+    assert!(is(&e, 1, ChecksState::Running));
+    assert!(e.eng.checks_queued(P, 2));
+    assert!(!e.eng.checks_queued(P, 1));
+    e.eng.idle();
+    assert!(e.eng.agent_checks().is_empty());
+}
+
+#[test]
+fn a_reset_ticket_shows_no_checks() {
+    // While it waits for its turn.
+    let Some(e) = running(json!({"check_command": "true"}), 1) else {
+        return;
+    };
+    let slot = crate::tickets::checks::slot("a test", || true);
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("waiting", || is(&e, 1, ChecksState::Waiting));
+    // Checks in flight refuse a reset: the owner stops the ticket first.
+    e.eng.block_all_stopped();
+    assert_eq!(checks(&e, 1), None);
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    assert_eq!(checks(&e, 1), None);
+    assert!(e.eng.agent_checks().is_empty());
+    drop(slot);
+    e.eng.idle();
+    // While the command runs.
+    let Some(e) = running(json!({"check_command": "sleep 1"}), 1) else {
+        return;
+    };
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("running", || is(&e, 1, ChecksState::Running));
+    e.eng.block_all_stopped();
+    assert_eq!(checks(&e, 1), None);
+    assert!(e.eng.agent_checks().is_empty());
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    assert_eq!(checks(&e, 1), None);
+    assert!(e.eng.agent_checks().is_empty());
+    e.eng.idle();
+}
+
+#[test]
+fn an_old_check_does_not_clear_a_new_one() {
+    // The old command passes, then fails: neither result is the new run's.
+    for old_exit in ["0", "1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join("gate");
+        // Each release lets one command through, with the exit code written.
+        let release = |code: &str| {
+            let tmp = dir.path().join("tmp");
+            std::fs::write(&tmp, code).unwrap();
+            std::fs::rename(&tmp, &gate).unwrap();
+        };
+        let command = format!(
+            "until [ -e '{g}' ]; do sleep 0.02; done; r=$(cat '{g}'); rm '{g}'; exit $r",
+            g = gate.display()
+        );
+        let Some(e) = running(json!({"check_command": command}), 1) else {
+            return;
+        };
+        e.eng.input(P, 1, submit()).unwrap();
+        wait_until("running", || is(&e, 1, ChecksState::Running));
+        e.eng.block_all_stopped();
+        e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+        // Auto-start picks it up again, as a new run.
+        wait_until("started again", || {
+            state(&e, 1).state == TicketState::InProgress
+                && e.eng.with_db(|db| db.active_run(P, 1)).unwrap().is_some()
+        });
+        e.eng.input(P, 1, submit()).unwrap();
+        wait_until("waits behind itself", || is(&e, 1, ChecksState::Waiting));
+        assert_eq!(checks(&e, 1).unwrap().holder, None);
+        release(old_exit);
+        // The old check leaves the registry only once it is done with its result.
+        wait_until("old check gone", || {
+            e.eng.check_entries(Some((P, 1))).len() == 1
+        });
+        wait_until("new run runs", || is(&e, 1, ChecksState::Running));
+        let t = state(&e, 1);
+        assert_eq!(t.state, TicketState::InProgress, "old exit {old_exit}");
+        assert_eq!(t.sub_status.as_deref(), Some("running checks"));
+        release("0");
+        e.eng.idle();
+        assert_eq!(state(&e, 1).state, TicketState::Review);
+    }
+}
+
+#[test]
+fn checks_end_without_a_gap() {
+    for (command, passes) in [("true", true), ("false", false)] {
+        let Some(e) = running(json!({"check_command": command}), 1) else {
+            return;
+        };
+        e.eng.input(P, 1, submit()).unwrap();
+        e.eng.idle();
+        let t = state(&e, 1);
+        if passes {
+            assert_eq!(t.state, TicketState::Review);
+        } else {
+            assert_eq!(t.state, TicketState::InProgress);
+            assert_eq!(t.sub_status, None);
+        }
+        assert_eq!(checks(&e, 1), None);
+        let calls = e.host.calls();
+        let applied = calls
+            .iter()
+            .rposition(|c| match c {
+                HostCall::Notify { .. } => passes,
+                HostCall::Prompt { text, .. } => !passes && text.contains("checks"),
+                _ => false,
+            })
+            .expect("the result was applied");
+        let last = calls
+            .iter()
+            .rposition(|c| *c == HostCall::AgentsChanged)
+            .expect("the app was told");
+        assert!(last > applied, "{calls:?}");
+    }
 }
 
 #[test]

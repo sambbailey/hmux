@@ -51,6 +51,19 @@ function render(agent: Record<string, unknown>) {
 }
 
 describe('AgentCellComponent', () => {
+  it('the status line says where a ticket’s checks stand, and for how long', () => {
+    for (const status of ['done', 'idle']) {
+      const f = render({ kind: 'acp', status, checks: { state: 'waiting', holder: 'T-54', sinceMs: Date.now() - 130_000 } });
+      const line = (f.nativeElement as HTMLElement).querySelector('.status-line')!;
+      expect(line.querySelector('.st')!.textContent).toBe('Waiting to run checks · after T-54');
+      expect(line.querySelector('.st-time')!.textContent!.trim()).toBe('· 2:10');
+      expect(line.textContent).not.toMatch(/Done|Idle|quiet/);
+      TestBed.resetTestingModule();
+    }
+    const asks = render({ kind: 'acp', status: 'needs_you', checks: { state: 'running', sinceMs: 0 } });
+    expect((asks.nativeElement as HTMLElement).querySelector('.st')!.textContent).toBe('Needs you');
+  });
+
   it('in Overview it shows a chat too, and gives it the keyboard', () => {
     const f = render({ kind: 'acp' });
     const chat = f.debugElement.query((d) => d.name === 'hmx-chat-pane').componentInstance as StubChat;

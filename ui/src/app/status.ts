@@ -1,4 +1,5 @@
-import type { AgentDto, AgentKind } from './api.service';
+import type { AgentDto, AgentKind, ChecksDto } from './api.service';
+import { formatElapsed } from './elapsed';
 
 /**
  * How an agent is presented: a Terminal running Claude Code looks and
@@ -28,6 +29,26 @@ export function statusLabel(status: string): string {
   return LABELS[status] ?? status;
 }
 
+/** The checks a tab shows in place of running, done or idle. Needs you and Stopped win. */
+export function checksOf(a: Pick<AgentDto, 'status' | 'checks'>): ChecksDto | null {
+  return a.status === 'needs_you' || a.status === 'stopped' ? null : (a.checks ?? null);
+}
+
+/** The status a tab is sorted and drawn by: at its checks it is at work, not done or idle. */
+export function shownStatus(a: Pick<AgentDto, 'status' | 'checks'>): string {
+  return checksOf(a) ? 'running' : a.status;
+}
+
+export function checksLabel(c: ChecksDto): string {
+  if (c.state === 'running') return 'Running checks';
+  return c.holder ? `Waiting to run checks · after ${c.holder}` : 'Waiting to run checks';
+}
+
+/** The short form for a tab: `queued 2:10` or `checks 3:05`. */
+export function checksTab(c: ChecksDto, now: number): string {
+  return `${c.state === 'waiting' ? 'queued' : 'checks'} ${formatElapsed(now - c.sinceMs)}`;
+}
+
 /** When the usage limit an agent waits for lifts (ms), or null when it isn't waiting. */
 export function limitWaitMs(a: Pick<AgentDto, 'status' | 'limitedUntil'>): number | null {
   return a.status === 'running' && a.limitedUntil != null ? a.limitedUntil * 1000 : null;
@@ -55,6 +76,8 @@ export function tabStatusLabel(a: AgentDto): string {
 }
 
 /** An agent's status in words; a running one that waits for the usage limit says so. */
-export function agentStatusLabel(a: Pick<AgentDto, 'status' | 'limitedUntil'>): string {
+export function agentStatusLabel(a: Pick<AgentDto, 'status' | 'limitedUntil' | 'checks'>): string {
+  const c = checksOf(a);
+  if (c) return checksLabel(c);
   return limitWaitMs(a) === null ? statusLabel(a.status) : 'Waiting for limit';
 }

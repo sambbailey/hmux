@@ -44,7 +44,17 @@ export interface RunOn {
   appId: string;
   name: string;
 }
+/** A ticket's checks while they wait for a turn or run. An older remote sends none. */
+export interface ChecksDto {
+  state: 'waiting' | 'running';
+  /** Who has the turn a waiting check waits for, when known. */
+  holder?: string;
+  /** When the wait, or the run, began (Unix ms). */
+  sinceMs: number;
+}
+
 export interface AgentDto {
+  checks?: ChecksDto;
   id: string;
   name: string;
   status: string;
@@ -995,6 +1005,7 @@ export interface TicketDto {
   checksFailing: boolean;
   /** Its checks wait for another ticket's to finish. */
   checksQueued?: boolean;
+  checks?: ChecksDto;
   retries: number;
   /** Review only: why the last approve's merge failed. */
   lastError?: string | null;

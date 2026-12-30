@@ -259,7 +259,7 @@ export function mockShell(cwd: string): string[] {
 }
 
 /** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) `terminals` (agents and terminals mixed) `simulators`, `team` (a lead with four teammates), or `overview` (the scene of its mock), `overview-many` (20 workspaces, 30 agents) and `overview-idle`. */
-export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators' | 'team' | 'overview' | 'overview-many' | 'overview-idle';
+export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators' | 'team' | 'overview' | 'overview-many' | 'overview-idle' | 'checks';
 
 /** The `limit` scenario: the Claude tab waits, and the limit lifts in 40 minutes. */
 const MOCK_LIMIT_S = Math.floor(Date.now() / 1000) + 2_400;
@@ -508,7 +508,25 @@ function crowdState(): StateDto {
   return { selectedWorkspaceId: 'w1', heats, workspaces: [{ id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', lastAgentId: 'c1', groups: [], agents }] };
 }
 
+/** T-55 waits for its turn while T-54 runs its checks, both agents' turns over; T-56 is at work (docs/design/checks-state-mock.html). */
+function checksScene() {
+  const now = Date.now();
+  return [
+    { id: 'k55', ticket: 55, title: 'Say when checks wait', status: 'done', checks: { state: 'waiting' as const, holder: 'T-54', sinceMs: now - 130_000 } },
+    { id: 'k54', ticket: 54, title: 'Remote files', status: 'idle', checks: { state: 'running' as const, sinceMs: now - 185_000 } },
+    { id: 'k56', ticket: 56, title: 'Schedules', status: 'running', checks: undefined },
+  ];
+}
+
+function checksState(): StateDto {
+  const agents = checksScene().map(({ id, ticket, title, status, checks }): AgentDto => ({
+    id, name: `T-${ticket} ${title}`, status, kind: 'acp', ticketOf: `T-${ticket}`, statusChangedMs: Date.now() - 761_000, ...(checks ? { checks } : {}),
+  }));
+  return { selectedWorkspaceId: 'w1', workspaces: [MOCK_HOME(), { id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', agents, lastAgentId: 'k55', groups: [], isRepo: true }] };
+}
+
 function initialState(scenario: MockScenario): StateDto {
+  if (scenario === 'checks') return checksState();
   if (scenario === 'crowd') return crowdState();
   if (scenario.startsWith('overview')) return overviewState(scenario);
   if (scenario === 'terminals') return terminalsState();
@@ -811,6 +829,7 @@ export class MockHmuxApi implements Api {
   private settings: SettingsDto = { ...DEFAULT_SETTINGS };
 
   private readonly limited: boolean;
+  private readonly atChecks: boolean;
   /** `still`: no status cycling (stable screenshots). */
   constructor(
     scenario: MockScenario = 'full',
@@ -820,6 +839,7 @@ export class MockHmuxApi implements Api {
   ) {
     this.state = stamp(initialState(scenario));
     this.limited = scenario === 'limit';
+    this.atChecks = scenario === 'checks';
     this.simsOn = scenario === 'simulators';
     if (this.limited) {
       const a = this.state.workspaces.flatMap((w) => w.agents).find((x) => x.id === 'a13');
@@ -1776,6 +1796,12 @@ export class MockHmuxApi implements Api {
       diffStat: null, checksFailing: false, retries: 0, screenshots: [],
       design: '', plan: [] as PlanStepDto[], planApprovedMs: null, planChange: null, planStage: 'talk' as const,
     };
+    if (this.atChecks) {
+      return checksScene().map(({ id, ticket, title, checks }): TicketDto => ({
+        ...base, id: ticket, title, state: 'in_progress', position: ticket, agentId: id, branch: `hmux/t-${ticket}`,
+        subStatus: checks ? 'running checks' : null, ...(checks ? { checks, checksQueued: checks.state === 'waiting' } : {}),
+      }));
+    }
     const parent: TicketDto = { ...base, id: this.nextTicket++, title: 'Add the export button', state: 'in_progress', position: 0, agentId: null };
     const child: TicketDto = {
       ...base, id: this.nextTicket++, title: 'Document the export button', state: 'backlog', position: 0, agentId: null,

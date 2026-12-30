@@ -1,3 +1,4 @@
+import type { ChecksDto } from '../api.service';
 import { computed, Injectable } from '@angular/core';
 import { MachineLists } from './machine-lists';
 
@@ -10,6 +11,7 @@ export interface OpenTicket {
   title: string;
   kind: 'task' | 'epic';
   parentId: number | null;
+  checks?: ChecksDto;
   state: 'in_progress' | 'blocked' | 'review' | 'done';
   subStatus: string | null;
   progress: string | null;

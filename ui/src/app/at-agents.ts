@@ -1,3 +1,4 @@
+import { shownStatus } from './status';
 import { topLevel } from './acp-subagents';
 import { AgentDto } from './api.service';
 
@@ -19,7 +20,7 @@ export function chipAgent(file: string): { id: string; name: string } | null {
   return { id: file.slice(SCHEME.length, cut), name: file.slice(cut + 1) };
 }
 
-const rank = (a: AgentDto) => (a.status === 'needs_you' ? 0 : a.status === 'running' ? 1 : 2);
+const rank = (a: AgentDto) => (a.status === 'needs_you' ? 0 : shownStatus(a) === 'running' ? 1 : 2);
 
 /** The tabs and ticket planning chats `@query` offers in the chat of `self`: those that need you first, then running, then the most recent. */
 export function agentsFor(agents: AgentDto[], self: string, query: string): AgentDto[] {

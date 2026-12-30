@@ -21,7 +21,9 @@ use super::config::{self, AgentTicketMode, BoardConfig, PermissionMode};
 use super::confirm::Confirms;
 use super::db::Db;
 use super::host::TicketHost;
+use super::live_checks::{self, ChecksDto, ChecksState};
 use super::machine::{self, block_kind, Input, BLOCK_ASK, BLOCK_ERROR};
+use super::machine::{SUB_MERGING, SUB_RUNNING_CHECKS};
 use super::stops::{self, EndedBy, StopKind};
 use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
 use crate::eventlog;
@@ -96,8 +98,8 @@ pub(super) struct Inner {
     pub(super) trigger_zone: Mutex<Option<TimeZone>>,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
-    /// Tickets (project, id) waiting their turn to run checks.
-    pub(super) queued: Mutex<HashSet<(String, u32)>>,
+    /// The checks now waiting for their turn or running.
+    pub(super) live_checks: Mutex<live_checks::Registry>,
     /// What each ticket's planner last read of its text, so it never writes
     /// over words of the owner's it has not seen. Lost on restart: the planner
     /// is then shown the text again before its next edit.
@@ -157,6 +159,14 @@ pub(super) fn parent_ready(db: &Db, project: &str, parent: u32) -> Result<bool> 
         .ticket(project, parent)?
         .is_some_and(|p| matches!(p.state, TicketState::InProgress | TicketState::Blocked));
     Ok(open && db.active_run(project, parent)?.is_some())
+}
+
+/// Whether run `id` is the ticket's live one and the ticket is at its checks.
+pub(super) fn is_at_checks(t: &Ticket, live: Option<&Run>, id: i64) -> bool {
+    matches!(
+        t.sub_status.as_deref(),
+        Some(SUB_RUNNING_CHECKS | SUB_MERGING)
+    ) && live.is_some_and(|r| r.id == id)
 }
 
 /// Clears an epic's resetting mark on every exit path.
@@ -236,7 +246,7 @@ impl TicketEngine {
                 limit_seen: AtomicBool::new(false),
                 trigger_zone: Mutex::new(None),
                 plan_open: Mutex::new(()),
-                queued: Default::default(),
+                live_checks: Default::default(),
                 plan_seen: Mutex::new(HashMap::new()),
                 resetting: Mutex::new(HashSet::new()),
                 proofs: Mutex::default(),
@@ -624,7 +634,22 @@ impl TicketEngine {
 
     /// Step + persist + effects, without the board_changed/schedule epilogue.
     pub(super) fn apply(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
-        let t = self.apply_step(project, id, input);
+        let t = self.apply_step(project, id, input, None);
+        self.wake_waiters();
+        t
+    }
+
+    /// [`Self::apply`] for the result of `run`'s checks: dropped when the run is
+    /// no longer the ticket's live one at its checks (stopped, or reset and
+    /// started again while the command ran).
+    pub(super) fn apply_checked(
+        &self,
+        project: &str,
+        id: u32,
+        run: i64,
+        input: Input,
+    ) -> Result<Ticket> {
+        let t = self.apply_step(project, id, input, Some(run));
         self.wake_waiters();
         t
     }
@@ -636,7 +661,13 @@ impl TicketEngine {
         cv.notify_all();
     }
 
-    fn apply_step(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
+    fn apply_step(
+        &self,
+        project: &str,
+        id: u32,
+        input: Input,
+        checked_run: Option<i64>,
+    ) -> Result<Ticket> {
         // The three ways a ticket comes back from Review by taking a slot. The
         // count and the move share the scheduler lock, let go before effects.
         let takes_slot = matches!(
@@ -672,6 +703,10 @@ impl TicketEngine {
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             let run = db.active_run(project, id)?;
+            // Looked at under the same lock as the change.
+            if checked_run.is_some_and(|r| !is_at_checks(&prev, run.as_ref(), r)) {
+                return Ok(prev);
+            }
             let mut cfg = match run.as_ref().and_then(snapshot) {
                 Some(c) => c,
                 None => config::load(&db, project)?,
@@ -1495,7 +1530,27 @@ impl TicketEngine {
 
     /// The ticket's checks are waiting for another ticket's to finish.
     pub fn checks_queued(&self, project: &str, id: u32) -> bool {
-        lock(&self.inner.queued).contains(&(project.to_string(), id))
+        self.checks_of(project, id)
+            .is_some_and(|c| c.state == ChecksState::Waiting)
+    }
+
+    /// Where the ticket's checks stand, while it is at them.
+    pub fn checks_of(&self, project: &str, id: u32) -> Option<ChecksDto> {
+        self.check_entries(Some((project, id)))
+            .into_iter()
+            .rev()
+            .find(|e| self.at_checks(&e.project, e.ticket, e.run))
+            .map(|e| e.checks)
+    }
+
+    /// The same for every ticket's agent, by agent id.
+    pub fn agent_checks(&self) -> HashMap<String, ChecksDto> {
+        // Oldest first, so the newest check of an agent wins.
+        self.check_entries(None)
+            .into_iter()
+            .filter(|e| self.at_checks(&e.project, e.ticket, e.run))
+            .map(|e| (e.agent, e.checks))
+            .collect()
     }
 
     /// Block until no worker thread is running (test hook).

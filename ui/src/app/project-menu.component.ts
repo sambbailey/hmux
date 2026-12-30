@@ -15,6 +15,7 @@ import { ConnState } from './transport';
 import { isBusy, isRunning, railState } from './rail';
 import { WorkspaceTileComponent } from './workspace-tile.component';
 import { statusAgents } from './acp-subagents';
+import { shownStatus } from './status';
 import { tildePath } from './paths';
 import { ago } from './notifications.service';
 import { movable } from './workspace-order';
@@ -452,7 +453,7 @@ export class ProjectMenuComponent {
       const agents = statusAgents(ws.agents);
       const { state, needsCount } = railState(agents.filter((a) => isBusy(a, now)));
       const status = RANK_STATUS[state];
-      const changed = Math.max(0, ...agents.filter((a) => (status === 'running' ? isRunning(a) : a.status === status)).map((a) => a.statusChangedMs ?? 0));
+      const changed = Math.max(0, ...agents.filter((a) => (status === 'running' ? isRunning(a) : shownStatus(a) === status)).map((a) => a.statusChangedMs ?? 0));
       const alsoRunning = state === 'needs_you' || state === 'done' ? agents.filter(isRunning).length : 0;
       return { ws, i, m: machine(ws), state, needsCount, changed, alsoRunning };
     });

@@ -51,7 +51,7 @@ import { AgentCellComponent } from './agent-cell.component';
 import { GroupViewComponent } from './group-view.component';
 import { groupOf, leaves, neighbour, removeFromGroups, setRatio } from './group-layout';
 import { DragTarget, TabDrag } from './tab-drag';
-import { claudeLike, commandState, limitWaitMs, statusLabel, tabStatusLabel } from './status';
+import { claudeLike, commandState, limitWaitMs, statusLabel, tabStatusLabel, checksOf, checksTab } from './status';
 import { formatWhen } from './usage';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService, CloseAvail } from './agent-menu.service';
@@ -827,7 +827,7 @@ export class AppComponent implements OnInit, OnDestroy {
       const live = this.overview.visible() || this.bothSides().flatMap((w) => w.agents).some(
         (a) =>
           this.isClaude(a) &&
-          ((a.status === 'running' && a.statusChangedMs != null) || this.waitingOnBg(a) || a.subagents?.some((s) => s.running)),
+          ((a.status === 'running' && a.statusChangedMs != null) || checksOf(a) !== null || this.waitingOnBg(a) || a.subagents?.some((s) => s.running)),
       );
       if (!live) return;
       this.now.set(Date.now());
@@ -1072,6 +1072,8 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Palette status: a running Claude agent also shows how long it has been running, like its tab. */
   /** A finished one says how long ago it finished ("Done · 2m ago"). */
   private paletteStatus(a: AgentDto): string {
+    const checks = checksOf(a);
+    if (checks) return `${this.statusText(a)} · ${formatElapsed(this.now() - checks.sinceMs)}`;
     if (a.status === 'done' && a.statusChangedMs != null) {
       const t = ago(a.statusChangedMs, this.now());
       return `${this.statusText(a)} · ${t === 'now' ? 'just now' : `${t} ago`}`;
@@ -2301,6 +2303,10 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly tabHost: TabHost = {
     statusText: (a) => this.tabStatusText(a),
     elapsed: (a) => (this.isClaude(a) && (a.status === 'running' || this.waitingOnBg(a)) ? this.elapsed(a) : null),
+    checks: (a) => {
+      const c = checksOf(a);
+      return c ? checksTab(c, this.now()) : null;
+    },
     quiet: (a) => this.heats.tabQuiet(a, this.now()),
     limitResets: (a) => this.limitResets(a),
     burners: (a) => this.workingSubs(a),

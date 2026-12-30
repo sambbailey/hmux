@@ -49,7 +49,7 @@ describe('HeatService', () => {
     const tab = (o: Partial<AgentDto> = {}): AgentDto => ({ id: 'a', name: 'n', status: 'running', kind: 'claude', ...o });
     expect(s.tabHeat(tab())).toBe('quiet');
     expect(s.tabQuiet(tab(), T)).toBe('9m');
-    for (const o of [{ status: 'needs_you' }, { status: 'idle' }, { limitedUntil: 5 }, { kind: 'shell' as const }, { parentId: 'l' }, { reviewOf: 'l' }]) {
+    for (const o of [{ status: 'needs_you' }, { status: 'idle' }, { limitedUntil: 5 }, { kind: 'shell' as const }, { parentId: 'l' }, { reviewOf: 'l' }, { checks: { state: 'running' as const, sinceMs: 0 } }]) {
       expect(s.tabHeat(tab(o)), JSON.stringify(o)).toBeNull();
       expect(s.tabQuiet(tab(o), T)).toBeNull();
     }

@@ -12,6 +12,7 @@ use super::confirm::{ConfirmAction, ConfirmRequest};
 use super::db::Db;
 use super::engine::{parent_ready, snapshot, StartOutcome, TicketEngine};
 use super::git::{self, FileChange};
+use super::live_checks::ChecksDto;
 use super::machine::{block_kind, Input, BLOCK_ASK, SUB_PROVING};
 use super::proof::{Criterion, CriterionResult, Finding, ProofOutcome};
 use super::proof_browser::{self, BrowserState};
@@ -86,6 +87,9 @@ pub struct TicketDto {
     pub review_queue_position: Option<u32>,
     /// Its checks wait for another ticket's to finish.
     pub checks_queued: bool,
+    /// Its checks, while they wait for a turn or run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<ChecksDto>,
     /// Backlog only: held by the plan's usage limit until then (Unix seconds).
     pub limited_until: Option<u64>,
     /// Where Proof stands: `queued`, `proving`, or in Review and Done how the
@@ -315,6 +319,7 @@ fn ticket_dto(
         proof: None,
         proof_progress: None,
         checks_queued: false,
+        checks: None,
         limited_until: None,
         kind: t.kind.as_str().to_string(),
         parent_id: t.parent_id,
@@ -637,6 +642,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.proof = proof.clone();
                 dto.proof_progress = proof_progress(eng, t);
                 dto.checks_queued = eng.checks_queued(project, t.id);
+                dto.checks = eng.checks_of(project, t.id);
                 let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
                 let would_start = cfg.auto_start
                     && t.state == TicketState::Backlog
@@ -1741,6 +1747,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         stat,
     );
     ticket.checks_queued = eng.checks_queued(project, id);
+    ticket.checks = eng.checks_of(project, id);
     let auto = eng.with_db(|db| db.auto_plan(project, id))?;
     ticket.set_auto_plan(&d.ticket, auto.as_ref());
     if d.ticket.state == TicketState::Review {

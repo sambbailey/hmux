@@ -92,6 +92,13 @@ describe('buildSidebar', () => {
     expect(m.groups[0].rows.map((r) => r.time)).toEqual(['3:05', 'quiet 9m', '']);
   });
 
+  it('a ticket at its checks reads working, with which and for how long', () => {
+    const checks = (state: 'waiting' | 'running') => ({ state, sinceMs: NOW - 130_000 });
+    const list = [ws('w', [agent('a', { status: 'done', checks: checks('waiting') }), agent('b', { status: 'idle', checks: checks('running') }), agent('c', { status: 'done' })])];
+    const rows = build(list).groups[0].rows;
+    expect(rows.map((r) => [r.state, r.time])).toEqual([['working', 'queued 2:10'], ['working', 'checks 2:10'], ['done', '']]);
+  });
+
   it('who needs you is a card, and still in the list', () => {
     const m = build([ws('w', [agent('a', { status: 'needs_you' }), agent('p', { planOf: 'T-3', status: 'needs_you' })])], [], [], { reason: () => 'Needs permission: Bash' });
     expect(m.needs).toMatchObject([{ key: 'open:a', ask: { kind: 'open', line: 'Needs permission: Bash' } }, { key: 'open:p' }]);

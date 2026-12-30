@@ -269,6 +269,31 @@ describe('TicketCardComponent planning', () => {
 });
 
 describe('TicketCardComponent checks queue', () => {
+  const at = (state: 'waiting' | 'running', holder?: string) => ({ state, holder, sinceMs: 100_000 - 65_000 });
+  const read = (el: HTMLElement) => [el.querySelector('.line')?.textContent, el.querySelector('.time')?.textContent ?? null, el.querySelector('.dot')?.getAttribute('data-status')];
+
+  it('says where the checks stand and for how long', () => {
+    expect(read(render({ subStatus: 'running checks', checks: at('waiting', 'T-54'), checksQueued: true, progress: 'x' }))).toEqual(['Waiting to run checks · after T-54', '1:05', 'limited']);
+    expect(read(render({ subStatus: 'running checks', checks: at('waiting'), checksQueued: true }))).toEqual(['Waiting to run checks', '1:05', 'limited']);
+    expect(read(render({ subStatus: 'running checks', checks: at('running') }, 100_000, 1_000))).toEqual(['Running checks', '1:05', 'checks']);
+  });
+
+  it('an earlier failure does not hide it, and is in the tooltip', () => {
+    const el = render({ subStatus: 'running checks', checks: at('running'), retries: 1, checksFailing: true });
+    expect(el.querySelector('.line')?.textContent).toBe('Running checks');
+    expect(el.querySelector('.line')?.getAttribute('title')).toBe('Checks failing · retry 1/3');
+  });
+
+  it('shows the checks of a merge in place of the diff and the last merge’s failure', () => {
+    const el = render({ state: 'review', subStatus: 'merging', checks: at('running'), diffStat: [1, 2, 3], lastError: 'boom' });
+    expect(read(el)).toEqual(['Running checks', '1:05', 'checks']);
+    expect(el.querySelector('.diff')).toBeNull();
+  });
+
+  it('a blocked ticket needs you whatever its checks', () => {
+    expect(render({ state: 'blocked', checks: at('running') }).querySelector('.line')?.textContent).toBe('Needs you');
+  });
+
   it('says it waits to run checks', () => {
     const el = render({ subStatus: 'running checks', checksQueued: true, progress: 'writing tests' });
     expect(el.querySelector('.line')?.textContent).toBe('Waiting to run checks');

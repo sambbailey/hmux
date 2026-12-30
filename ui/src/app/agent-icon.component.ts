@@ -1,7 +1,7 @@
 import { modelMark } from './local-models';
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { AgentDto, Heat } from './api.service';
-import { commandState, effectiveKind, limitWaitMs } from './status';
+import { checksOf, commandState, effectiveKind, limitWaitMs } from './status';
 import { BRAND_ICONS } from './brand-icons';
 import { harnessOf } from './harness';
 import { jobOf, mateDot } from './mate/job';
@@ -18,7 +18,8 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
  * slow), a running command pulses green, needs-you is amber with a soft ring, done is
  * green, idle a subtle grey, stopped red, a live shell a hollow ring (a shell
  * running Claude Code gets Claude's icon and dots, see `effectiveKind`), waiting
- * for the usage limit a still, thicker hollow dot. One gone quiet wears the
+ * for the usage limit, or for a turn to run its ticket's checks, a still,
+ * thicker hollow dot; running those checks a plain pulsing one. One gone quiet wears the
  * `.hmx-heat` dot from styles.css. While its pane connects the dot flashes.
  */
 @Component({
@@ -55,7 +56,7 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
       } @else if (working()) {
         <span class="dot throb" data-dot="running" [attr.data-heat]="shownHeat()"></span>
       } @else if (dot(); as d) {
-        <span class="dot" [attr.data-dot]="d" [attr.data-cmd]="isCommand() ? '' : null" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || connecting()"></span>
+        <span class="dot" [attr.data-dot]="d" [attr.data-cmd]="isCommand() ? '' : null" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || d === 'checks' || connecting()"></span>
       }
     </span>
     }
@@ -88,6 +89,8 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
     .dot.throb[data-dot='running'] { background: var(--brand-claude); animation: throb 1.6s ease-in-out infinite; }
     .dot.throb[data-dot='running'][data-heat='slow'] { animation-duration: 3.2s; }
     @keyframes throb { 50% { opacity: 0.4; transform: scale(0.7); } }
+    /* Its ticket's checks run: not orange, which is an agent at work. */
+    .dot[data-dot='checks']:not(.hmx-heat) { background: var(--st-running); }
     .dot[data-dot='done'] { background: var(--st-done); }
     /* A command still running is green; its pulse tells it from done. */
     .dot[data-cmd][data-dot='running']:not(.hmx-heat) { background: var(--st-done); }
@@ -141,6 +144,8 @@ export class AgentIconComponent {
     if (c) return c === 'failed' ? 'stopped' : c;
     if (a.status === 'stopped') return 'stopped';
     if (this.kind() === 'shell') return 'shell';
+    const checks = checksOf(a);
+    if (checks) return checks.state === 'waiting' ? 'limited' : 'checks';
     if (limitWaitMs(a) !== null) return 'limited';
     return ['running', 'needs_you', 'done', 'idle'].includes(a.status) ? a.status : 'idle';
   });

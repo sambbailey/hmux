@@ -257,7 +257,7 @@ impl TicketEngine {
                     RerunChecks::WhenBaseMoved => base_moved(&run, &repo, &base),
                 };
             if rerun {
-                let Some((passed, tail)) = self.check_once(project, &run, &cfg)? else {
+                let Some((passed, tail, _)) = self.check_once(project, &run, &cfg)? else {
                     return Ok(());
                 };
                 if !passed {
@@ -501,7 +501,7 @@ impl TicketEngine {
         tip: &str,
     ) -> Result<()> {
         if !cfg.check_command.trim().is_empty() {
-            let Some((passed, output_tail)) = self.check_once(project, run, cfg)? else {
+            let Some((passed, output_tail, _)) = self.check_once(project, run, cfg)? else {
                 return Ok(());
             };
             if !passed {

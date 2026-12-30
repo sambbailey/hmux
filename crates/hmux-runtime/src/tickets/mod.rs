@@ -13,6 +13,7 @@ pub mod effects;
 pub mod engine;
 pub mod git;
 pub mod host;
+pub mod live_checks;
 pub mod machine;
 pub mod merge;
 pub mod merger;
