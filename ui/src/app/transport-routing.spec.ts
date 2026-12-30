@@ -1,5 +1,6 @@
 import { BehaviorSubject, EMPTY, Observable, Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
+import { HmuxApi } from './api.service';
 import { ConnState, PtyHandle, Transport } from './transport';
 import { RoutingTransport } from './transport-routing';
 
@@ -172,6 +173,20 @@ describe('RoutingTransport', () => {
     await r.call('create_agent', { workspaceId: 'wl', kind: 'shell' });
     expect(box.calls.map((c) => c[0])).toEqual(['get_state', 'create_agent', 'stop_agent']);
     expect(local.calls.map((c) => c[0])).toEqual(['get_state', 'stop_agent', 'create_agent']);
+  });
+
+  it('saves and previews an image on the machine of the agent or workspace it is for', async () => {
+    const { local, box, r } = setup();
+    await r.call('get_state');
+    local.calls = [];
+    box.calls = [];
+    const api = HmuxApi.over(r);
+    await api.savePastedImage('eA==', 'image/png', { agentId: 'ar' });
+    await api.imagePreview('/far/a.png', { workspaceId: 'wr' });
+    await api.savePastedImage('eA==', 'image/png', { agentId: 'al' });
+    await api.imagePreview('/here/a.png');
+    expect(box.calls.map((c) => c[0])).toEqual(['save_pasted_image', 'image_preview']);
+    expect(local.calls.map((c) => c[0])).toEqual(['save_pasted_image', 'image_preview']);
   });
 
   it('creates a workspace on the connection named, without sending the name on', async () => {

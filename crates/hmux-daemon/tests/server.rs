@@ -66,8 +66,8 @@ fn fx_with(
         std::process::id(),
         N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     );
-    let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
-    let kill = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+    let tmux = Tmux::for_tests(&socket, paths.tmux_conf.clone()).unwrap();
+    let kill = Tmux::for_tests(&socket, paths.tmux_conf.clone()).unwrap();
     let mut store = Store::load(&paths.store).unwrap();
     store.add_workspace("Scran", dir.path()).unwrap();
     let hub = Arc::new(Hub::default());

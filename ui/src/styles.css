@@ -1208,14 +1208,14 @@ nav.agent-side .new-term:hover { background: var(--hover); color: var(--text); }
 nav.agent-side .new-term:active { background: var(--selected); color: var(--text); }
 nav.agent-side .new-term:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 nav.agent-side.rail .side-line { width: 28px; margin: 6px auto; }
-/* A linked remote's section: dimmed while it is away; collapsed, its heading stays in view. */
+/* A linked remote's section: dimmed while it is away. */
 nav.agent-side .side-remote.off hmx-side-tab { opacity: .45; }
 nav.agent-side.rail .new-term { align-self: center; width: 30px; height: 30px; }
 nav.agent-side.rail hmx-new-agent-menu .new { margin: 0; }
 /* margin-left: in the rail the button is centred (x 10.5); expanded it sits at the
    same x, so collapsing and expanding never moves it under the pointer. */
 nav.agent-side .side-collapse {
-  order: 2; margin: auto 0 0 2.5px; align-self: flex-start; width: 30px; height: 30px; display: grid; place-items: center;
+  order: 2; flex: none; margin: auto 0 0 2.5px; align-self: flex-start; width: 30px; height: 30px; display: grid; place-items: center;
   border: 0; border-radius: 8px; background: none; color: var(--text-3);
 }
 nav.agent-side .side-collapse:hover { background: var(--hover); color: var(--text); }
@@ -1224,11 +1224,31 @@ nav.agent-side .side-collapse:focus-visible { outline: 2px solid var(--accent); 
    unseen, so the keyboard still reaches it; the burners stay above it. */
 nav.agent-side.rail { width: 52px; padding: 8px 6px; align-items: center; }
 nav.agent-side.rail .tabs-wrap, nav.agent-side.rail .tabs { width: 40px; }
+/* Collapsed, a linked remote is a tray at the bottom: the Mac's tabs scroll above it, its own inside it. */
+nav.agent-side.rail .tabs-wrap:has(> .side-remote) { flex: 1 1 auto; gap: 8px; }
+nav.agent-side.rail .side-remote {
+  --rail-head-bg: color-mix(in srgb, var(--wash) 3.5%, var(--sidebar-bg)); --icon-cut: var(--rail-head-bg);
+  box-sizing: border-box; width: 40px; max-height: 50%; margin-top: auto; padding: 2px; overflow: hidden auto; scrollbar-width: none;
+  border-radius: 10px; background: var(--rail-head-bg); box-shadow: inset 0 0 0 1px var(--hairline);
+}
+nav.agent-side.rail .side-remote::-webkit-scrollbar { display: none; }
+nav.agent-side.rail .side-remote .tab.selected { background: var(--hover-strong); --icon-cut: var(--hover-strong); }
+/* Collapsed, the list's last 16px fade while there is more that way ([hmxScrollEdges]). Laid over the
+   icons rather than a mask, which would also cut the menus and labels that open from the list. */
+nav.agent-side.rail .tabs { --edge-gap: 2px; }
+hmx-overview-rail .list { --edge-gap: 4px; --edge-top: -10px; --edge-bottom: -4px; }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list) { scroll-padding-block: 16px; }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::before, :is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::after {
+  content: ''; position: sticky; z-index: 1; flex: none; align-self: stretch; height: 16px; pointer-events: none; opacity: 0;
+}
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::before { top: var(--edge-top, 0px); margin-bottom: calc(-16px - var(--edge-gap)); background: linear-gradient(var(--sidebar-bg), transparent); }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list)::after { bottom: var(--edge-bottom, 0px); margin-top: calc(-16px - var(--edge-gap)); background: linear-gradient(transparent, var(--sidebar-bg)); }
+:is(nav.agent-side.rail .tabs, hmx-overview-rail .list).more-above::before, :is(nav.agent-side.rail .tabs, hmx-overview-rail .list).more-below::after { opacity: 1; }
 nav.agent-side.rail .chip, nav.agent-side.rail .tray-toggle { display: none; }
 nav.agent-side.rail .grp.tray, :is(nav.agent-side.rail, hmx-overview-rail) .cluster { padding: 2px; }
 /* Renaming on the rail: the field floats beside the icon, popover-styled, instead of squeezing into it. */
 nav.agent-side.rail { position: relative; z-index: 26; }
-nav.agent-side.rail .tabs:has(.editing) { overflow: visible; }
+nav.agent-side.rail :is(.tabs, .side-remote):has(.editing) { overflow: visible; }
 nav.agent-side.rail hmx-new-agent-menu, nav.agent-side.rail .side-collapse { align-self: center; }
 nav.agent-side.rail .side-collapse { margin-left: 0; }
 .side-title { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); }

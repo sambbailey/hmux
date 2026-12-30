@@ -32,7 +32,9 @@ impl AcpRuntime {
 
     /// Start a tab again whose adapter went down with the tmux server, from its saved
     /// conversation. `cut_off` is what to tell an agent that was mid-turn, as the one
-    /// who started that turn, so a subagent's report still reaches its lead.
+    /// who started that turn, so a subagent's report still reaches its lead. What the
+    /// tab has on record as lost is said instead, when there is any: it names the
+    /// background commands.
     pub fn revive(&self, agent_id: &str, cut_off: Option<(&str, Origin)>) -> anyhow::Result<()> {
         if let Some((text, origin)) = cut_off {
             // With no conversation to go on with, the message would mean nothing.
@@ -40,8 +42,10 @@ impl AcpRuntime {
                 self.session_id(agent_id).is_some(),
                 "it has no saved conversation"
             );
+            // Taken before the prompt goes, which would forget it.
+            let lost = self.take_lost(agent_id);
             return self
-                .prompt_from(agent_id, text, &[], origin)
+                .prompt_from(agent_id, lost.as_deref().unwrap_or(text), &[], origin)
                 .map_err(|e| anyhow::anyhow!("{e}"));
         }
         // Not started is fine too: the tab starts with its next prompt.

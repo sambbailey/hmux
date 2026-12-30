@@ -989,6 +989,9 @@ impl TicketEngine {
         };
         let error = match ev {
             AgentEvent::PermissionOpened | AgentEvent::PermissionClosed => return,
+            AgentEvent::WorkLost => {
+                return self.tell_lost(agent_id, "Finish resolving the conflict and report it.")
+            }
             AgentEvent::TurnEnded => "The merger finished without a result.".to_string(),
             AgentEvent::OwnerStopped => "The merger was stopped.".to_string(),
             AgentEvent::Exited { error } => {

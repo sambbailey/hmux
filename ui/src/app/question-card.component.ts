@@ -42,6 +42,8 @@ const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 
       </div>
       @if (!collapsed()) {
       <div #body class="q-body">
+        @if (error(); as e) { <div class="q-err" role="alert">{{ e }}</div> }
+        @if (mustAsk(); as m) { <div class="q-must">Must ask <span>{{ m }}</span></div> }
         <div class="q-msg">{{ groups().length > 1 ? 'Question ' + (step() + 1) + ' of ' + groups().length : card().message }}</div>
         @for (f of groups()[step()] ?? []; track f.key) {
           <fieldset class="q-field" [class.other]="form.isOther(f)" [attr.data-key]="f.key">
@@ -57,13 +59,13 @@ const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 
                 class="q-text"
                 [value]="form.text(f.key)"
                 (input)="setText(f.key, $event)"
-                [attr.aria-label]="f.title || f.key"
+                [attr.aria-label]="f.title || f.description || card().message || f.key"
                 autocomplete="off"
                 autocorrect="off"
                 autocapitalize="off"
                 spellcheck="false"
                 writingsuggestions="false"
-                [placeholder]="form.isOther(f) ? '' : 'Optional'"
+                [placeholder]="form.isOther(f) ? '' : needsAnswer() ? 'Your answer' : 'Optional'"
               />
             } @else {
               @for (o of options(f); track o.value) {
@@ -94,11 +96,11 @@ const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 
           <button type="button" class="act back" (click)="step.set(step() - 1)">Back</button>
         }
         @if (last()) {
-          <button type="submit" class="act ok">Submit</button>
+          <button type="submit" class="act ok" [disabled]="busy() || !canSend()">Submit</button>
         } @else {
           <button type="button" class="act ok" (click)="next()">Next</button>
         }
-        <button type="button" class="act skip" (click)="skip.emit()">Skip</button>
+        <button type="button" class="act skip" [disabled]="busy()" (click)="skip.emit()">Skip</button>
       </div>
       }
     </form>
@@ -136,6 +138,9 @@ const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 
     .q-tab[aria-selected='true'] { color: var(--text); background: var(--selected); border-color: var(--border); }
     .q-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .q-body { padding: 10px 12px 12px; }
+    .q-must { margin-bottom: 4px; color: var(--st-needs-you); font-size: calc(11.5px * var(--text-scale, 1)); font-weight: 500; }
+    .q-must span { color: var(--text-3); font-weight: 400; }
+    .q-err { margin-bottom: 4px; color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); }
     .q-msg { color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); overflow-wrap: anywhere; }
     .q-field { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; }
     .q-title { padding: 0; color: var(--text); font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; }
@@ -176,7 +181,8 @@ const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 
       display: inline-flex; align-items: center; gap: 5px; min-height: 24px; padding: 0 8px; border: none; border-radius: 5px;
       background: transparent; color: var(--text); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default;
     }
-    .act:hover { background: var(--hover); }
+    .act:hover:not(:disabled) { background: var(--hover); }
+    .act:disabled { opacity: 0.4; }
     .act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .act.ok::before { content: '✓'; color: var(--st-done); }
     .act.skip::before { content: '✕'; color: var(--st-stopped); font-size: .9em; }
@@ -186,6 +192,12 @@ const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 
 })
 export class QuestionCardComponent {
   readonly card = input.required<QuestionCard>();
+  /** The label of why it must reach the owner. */
+  readonly mustAsk = input<string | null>(null);
+  /** Nothing to send until something is answered; Skip is there for that. */
+  readonly needsAnswer = input(false);
+  readonly busy = input(false);
+  readonly error = input('');
   /** Who asks: Claude, or one of its subagents by name. */
   readonly from = input('Claude');
   /** Submit: the filled fields only. */
@@ -243,7 +255,10 @@ export class QuestionCardComponent {
     this.step.update((i) => Math.min(i + 1, this.groups().length - 1));
   }
 
+  protected readonly canSend = computed(() => !this.needsAnswer() || this.groups().some((g) => this.form.answered(g)));
+
   protected send(): void {
+    if (this.busy() || !this.canSend()) return;
     this.answer.emit(this.form.content());
   }
 

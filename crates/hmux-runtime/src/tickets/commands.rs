@@ -6,7 +6,7 @@
 use super::merger::MergeView;
 use std::path::{Path, PathBuf};
 
-use super::autoplan::{self, AutoPlan};
+use super::autoplan::{self, AutoPlan, PlanQuestion};
 use super::config::{self, PermissionMode, SaveError};
 use super::confirm::{ConfirmAction, ConfirmRequest};
 use super::db::Db;
@@ -22,6 +22,7 @@ use super::{
 };
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
+use hmux_core::must_ask::MustAsk;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -1008,6 +1009,8 @@ pub struct OpenAskDto {
     /// The label of why it must reach the owner.
     #[serde(rename = "mustAsk")]
     pub must_ask: Option<String>,
+    /// A planner's questions, for its card. Empty for a building agent's.
+    pub plan: Vec<PlanQuestion>,
 }
 
 /// The file an agent's question points at, as an absolute path inside the
@@ -1325,11 +1328,44 @@ pub fn answer_owner_ask(
     })
 }
 
-/// `agent_id`'s open question, if its ticket is blocked on one.
+/// What the planner `agent_id` is waiting on the owner for.
+fn plan_open_ask(db: &Db, agent_id: &str) -> Result<Option<OpenAskDto>> {
+    let Some((project, id)) = db.plan_by_agent(agent_id)? else {
+        return Ok(None);
+    };
+    let Some(a) = db.auto_plan(&project, id)? else {
+        return Ok(None);
+    };
+    let plan = a.open_questions();
+    if plan.is_empty() {
+        return Ok(None);
+    }
+    let events = db.events(&project, id)?;
+    let must_ask = events
+        .iter()
+        .filter(|e| e.kind == autoplan::QUESTION_EVENT)
+        .filter(|e| plan.iter().any(|q| e.payload["question"] == q.question))
+        .find_map(|e| e.payload["must_ask_reason"].as_str())
+        .and_then(MustAsk::parse)
+        .map(|r| r.label().to_string());
+    Ok(Some(OpenAskDto {
+        workspace_id: project,
+        id,
+        question: a.question.unwrap_or_default(),
+        detail: None,
+        file: None,
+        approval: false,
+        options: Vec::new(),
+        must_ask,
+        plan,
+    }))
+}
+
+/// `agent_id`'s open question: its ticket is blocked on it, or its plan is.
 pub fn ticket_open_ask(eng: &TicketEngine, agent_id: &str) -> Result<Option<OpenAskDto>> {
     eng.with_db(|db| {
         let Some(run) = db.run_by_agent(agent_id)? else {
-            return Ok(None);
+            return plan_open_ask(db, agent_id);
         };
         Ok(
             open_ask(db, &run.project_id, run.ticket_id)?.map(|a| OpenAskDto {
@@ -1342,6 +1378,7 @@ pub fn ticket_open_ask(eng: &TicketEngine, agent_id: &str) -> Result<Option<Open
                 must_ask: a.must_ask,
                 // A plan change has its own card there.
                 approval: a.approval && !a.plan_change,
+                plan: Vec::new(),
             }),
         )
     })

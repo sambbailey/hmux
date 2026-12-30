@@ -621,6 +621,7 @@ mod tests {
         );
         let usage = Usage {
             five_hour: Some(UsageWindow {
+                poll_only: false,
                 pct: 26.0,
                 resets_at: Some(1_764_445_800),
             }),

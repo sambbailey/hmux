@@ -346,6 +346,7 @@ mod tests {
     fn usage(observed_ms: u64, pct: f64, source: UsageSource, resets_at: u64) -> Usage {
         Usage {
             five_hour: Some(UsageWindow {
+                poll_only: false,
                 pct,
                 resets_at: Some(resets_at),
             }),

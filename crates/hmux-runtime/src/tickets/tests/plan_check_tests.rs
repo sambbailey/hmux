@@ -140,6 +140,29 @@ fn plan_check_a_find_asks_the_owner_and_a_second_waits_for_approve() {
 }
 
 #[test]
+fn plan_check_finds_are_questions_with_choices() {
+    let (e, t, checker) = checking(json!({}));
+    let planner = e.planner(t).unwrap();
+    let missed = json!([
+        {"question": "Which layout?", "why": "You will see it.",
+         "choices": [{"name": "A section", "line": "Its own place"}, {"name": "A line"}]},
+        {"question": "May the full check run?", "why": ""}
+    ]);
+    done(&e, &checker, missed).unwrap();
+    let card = crate::tickets::commands::ticket_open_ask(&e.eng, &planner)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&card.plan).unwrap(),
+        json!([
+            {"question": "Which layout?", "detail": "You will see it.", "choices": [
+                {"name": "A section", "line": "Its own place"}, {"name": "A line", "line": ""}]},
+            {"question": "May the full check run?", "detail": "", "choices": []}
+        ])
+    );
+}
+
+#[test]
 fn plan_check_refuses_a_bad_reason_or_no_question() {
     let (e, t, checker) = checking(json!({}));
     let bad = json!([{"question": "q", "must_ask_reason": "because", "why": "w"}]);

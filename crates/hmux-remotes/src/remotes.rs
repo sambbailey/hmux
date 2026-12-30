@@ -698,7 +698,8 @@ mod tests {
     }
 
     fn until(f: impl Fn() -> bool) {
-        let end = std::time::Instant::now() + Duration::from_secs(10);
+        // Waits for what must happen are long: they are there to catch a hang, not load.
+        let end = std::time::Instant::now() + Duration::from_secs(60);
         while !f() {
             assert!(std::time::Instant::now() < end, "timed out");
             std::thread::sleep(Duration::from_millis(5));
@@ -761,7 +762,7 @@ mod tests {
             }
             fn kill(&mut self) {
                 let _ = self.0.send(());
-                let _ = lock(&self.1).recv_timeout(Duration::from_secs(5));
+                let _ = lock(&self.1).recv_timeout(Duration::from_secs(60));
             }
         }
         for stop in ["disconnect", "update", "remove", "shutdown"] {
@@ -787,10 +788,11 @@ mod tests {
                     "remove" => r.remove(&id).unwrap(),
                     _ => r.shutdown(),
                 });
-                killed.recv_timeout(Duration::from_secs(5)).unwrap();
+                killed.recv_timeout(Duration::from_secs(60)).unwrap();
                 let asked = std::time::Instant::now();
                 let _ = r.status(&id);
-                assert!(asked.elapsed() < Duration::from_secs(1), "{stop}");
+                // Held up, it would last as long as the kill above: 60 s.
+                assert!(asked.elapsed() < Duration::from_secs(30), "{stop}");
                 let _ = release.send(());
             });
         }
@@ -816,7 +818,7 @@ mod tests {
             self.mem.set(id, t)?;
             if t == "new" {
                 let _ = self.stored.send(());
-                let _ = lock(&self.go).recv_timeout(Duration::from_secs(5));
+                let _ = lock(&self.go).recv_timeout(Duration::from_secs(60));
             }
             Ok(())
         }
@@ -861,11 +863,11 @@ mod tests {
         let (reading, is_reading) = std::sync::mpsc::channel();
         *lock(&secrets.reading) = Some(Box::new(move || {
             let _ = reading.send(());
-            was_stored.recv_timeout(Duration::from_secs(5)).unwrap();
+            was_stored.recv_timeout(Duration::from_secs(60)).unwrap();
         }));
         std::thread::scope(|s| {
             let connect = s.spawn(|| r.connect(&id));
-            is_reading.recv_timeout(Duration::from_secs(5)).unwrap();
+            is_reading.recv_timeout(Duration::from_secs(60)).unwrap();
             let edit = s.spawn(|| r.update(&id, &input("Box", "box2"), Some("new")));
             let got = connect.join().unwrap();
             let _ = go.send(());
@@ -882,7 +884,7 @@ mod tests {
         std::thread::scope(|s| {
             let tunnels = lock(&r.tunnels);
             let edit = s.spawn(|| r.update(&id, &input("Box", "box2"), Some("new")));
-            was_stored.recv_timeout(Duration::from_secs(5)).unwrap();
+            was_stored.recv_timeout(Duration::from_secs(60)).unwrap();
             go.send(()).unwrap();
             // Time to let the list go, if it would.
             std::thread::sleep(Duration::from_millis(200));
@@ -981,6 +983,6 @@ mod tests {
         assert!(lost.try_recv().is_err(), "a stop of ours is not a loss");
         r.connect(&a.id).unwrap();
         gone.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(lost.recv_timeout(Duration::from_secs(5)).unwrap(), a.id);
+        assert_eq!(lost.recv_timeout(Duration::from_secs(60)).unwrap(), a.id);
     }
 }

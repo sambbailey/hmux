@@ -54,6 +54,7 @@ fn claude_usage(f: &Fx, pct: f64) {
     let now = crate::app_state::now_ms();
     *lock(&f.core.usage) = Some(Usage {
         five_hour: Some(UsageWindow {
+            poll_only: false,
             pct,
             resets_at: Some(now / 1000 + 3600),
         }),
@@ -544,7 +545,7 @@ impl crate::host::Host for ApiHost {
 fn api_host(f: &Fx) -> ApiHost {
     // Only named here: nothing in these tests starts a tmux server.
     let conf = f.core.paths.tmux_conf.clone();
-    let tmux = hmux_core::tmux::Tmux::new("hmux-test-asks", conf).unwrap();
+    let tmux = hmux_core::tmux::Tmux::for_tests("hmux-test-asks", conf).unwrap();
     let state = crate::app_state::AppState::new(f.core.clone(), tmux);
     assert!(state.acp.set(f.rt.clone()).is_ok());
     ApiHost {

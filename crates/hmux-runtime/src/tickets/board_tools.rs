@@ -211,6 +211,11 @@ fn opt(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(String::from)
 }
 
+/// The chat says the owner already planned this ticket with it.
+fn says_planned(args: &Value) -> bool {
+    args.get("planned_with_user").and_then(Value::as_bool) == Some(true)
+}
+
 fn err(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
@@ -316,18 +321,25 @@ impl TicketEngine {
             "board_create" => self.board_create(agent_id, project, args),
             "board_update" => id().and_then(|id| {
                 let order = Order::from_edit(args)?;
+                let description = opt(args, "description");
+                let planned = says_planned(args)
+                    && self.check_planned_with_user(project, id, description.as_deref())?;
                 commands::ticket_edit(
                     self,
                     project,
                     id,
                     opt(args, "title"),
-                    opt(args, "description"),
+                    description,
                     opt(args, "acceptance"),
                     None,
                     order.as_ref(),
                 )
                 .map_err(err)?;
-                let note = self.order_note(project, id, order.as_ref());
+                let mut note = self.order_note(project, id, order.as_ref());
+                if planned {
+                    self.planned_with_user(agent_id, project, id).map_err(err)?;
+                    note.push_str(" hmux will not plan it again.");
+                }
                 Ok(format!("Updated {}.{note}", self.label_of(project, id)))
             }),
             "board_reorder" => self.board_reorder(project, args),
@@ -591,6 +603,14 @@ impl TicketEngine {
             v => Some(parse_id(v)?),
         };
         let order = Order::from_args(args)?;
+        // A sub-task is never planned on its own.
+        let planned = says_planned(args) && parent_id.is_none();
+        if planned && kind == TicketKind::Epic {
+            return Err("Create the epic and its sub-tasks first, then set planned_with_user on the epic with board_update.".into());
+        }
+        if planned && arg(args, "description").trim().is_empty() {
+            return Err(super::autoplan::NEEDS_DESCRIPTION.into());
+        }
         let cfg = self
             .with_db(|db| config::load(db, project))
             .unwrap_or_default();
@@ -605,12 +625,13 @@ impl TicketEngine {
                 parent_id,
                 &order,
                 Some(agent_id),
+                planned,
             )
             .map_err(err)?;
         let backlog = column_name(&cfg.columns, TicketState::Backlog);
-        let mut out = if t.parent_id.is_none() {
-            let planned = super::tools::planned_first(t.proposed);
-            format!("Created {} in {backlog}. {planned}", t.label())
+        let mut out = if t.parent_id.is_none() && !planned {
+            let first = super::tools::planned_first(t.proposed);
+            format!("Created {} in {backlog}. {first}", t.label())
         } else if t.proposed {
             format!("Created {} in {backlog}. It is parked (proposed) until the user starts it or you call board_start.", t.label())
         } else {
@@ -639,6 +660,7 @@ impl TicketEngine {
         parent_id: Option<u32>,
         order: &Order,
         chat: Option<&str>,
+        planned: bool,
     ) -> Result<Ticket> {
         self.create_ordered(
             project,
@@ -655,6 +677,7 @@ impl TicketEngine {
             },
             Some(order),
             chat,
+            planned,
         )
     }
 

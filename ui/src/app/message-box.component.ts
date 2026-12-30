@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, O
 import { AgentIconComponent } from './agent-icon.component';
 import { FoundFileDto, HmuxApi } from './api.service';
 import { agentChip, agentsFor, chipAgent } from './at-agents';
+import { FilePlace, copyImage, savePasted } from './attach-images';
 import { atQuery, baseName, chipNames, withoutAt } from './at-mention';
 import { ChatDrafts } from './chat-drafts';
 import { CommandMenuComponent, MenuRow, MenuSection } from './command-menu.component';
@@ -15,6 +16,7 @@ import { WorkspaceStore } from './workspace-store';
 
 /** The box grows to this height, then scrolls. */
 const MAX_INPUT_PX = 200;
+const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 
 /** `now`: ⌘/Ctrl was held. */
 export interface BoxMessage {
@@ -317,7 +319,7 @@ export class MessageBoxComponent implements OnInit {
         return;
       }
       this.dropping.set(e.type === 'enter' || e.type === 'over');
-      if (e.type === 'drop' && e.paths.length) this.attach(e.paths);
+      if (e.type === 'drop' && e.paths.length) void this.attachDropped(e.paths);
     });
     this.destroyRef.onDestroy(() => void un.then((f) => f()));
   }
@@ -666,14 +668,30 @@ export class MessageBoxComponent implements OnInit {
     for (const item of images) {
       const file = item.getAsFile();
       if (!file) continue;
-      void readBase64(file)
-        .then((data) => this.api.savePastedImage(data, file.type))
+      void savePasted(this.api, file, this.place())
         .then((path) => this.attach([path]))
         .catch(() => {});
     }
   }
 
-  /** Attach dropped files (no duplicates) and focus the box. */
+  /** Whose machine the attached files are on: the agent's, or its workspace's while there is none. */
+  private place(): FilePlace {
+    const agentId = this.agentId();
+    return agentId ? { agentId } : { workspaceId: this.workspaceId() ?? '' };
+  }
+
+  /** Dropped files are on this machine: a remote agent gets a copy of each image. */
+  private async attachDropped(paths: string[]): Promise<void> {
+    const id = this.agentId();
+    const ws = id ? this.store.workspaceOf(id) : this.store.workspaces().find((w) => w.id === this.workspaceId());
+    if (!ws?.connectionId) return this.attach(paths);
+    const at = this.place();
+    const key = this.ownerKey();
+    const there = await Promise.all(paths.map((p) => (IMAGE.test(p) ? copyImage(this.api, p, at).catch(() => p) : p)));
+    if (this.ownerKey() === key) this.attach(there);
+  }
+
+  /** Attach files (no duplicates) and focus the box. */
   private attach(paths: string[]): void {
     this.engaged.emit();
     const next = [...this.files()];
@@ -700,9 +718,9 @@ export class MessageBoxComponent implements OnInit {
     const kept = Object.fromEntries(Object.entries(have).filter(([p]) => files.includes(p)));
     if (Object.keys(kept).length !== Object.keys(have).length) this.previews.set(kept);
     for (const f of files) {
-      if (f in kept || !/\.(png|jpe?g|gif|webp)$/i.test(f)) continue;
+      if (f in kept || !IMAGE.test(f)) continue;
       this.api
-        .imagePreview(f)
+        .imagePreview(f, this.place())
         .then((src) => {
           if (this.files().includes(f)) this.previews.update((m) => ({ ...m, [f]: src }));
         })
@@ -728,14 +746,4 @@ export class MessageBoxComponent implements OnInit {
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_PX)}px`;
   }
-}
-
-/** A file's bytes as base64 (no `data:` prefix). */
-function readBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(file);
-  });
 }

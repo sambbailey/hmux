@@ -3,22 +3,26 @@
 
 use anyhow::{anyhow, Result};
 use hmux_core::must_ask::LEVEL_SCALE;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config::{self, AgentTicketMode};
 use super::engine::{AgentEvent, TicketEngine};
 use super::plan::{auto_approve, check_plan, open_planner};
 use super::tools::{level_arg, must_ask_arg, within_limit, NEEDS_DECISION_TEXT};
-use super::{is_waiting, CreatedBy, Ticket, TicketState};
+use super::{is_waiting, CreatedBy, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::subagents::StartPicks;
 use crate::eventlog;
 
+/// A chat said the owner had already settled the ticket's plan with it.
+pub(super) const PLANNED_WITH_USER_EVENT: &str = "planned_with_user";
 /// A decision the planner took itself.
 pub(super) const DECIDED_EVENT: &str = "plan_decided";
 /// A question it put to the owner, and the owner's reply.
 pub(super) const QUESTION_EVENT: &str = "plan_question";
 pub(super) const ANSWER_EVENT: &str = "plan_answer";
 
+pub(super) const NEEDS_DESCRIPTION: &str = "Put what you and the user settled, or the path to the plan file, in the description: the agent builds from it.";
 const CARRY_ON: &str = "Carry on planning this ticket.";
 const OWNER_JOINED: &str =
     "The owner joined. Plan with them in the chat from here and wait for them to approve.";
@@ -94,6 +98,39 @@ impl Phase {
     }
 }
 
+/// One answer the owner can pick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanChoice {
+    pub name: String,
+    /// What it trades off, in one line.
+    #[serde(default)]
+    pub line: String,
+}
+
+/// A question on the planner's card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanQuestion {
+    pub question: String,
+    #[serde(default)]
+    pub detail: String,
+    /// Empty: the owner answers in their own words.
+    #[serde(default)]
+    pub choices: Vec<PlanChoice>,
+}
+
+/// The `choices` of a question: none, or at least two, each with a name.
+pub(super) fn choices_arg(args: &Value) -> Result<Vec<PlanChoice>, String> {
+    let Some(v) = args.get("choices").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let bad = "choices is a list of at least two answers, each with a name";
+    let list: Vec<PlanChoice> = serde_json::from_value(v.clone()).map_err(|_| bad)?;
+    if list.len() == 1 || list.iter().any(|c| c.name.trim().is_empty()) {
+        return Err(bad.into());
+    }
+    Ok(list)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoPlan {
     pub phase: Phase,
@@ -102,6 +139,8 @@ pub struct AutoPlan {
     /// The chat still making this epic.
     pub chat: Option<String>,
     pub question: Option<String>,
+    /// `question` as the card shows it. Empty for one asked before cards.
+    pub asks: Vec<PlanQuestion>,
     /// The plan checker's agent.
     pub checker: Option<String>,
     /// Checks finished for this plan.
@@ -117,10 +156,30 @@ impl AutoPlan {
             attempts: 0,
             chat: None,
             question: None,
+            asks: Vec::new(),
             checker: None,
             checks: 0,
             check_failures: 0,
         }
+    }
+
+    /// The open question, one item for each thing asked.
+    pub(super) fn open_questions(&self) -> Vec<PlanQuestion> {
+        if self.phase != Phase::Asking {
+            return Vec::new();
+        }
+        if !self.asks.is_empty() {
+            return self.asks.clone();
+        }
+        let lines = self.question.iter().flat_map(|q| q.lines());
+        lines
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| PlanQuestion {
+                question: l.trim().to_string(),
+                detail: String::new(),
+                choices: Vec::new(),
+            })
+            .collect()
     }
 }
 
@@ -160,6 +219,67 @@ pub(super) fn shown(t: &Ticket, a: Option<&AutoPlan>) -> Option<&'static str> {
 }
 
 impl TicketEngine {
+    /// Why a chat may not say the owner planned this ticket with it, if so.
+    /// `description` is the one the ticket will have. `Ok(false)`: the ticket
+    /// needs no plan, so there is nothing to skip.
+    pub(super) fn check_planned_with_user(
+        &self,
+        project: &str,
+        id: u32,
+        description: Option<&str>,
+    ) -> Result<bool, String> {
+        let (t, a, bare_epic) = self
+            .with_db(|db| {
+                let t = db
+                    .ticket(project, id)?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+                let bare = t.kind == TicketKind::Epic && db.children(project, id)?.is_empty();
+                Ok::<_, anyhow::Error>((t, db.auto_plan(project, id)?, bare))
+            })
+            .map_err(|e| format!("{e:#}"))?;
+        if !unplanned(&t, a.as_ref()) {
+            return Ok(false);
+        }
+        let lbl = t.label();
+        if !t.plan.is_empty() {
+            return Err(format!(
+                "{lbl} already has a plan; the user approves it on the ticket's page."
+            ));
+        }
+        if a.is_some_and(|a| a.phase == Phase::Manual) {
+            return Err(format!(
+                "The user is planning {lbl} on its page; leave it to them."
+            ));
+        }
+        if bare_epic {
+            return Err(format!(
+                "Add {lbl}'s sub-tasks first, then set planned_with_user."
+            ));
+        }
+        if description.unwrap_or(&t.description).trim().is_empty() {
+            return Err(NEEDS_DESCRIPTION.into());
+        }
+        Ok(true)
+    }
+
+    /// The owner settled this ticket's plan in the chat `agent_id`: hmux does
+    /// not plan it again. Its order and parking stay as they are.
+    pub(super) fn planned_with_user(&self, agent_id: &str, project: &str, id: u32) -> Result<()> {
+        self.skip_auto_plan(project, id)?;
+        let now = self.host().now_ms();
+        self.with_db(|db| {
+            db.add_event(
+                project,
+                id,
+                PLANNED_WITH_USER_EVENT,
+                &json!({"agent": agent_id}),
+                now,
+            )
+        })?;
+        self.after(project);
+        Ok(())
+    }
+
     /// The owner started the ticket: its planning stops.
     pub(super) fn skip_auto_plan(&self, project: &str, id: u32) -> Result<()> {
         let (checker, planner) = self.with_db(|db| {
@@ -168,6 +288,7 @@ impl TicketEngine {
                 .unwrap_or_else(|| AutoPlan::new(Phase::Skipped));
             a.phase = Phase::Skipped;
             a.question = None;
+            a.asks.clear();
             let checker = a.checker.take();
             db.set_auto_plan(project, id, &a)?;
             Ok::<_, anyhow::Error>((checker, db.plan_agent(project, id)?))
@@ -359,6 +480,7 @@ impl TicketEngine {
             };
             a.phase = Phase::Done;
             a.question = None;
+            a.asks.clear();
             let checker = a.checker.take();
             db.set_auto_plan(project, id, &a)?;
             Ok::<_, anyhow::Error>((checker, db.plan_agent(project, id)?))
@@ -378,6 +500,7 @@ impl TicketEngine {
             };
             a.phase = Phase::Manual;
             a.question = None;
+            a.asks.clear();
             let checker = a.checker.take();
             db.set_auto_plan(project, id, &a)?;
             Ok::<_, anyhow::Error>(checker)
@@ -476,6 +599,7 @@ impl TicketEngine {
                         db.add_event(&project, id, ANSWER_EVENT, &said, now)?;
                         a.phase = Phase::Running;
                         a.question = None;
+                        a.asks.clear();
                         a.attempts = 0;
                         db.set_auto_plan(&project, id, &a)?;
                     }
@@ -568,6 +692,7 @@ impl TicketEngine {
             return Err("plan_ask needs a level".into());
         };
         let reason = must_ask_arg(args, Some(level))?;
+        let choices = choices_arg(args)?;
         let e = |e: anyhow::Error| e.to_string();
         let limit = self
             .with_db(|db| config::load(db, project))
@@ -598,6 +723,11 @@ impl TicketEngine {
                 if let Some(mut a) = db.auto_plan(project, id)? {
                     a.phase = Phase::Asking;
                     a.question = Some(question.to_string());
+                    a.asks = vec![PlanQuestion {
+                        question: question.to_string(),
+                        detail: detail.to_string(),
+                        choices,
+                    }];
                     db.set_auto_plan(project, id, &a)?;
                 }
                 db.ticket(project, id)
@@ -607,9 +737,9 @@ impl TicketEngine {
         self.ask_owner(project, &ticket, agent_id, question);
         self.after(project);
         Ok(
-            "This is the owner's to decide. Write the question in the chat, in plain words with \
-             the choices and what you would pick, then end your turn. The answer arrives as a \
-             message."
+            "This is the owner's to decide. They see it on a card in the chat, with your choices. \
+             Say in the chat, in plain words, what you found that led to it, without repeating \
+             the question, then end your turn. The answer arrives as a message."
                 .into(),
         )
     }
@@ -688,6 +818,7 @@ impl TicketEngine {
             let asked = a.phase == Phase::Asking;
             a.phase = Phase::Manual;
             a.question = None;
+            a.asks.clear();
             let checker = a.checker.take();
             db.set_auto_plan(project, id, &a)?;
             let asking = if asked {

@@ -202,6 +202,9 @@ impl<H: Host> AcpSink for AppAcpSink<H> {
     fn permission_closed(&self, agent_id: &str) {
         self.ticket_event(agent_id, AgentEvent::PermissionClosed);
     }
+    fn work_lost(&self, agent_id: &str) {
+        self.ticket_event(agent_id, AgentEvent::WorkLost);
+    }
     fn tab_exited(&self, agent_id: &str, error: Option<&str>) {
         self.cancel_confirms(agent_id);
         self.ticket_event(
