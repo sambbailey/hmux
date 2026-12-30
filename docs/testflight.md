@@ -10,9 +10,11 @@ A build works for 90 days.
    Store; it does not change the name under the icon.
 2. **Tester.** The app → **TestFlight → + next to Internal Testing**: name a
    group, then **Invite Testers** and pick yourself.
-3. **Alerts.** An app from TestFlight needs a **Production** push key on every
-   machine, stored with `push-key … --testflight`: see "Alerts on your iPhone" in
-   [remote-daemon.md](remote-daemon.md). It is kept beside the Sandbox key.
+3. **Alerts.** Store your push key on every machine with
+   `push-key … --testflight`: see "Alerts on your iPhone" in
+   [remote-daemon.md](remote-daemon.md). The key you use for the app installed
+   from your Mac may do: store it and try **Send test**. If Apple refuses it, make
+   one with environment **Production**.
 
 ## Each build
 
