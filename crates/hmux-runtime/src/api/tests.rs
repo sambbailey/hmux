@@ -352,6 +352,60 @@ fn update_settings_rejects_a_bad_font_size_and_saves_nothing() {
 }
 
 #[test]
+fn set_compaction_takes_the_apps_settings_and_nothing_else() {
+    let h = host();
+    let mut own = h.state.settings();
+    own.font_size = 17;
+    h.state.update_settings(own).unwrap();
+    let args = json!({"appId": "app-1", "autoCompact": true, "autoCompactThreshold": 75, "contextWindow": 200000});
+    dispatch(&h, "set_compaction", args).unwrap();
+    let s = h.state.settings();
+    assert_eq!(
+        (s.auto_compact, s.auto_compact_threshold, s.context_window),
+        (true, 75, Some(200_000))
+    );
+    assert_eq!(s.font_size, 17, "the server's own");
+    let saved = hmux_core::settings::Settings::load(&h.state.paths.settings);
+    assert_eq!(saved.context_window, Some(200_000), "read at each launch");
+
+    // Back to Auto.
+    let args = json!({"appId": "app-1", "autoCompact": false, "autoCompactThreshold": 90, "contextWindow": null});
+    dispatch(&h, "set_compaction", args).unwrap();
+    assert_eq!(h.state.settings().context_window, None);
+    assert!(!h.state.settings().auto_compact);
+
+    let bad = json!({"appId": "app-1", "autoCompact": true, "autoCompactThreshold": 10, "contextWindow": null});
+    assert!(dispatch(&h, "set_compaction", bad).is_err());
+    assert_eq!(h.state.settings().auto_compact_threshold, 90);
+}
+
+#[test]
+fn set_compaction_leaves_a_macs_own_settings_alone() {
+    let h = host_with(|c| c.local_server = true);
+    let before = dispatch(&h, "get_settings", json!({})).unwrap();
+    let file = std::fs::read(&h.state.paths.settings).ok();
+    let args = json!({"appId": "app-1", "autoCompact": false, "autoCompactThreshold": 75, "contextWindow": 200000});
+    dispatch(&h, "set_compaction", args).unwrap();
+    assert_eq!(dispatch(&h, "get_settings", json!({})).unwrap(), before);
+    assert_eq!(std::fs::read(&h.state.paths.settings).ok(), file);
+    assert_eq!(emitted(&h, "settings-changed"), 0);
+    assert!(
+        h.state.claude_env(AgentKind::Claude).is_empty(),
+        "its own tabs"
+    );
+    let theirs = h.state.compaction_for(Some("app-1"));
+    assert_eq!(theirs.context_window, Some(200_000));
+    assert_eq!(h.state.compaction_for(Some("app-2")).context_window, None);
+
+    let bad = json!({"appId": "app-1", "autoCompact": true, "autoCompactThreshold": 10, "contextWindow": null});
+    assert!(dispatch(&h, "set_compaction", bad).is_err());
+    assert_eq!(
+        h.state.compaction_for(Some("app-1")).auto_compact_threshold,
+        75
+    );
+}
+
+#[test]
 fn get_context_windows_lists_what_terminal_tabs_reported() {
     let h = host();
     assert_eq!(

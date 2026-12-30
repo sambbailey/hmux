@@ -96,6 +96,7 @@ mod tests {
         "link_here",
         "link_changes",
         "link_base_ready",
+        "set_compaction",
     ];
 
     /// The iPhone app's: it talks to the server without this app.
@@ -186,6 +187,7 @@ mod tests {
             include_str!("../../ui/src/app/overview/open-questions.service.ts"),
             include_str!("../../ui/src/app/overview/open-tickets.service.ts"),
             include_str!("../../ui/src/app/link/link.service.ts"),
+            include_str!("../../ui/src/app/remotes.service.ts"),
         ]
         .concat();
         for m in EACH_SERVER {

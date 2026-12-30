@@ -4,6 +4,7 @@
 use hmux_core::{claude_window, trust};
 
 use super::*;
+use crate::app_state::Compaction;
 
 impl AcpRuntime {
     /// The mode, model and effort the tab's next session starts with (a ticket's
@@ -404,7 +405,7 @@ impl AcpRuntime {
             return reported;
         }
         let model = u.pointer("/_meta/_claude~1model").and_then(Value::as_str);
-        let picked = self.0.core.settings().context_window;
+        let picked = self.compaction(agent_id).context_window;
         let window = model
             .and_then(|m| self.0.core.context_window(m))
             .or(reported.map(|s| s as u64))
@@ -443,9 +444,15 @@ impl AcpRuntime {
         }
     }
 
+    /// When the tab's Claude compacts: as the Mac that runs it is set.
+    fn compaction(&self, agent_id: &str) -> Compaction {
+        let app = self.run_on(agent_id).map(|r| r.app_id);
+        self.0.core.compaction_for(app.as_deref())
+    }
+
     /// The tab's context is known and below the auto-compact threshold again.
     pub(super) fn below_compact_threshold(&self, agent_id: &str) -> bool {
-        let t = self.0.core.settings().auto_compact_threshold;
+        let t = self.compaction(agent_id).auto_compact_threshold;
         lock(&self.0.core.store)
             .agent(&AgentId(agent_id.to_string()))
             .and_then(|a| a.context_pct)
@@ -454,7 +461,7 @@ impl AcpRuntime {
 
     /// The auto-compact setting is on and the tab's context has reached its threshold.
     pub(super) fn auto_compact_due(&self, agent_id: &str) -> bool {
-        let s = self.0.core.settings();
+        let s = self.compaction(agent_id);
         // `/compact` is a Claude command: never sent to Codex or Grok.
         if !s.auto_compact || !self.is_claude(agent_id) {
             return false;

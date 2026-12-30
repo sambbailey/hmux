@@ -83,6 +83,14 @@ pub struct LeftAccount {
     at_ms: u64,
 }
 
+/// The settings that say when Claude compacts.
+#[derive(Debug, Clone, Copy)]
+pub struct Compaction {
+    pub auto_compact: bool,
+    pub auto_compact_threshold: u8,
+    pub context_window: Option<u64>,
+}
+
 /// State shared by commands and the hook runtime.
 pub struct CoreState {
     pub store: Mutex<Store>,
@@ -161,6 +169,9 @@ pub struct CoreState {
     pub recovery_tick: Mutex<()>,
     /// This Mac's own server, the only one that can be stopped with all its agents.
     pub(crate) local_server: bool,
+    /// What each app said of its compaction, by install id. Not saved: an app
+    /// says it again on every connect.
+    app_compaction: Mutex<std::collections::HashMap<String, Compaction>>,
     /// Everything was stopped (see `stop_all`). No other lock is taken under it.
     pub(crate) stopped: Mutex<Option<crate::stop_all::Mark>>,
     /// Held by the one stop of everything running.
@@ -208,6 +219,7 @@ impl CoreState {
             recovery: Mutex::new(Default::default()),
             recovery_tick: Mutex::new(()),
             local_server: false,
+            app_compaction: Default::default(),
             stopped: Mutex::new(None),
             stopping: Mutex::new(()),
             phone_alerts: crate::phone_alerts::PhoneAlerts::load(
@@ -503,6 +515,43 @@ impl CoreState {
         crate::notify::set_alert_sound(&new.alert_sound);
         *cur = new.clone();
         Ok(new)
+    }
+
+    /// The app `app_id` says when its Claude compacts: kept for the tabs it runs
+    /// (`run_on`). A headless server, which has no Settings page, saves it as its
+    /// own too and returns the settings if they changed. A Mac's own server never
+    /// does: that file is its owner's Settings.
+    pub fn set_compaction(&self, app_id: &str, c: Compaction) -> anyhow::Result<Option<Settings>> {
+        let mut cur = lock(&self.settings);
+        let new = Settings {
+            auto_compact: c.auto_compact,
+            auto_compact_threshold: c.auto_compact_threshold,
+            context_window: c.context_window,
+            ..cur.clone()
+        }
+        .normalized()?;
+        lock(&self.app_compaction).insert(app_id.to_string(), c);
+        if self.local_server || new == *cur {
+            return Ok(None);
+        }
+        new.save(&self.paths.settings)?;
+        eventlog::log(format!("compaction from an app: {c:?}"));
+        *cur = new.clone();
+        Ok(Some(new))
+    }
+
+    /// When Claude compacts in a tab whose Claude runs on app `app_id`'s Mac, or
+    /// here without one. An app that has said nothing gets this server's own.
+    pub fn compaction_for(&self, app_id: Option<&str>) -> Compaction {
+        if let Some(c) = app_id.and_then(|a| lock(&self.app_compaction).get(a).copied()) {
+            return c;
+        }
+        let s = lock(&self.settings);
+        Compaction {
+            auto_compact: s.auto_compact,
+            auto_compact_threshold: s.auto_compact_threshold,
+            context_window: s.context_window,
+        }
     }
 
     /// Add an agent to (or remove it from) the ones offered for new tabs.

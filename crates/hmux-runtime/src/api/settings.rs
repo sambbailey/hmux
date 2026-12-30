@@ -136,6 +136,35 @@ pub fn update_settings<H: Host>(host: &H, a: UpdateSettingsArgs) -> Result<Setti
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionArgs {
+    /// The app's install id, as in its tabs' `run_on`.
+    pub app_id: String,
+    pub auto_compact: bool,
+    pub auto_compact_threshold: u8,
+    pub context_window: Option<u64>,
+}
+
+/// An app tells a server it uses when its Claude compacts (see
+/// [`CoreState::set_compaction`](crate::app_state::CoreState::set_compaction)).
+pub fn set_compaction<H: Host>(host: &H, a: CompactionArgs) -> Result<(), String> {
+    let said = crate::app_state::Compaction {
+        auto_compact: a.auto_compact,
+        auto_compact_threshold: a.auto_compact_threshold,
+        context_window: a.context_window,
+    };
+    let saved = host
+        .state()
+        .set_compaction(&a.app_id, said)
+        .map_err(|e| format!("{e:#}"))?;
+    if let Some(saved) = saved {
+        let saved = serde_json::to_value(saved).map_err(|e| e.to_string())?;
+        host.emit("settings-changed", saved);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DarkArgs {
     pub dark: bool,
 }

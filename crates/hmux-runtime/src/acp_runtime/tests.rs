@@ -699,6 +699,11 @@ struct Fx {
 }
 
 fn fx(script: Script) -> Fx {
+    fx_on(script, false)
+}
+
+/// [`fx`], on this Mac's own server when `local`.
+fn fx_on(script: Script, local: bool) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path());
     paths.ensure().unwrap();
@@ -706,11 +711,9 @@ fn fx(script: Script) -> Fx {
     let ws: WorkspaceId = store.add_workspace("p", dir.path()).unwrap().0;
     let id = store.add_acp_agent(&ws, None, "claude").unwrap();
     let banners = Arc::new(Banners::default());
-    let core = Arc::new(CoreState::new(
-        store,
-        paths,
-        Box::new(RecNotify(banners.clone())),
-    ));
+    let core = Arc::new(
+        CoreState::new(store, paths, Box::new(RecNotify(banners.clone()))).with_local_server(local),
+    );
     // Most tests cover hmux's own isolation and remembered picks; the setup-on tests switch it back on.
     core.update_settings(hmux_core::settings::Settings {
         use_default_settings: false,

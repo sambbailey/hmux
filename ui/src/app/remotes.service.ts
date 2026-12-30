@@ -1,8 +1,9 @@
 import { Injectable, InjectionToken, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
-import type { AcpStateEvent, RunOn } from './api.service';
+import type { AcpStateEvent, RunOn, SettingsDto } from './api.service';
 import { ClaudeHere, HereFailure, Install } from './claude-here.service';
 import { ConnState, Transport } from './transport';
+import { DEFAULT_SETTINGS } from './settings';
 import { RoutingTransport } from './transport-routing';
 import { WsTransport } from './transport-ws';
 
@@ -119,6 +120,9 @@ export class RemotesService {
       this.here.install.set((await invoke<Install>('app_install_id')) ?? null);
       await this.router.on<Ended>('remote-claude-ended', (e) => this.ended(e));
       await this.router.on('claude-account-changed', () => this.accountChanged());
+      await this.router.on<SettingsDto>('settings-changed', (s) => {
+        for (const link of this.links.values()) this.sendCompaction(link, s);
+      });
     } catch {
       /* no app around the page: nothing runs here */
     }
@@ -234,6 +238,8 @@ export class RemotesService {
       this.set(id, link.failure ? { state, error: link.failure } : { state });
       // Once the link has subscribed too, so a tab that starts waiting meanwhile is heard.
       if (state === 'connected') {
+        // Each time: it may be an older one, or one another Mac told since.
+        void this.tellCompaction(link);
         // Only a yes: a no would take back what the remote's own window says.
         if (document.hasFocus()) this.sayActive(true, link);
         // The reload first: it replaces bridges, and a Claude started before it could be for one it ends.
@@ -245,6 +251,32 @@ export class RemotesService {
       }
     });
     link.connect();
+  }
+
+  private async tellCompaction(link: Link): Promise<void> {
+    try {
+      this.sendCompaction(link, await this.router.call<SettingsDto>('get_settings'));
+    } catch {
+      /* unread settings are only defaults: the remote keeps what it has */
+    }
+  }
+
+  /**
+   * The remote works out the context percentage, and compacts, for the tabs whose
+   * Claude runs here, so it is told how this app is set. A headless server takes it
+   * for its own tabs too; another Mac keeps its own Settings.
+   */
+  private sendCompaction(link: Link, s: SettingsDto): void {
+    const appId = this.here.install()?.id;
+    if (!appId) return; // a phone: it runs no Claude and has no say
+    const args = {
+      appId,
+      autoCompact: s.autoCompact ?? true,
+      autoCompactThreshold: s.autoCompactThreshold ?? DEFAULT_SETTINGS.autoCompactThreshold,
+      contextWindow: s.contextWindow ?? null,
+    };
+    // One too old to know this keeps its own.
+    void link.call('set_compaction', args).catch(() => {});
   }
 
   /** The tabs of a remote that wait for this Mac now; null when it can't say. */

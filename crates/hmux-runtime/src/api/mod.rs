@@ -191,6 +191,7 @@ rpc_commands! {
     get_settings(NoArgs) => get_settings;
     get_context_windows(NoArgs) => get_context_windows;
     update_settings(UpdateSettingsArgs) => update_settings;
+    set_compaction(CompactionArgs) => set_compaction;
     set_system_dark(DarkArgs) => set_system_dark;
     hooks_status(NoArgs) => hooks_status;
     reinstall_hooks(NoArgs) => reinstall_hooks;
