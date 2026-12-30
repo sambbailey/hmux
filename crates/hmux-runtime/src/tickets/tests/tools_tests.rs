@@ -1964,7 +1964,7 @@ mod planning {
                 })
                 .collect()
         };
-        let a = ticket_plan_open(&e.eng, P, 1, with()).unwrap();
+        ticket_plan_open(&e.eng, P, 1, with()).unwrap();
         assert_eq!(sent(&e), [(false, with().files)]);
         // It has the copy of a mentioned agent's chat, but may not message anyone.
         let calls = e.host.calls();
@@ -2829,7 +2829,7 @@ fn epic_add_subtask_in_an_approved_epic_is_parked() {
 
 mod plan_open_race {
     use super::*;
-    use crate::tickets::plan::ticket_plan_open;
+    use crate::tickets::plan::{ticket_plan_open, PlanOpen};
 
     #[test]
     fn concurrent_opens_share_one_planner() {
