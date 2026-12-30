@@ -1,0 +1,12 @@
+[package]
+name = "hmux-test-util"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Helpers the other crates' tests share. A dev-dependency only: nothing shipped depends on it."
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+tempfile.workspace = true

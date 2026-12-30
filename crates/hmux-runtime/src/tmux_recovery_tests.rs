@@ -384,7 +384,6 @@ impl Drop for Tabs {
 
 fn tabs() -> Option<Tabs> {
     use crate::acp_runtime::{app::AppAcpSink, host as acp_host, launch::LaunchSpec, AcpRuntime};
-    use std::os::unix::fs::PermissionsExt;
     let hook = acp_host::test_hook_bin()?;
     let h = host();
     let dir = h.server.dir.path().to_path_buf();
@@ -402,8 +401,7 @@ while IFS= read -r l; do
   esac
 done
 "#;
-    std::fs::write(&script, body.replace("PROMPTS", &prompts.to_string_lossy())).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hmux_test_util::write_executable(&script, body.replace("PROMPTS", &prompts.to_string_lossy()));
     let spec = LaunchSpec {
         program: script,
         args: vec![],

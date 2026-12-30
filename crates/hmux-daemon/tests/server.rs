@@ -353,15 +353,13 @@ fn sim_message(c: &mut Client) -> (u32, u8, Vec<u8>) {
 
 #[test]
 fn a_simulator_streams_pictures_and_takes_input() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let helper = dir.path().join("helper");
     // Info, then a full picture for each line it is given.
     let script = "#!/bin/sh\nprintf '\\000\\000\\000\\003\\001{}'\n\
                   while read -r l; do echo \"$l\" >> \"$0.log\"; \
                   printf '\\000\\000\\000\\003\\002ok'; done\necho end >> \"$0.log\"\n";
-    std::fs::write(&helper, script).unwrap();
-    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hmux_test_util::write_executable(&helper, script);
     let hub = SimHub::new(helper, Arc::new(|_, _| Ok(())), Arc::new(|_| {}));
     let f = fx_with(|hub| Box::new(HubNotifier::new(hub)), |h| h.with_sims(hub));
     let mut c = Client::connect(f.handle.addr());
@@ -388,12 +386,10 @@ fn a_simulator_streams_pictures_and_takes_input() {
 
 #[test]
 fn input_from_a_pane_takes_over() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let helper = dir.path().join("helper");
     let script = "#!/bin/sh\nwhile read -r l; do :; done\n";
-    std::fs::write(&helper, script).unwrap();
-    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hmux_test_util::write_executable(&helper, script);
     let hub = SimHub::new(helper, Arc::new(|_, _| Ok(())), Arc::new(|_| {}));
     let f = fx_with(|hub| Box::new(HubNotifier::new(hub)), |h| h.with_sims(hub));
     let udid = "4CB7547A-2115-4210-B9E6-27E6E3EEE855";

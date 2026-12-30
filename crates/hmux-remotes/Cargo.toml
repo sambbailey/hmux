@@ -18,3 +18,4 @@ keyring = { version = "3", features = ["apple-native"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+hmux-test-util.workspace = true
