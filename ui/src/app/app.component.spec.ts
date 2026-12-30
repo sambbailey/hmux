@@ -1406,6 +1406,23 @@ describe('AppComponent', () => {
       expect(el(f).querySelectorAll('.tab[data-tab="pl"]').length).toBe(0);
     });
 
+    it('the title bar names the open ticket with its planner’s live status, not the chat underneath', async () => {
+      const h = setup({ workspaces: [{ groups: [], id: 'w1', name: 'One', path: '/1', agents: [{ id: 'a1', name: 'agent 1', status: 'running' }, { id: 'pl', name: 'Plan T-9', status: 'idle', kind: 'acp', planOf: 'T-9' } as any] }] });
+      const f = await render();
+      const title = () => el(f).querySelector('.side-title')!;
+      expect(title().textContent).toContain('agent 1');
+      f.componentInstance.openTicketTab(9);
+      await settle(f);
+      const dots = () => [title(), el(f).querySelector('.tab[data-ticket="9"]')!].map((x) => x.querySelector('.dot')?.getAttribute('data-dot'));
+      expect(title().textContent).toContain('T-9');
+      expect(title().textContent).not.toContain('agent 1');
+      expect(dots()).toEqual(['idle', 'idle']);
+      h['status']({ agentId: 'pl', status: 'running' });
+      await settle(f);
+      expect(dots()).toEqual(['running', 'running']);
+      localStorage.removeItem('hmux.ticketTabs.w1');
+    });
+
     describe('a ticket’s planning chat is looked at like any agent', () => {
       async function open() {
         const h = setup({ workspaces: [{ groups: [], id: 'w1', name: 'One', path: '/1', agents: [{ id: 'a1', name: 'agent 1', status: 'running' }, { id: 'pl', name: 'Plan T-9', status: 'running', kind: 'acp', planOf: 'T-9' } as any] }] });
@@ -1547,7 +1564,7 @@ describe('AppComponent', () => {
       setup(twoAgents);
       const f = await render();
       await openFromBoard(f, 42);
-      expect(el(f).querySelector('.ticket-tab > hmx-ticket-tab-icon')).toBeTruthy();
+      expect(el(f).querySelector('.ticket-tab > hmx-tab-icon > hmx-ticket-tab-icon')).toBeTruthy();
     });
 
     it('clicking_the_ticket_tab_icon_shows_the_ticket_again', async () => {

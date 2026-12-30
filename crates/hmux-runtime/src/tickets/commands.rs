@@ -203,6 +203,9 @@ pub struct BoardConfigDto {
     pub effective: Value,
     /// Keys set at this level (the rest are inherited).
     pub overridden: Vec<String>,
+    /// Which questions always come to the owner, to show under the setting.
+    #[serde(rename = "mustAskNote")]
+    pub must_ask_note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -684,7 +687,7 @@ pub fn ticket_update(
     description: Option<String>,
     acceptance: Option<String>,
 ) -> Result<()> {
-    ticket_edit(eng, project, id, title, description, acceptance, None)
+    ticket_edit(eng, project, id, title, description, acceptance, None, None)
 }
 
 /// Replace a Backlog ticket's screenshots. `paths` mixes ones the ticket
@@ -696,11 +699,13 @@ pub fn ticket_set_screenshots(
     id: u32,
     paths: &[String],
 ) -> Result<()> {
-    ticket_edit(eng, project, id, None, None, None, Some(paths))
+    ticket_edit(eng, project, id, None, None, None, Some(paths), None)
 }
 
-/// `ticket_update` and `ticket_set_screenshots` as one change: all or nothing.
-pub fn ticket_edit(
+/// `ticket_update`, `ticket_set_screenshots` and a new `order` as one change:
+/// all or nothing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ticket_edit(
     eng: &TicketEngine,
     project: &str,
     id: u32,
@@ -708,6 +713,7 @@ pub fn ticket_edit(
     description: Option<String>,
     acceptance: Option<String>,
     shots: Option<&[String]>,
+    order: Option<&super::board_tools::Order>,
 ) -> Result<()> {
     if title.as_deref().is_some_and(|t| t.trim().is_empty()) {
         bail!("a ticket needs a title");
@@ -752,8 +758,12 @@ pub fn ticket_edit(
     }
     let mut dropped = Vec::new();
     eng.with_db(|db| {
+        let after = order.map(|o| o.resolve_edit(db, project, id)).transpose()?;
         db.transition(project, id, |t| {
             editable(t)?;
+            if let Some(after) = after {
+                t.starts_after = after;
+            }
             if let Some(next) = next {
                 if next
                     .iter()
@@ -957,6 +967,9 @@ pub struct OpenAskDto {
     pub file: Option<String>,
     pub approval: bool,
     pub options: Vec<AskOption>,
+    /// The label of why it must reach the owner.
+    #[serde(rename = "mustAsk")]
+    pub must_ask: Option<String>,
 }
 
 /// The file an agent's question points at, as an absolute path inside the
@@ -1146,6 +1159,8 @@ pub struct OwnerAsk {
     /// Approving it also changes the plan.
     pub plan_change: bool,
     pub options: Vec<AskOption>,
+    /// The label of why it must reach the owner.
+    pub must_ask: Option<String>,
 }
 
 /// What the owner answers an [`OwnerAsk`] with.
@@ -1198,6 +1213,7 @@ fn ask_of(db: &Db, project: &str, t: &Ticket) -> Result<Option<(OwnerAsk, bool)>
         options: (e.payload.get("options"))
             .and_then(|o| serde_json::from_value(o.clone()).ok())
             .unwrap_or_default(),
+        must_ask: text("must_ask_label"),
     };
     Ok(Some((ask, flag("lead"))))
 }
@@ -1285,6 +1301,7 @@ pub fn ticket_open_ask(eng: &TicketEngine, agent_id: &str) -> Result<Option<Open
                 detail: a.detail,
                 file: a.file,
                 options: a.options,
+                must_ask: a.must_ask,
                 // A plan change has its own card there.
                 approval: a.approval && !a.plan_change,
             }),
@@ -1544,6 +1561,7 @@ pub fn board_config_get(eng: &TicketEngine, project: Option<&str>) -> Result<Boa
         Ok(BoardConfigDto {
             effective: serde_json::to_value(cfg)?,
             overridden: config::overridden_keys(raw.as_ref()),
+            must_ask_note: hmux_core::must_ask::settings_note(),
         })
     })
 }

@@ -101,7 +101,7 @@ fn a_mention_tells_claude_once_that_it_may_ask() {
 }
 
 #[test]
-fn only_other_chat_tabs_of_the_workspace_can_be_asked() {
+fn only_other_chats_of_the_workspace_can_be_asked() {
     let f = fx(Script::default());
     let (elsewhere, term, sub, planner, reviewer) = {
         let mut s = lock(&f.core.store);
@@ -123,17 +123,14 @@ fn only_other_chat_tabs_of_the_workspace_can_be_asked() {
     let tools = ticket_tools_for(&f, &[]);
     lock(&tools.planners).push(planner.clone());
     lock(&tools.reviewers).push(reviewer.clone());
-    let all = [
-        f.id.clone(),
-        elsewhere,
-        term,
-        sub,
-        planner.clone(),
-        reviewer,
-        "gone".into(),
-    ];
+    let all = [f.id.clone(), elsewhere, term, sub, reviewer, "gone".into()];
     f.rt.grant_asks(&f.id, &all);
     assert!(grants(&f).is_empty(), "{:?}", grants(&f));
+    // A ticket's planning chat is one the owner talks in.
+    f.rt.grant_asks(&f.id, std::slice::from_ref(&planner));
+    assert_eq!(grants(&f)[0].agent, planner);
+    f.rt.ask_agent(&f.id, &planner, "what is left?").unwrap();
+    wait_for("answered", || idle_grant(&f));
     // Nor may a planner, or a Codex tab, ask anyone.
     let codex = add(&f, "codex", None);
     for asker in [&planner, &codex] {
@@ -1047,6 +1044,24 @@ fn a_session_without_the_reply_tool_gets_the_question_after_its_turn() {
     wait_for("running", || f.rt.state(&to) == AcpTabState::Running);
     f.rt.ask_agent(&f.id, &to, "check").unwrap();
     assert_eq!(h[&to].written(), "");
+    assert!(f.rt.queue(&to)[0].why.is_some());
+}
+
+/// A planner has no `reply_agent`.
+#[test]
+fn a_busy_planning_chat_gets_the_question_after_its_turn() {
+    let (f, to) = mentioned(Script::default(), "claude");
+    set_up_for_replies(&f, &to);
+    lock(&f.core.store)
+        .agent_mut(&AgentId(to.clone()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap()
+        .plan_of = Some("T-9".into());
+    let h = busy_with(&f, &to, long_turn());
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    assert_eq!(h.written(), "");
     assert!(f.rt.queue(&to)[0].why.is_some());
 }
 

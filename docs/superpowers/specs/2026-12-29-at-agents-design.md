@@ -11,7 +11,7 @@ An agent often needs what another one worked out. Today the owner copies it acro
 - The `@` list gets an **Agents** heading on top, then **Folders and files**. Only the headings that have rows show.
 - Just `@`: up to five agents, those that need you first, then running, then most recent. With text: every agent whose name matches.
 - An agent row: its icon with the status dot, name (match in bold), what it did last, time in its state. Enter or Tab adds it as a chip with its icon.
-- Listed: chat and terminal tabs of the same workspace. Not listed: the tab itself, subagents, ticket planners and reviewers.
+- Listed: chat and terminal tabs of the same workspace, and its tickets' planning chats (added 2026-12-30). Not listed: the tab itself, subagents and ticket reviewers.
 - On send, hmux writes a copy of the chat and links it to the message like an attached file. The sent message shows `@Fix login`. A queued message holds the copy from when it was queued.
 - The copy: name, workspace and time on top; then the owner's messages, the agent's replies and one line per tool call. No thinking, no tool output. Over 200 KB it keeps the newest part and says so on its first line.
 - A terminal tab's copy is its last 500 lines as text.

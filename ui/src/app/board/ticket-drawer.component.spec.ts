@@ -283,6 +283,8 @@ describe('TicketDrawerComponent', () => {
   });
 
   it('shows what the agent settled itself, with its level', () => {
+    expect(eventLine(ev(1, 'ask', { question: 'quit it?', must_ask_label: 'Interrupts you' })).label).toBe('Must ask · Interrupts you');
+    expect(eventLine(ev(1, 'ask', { question: 'quit it?', must_ask_label: null })).label).toBe('Asked');
     expect(eventLine(ev(1, 'decided', { question: 'which db?', decision: 'sqlite', level: 5 }))).toEqual({
       label: 'Agent decided (level 5)', detail: 'which db?\nsqlite',
     });

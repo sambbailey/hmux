@@ -315,6 +315,7 @@ fn board_list_groups_by_column_with_flags() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -348,6 +349,7 @@ fn board_get_includes_open_question_verbatim() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -379,6 +381,7 @@ fn board_get_shows_the_asks_detail_and_file() {
                 file: Some("docs/m.html".into()),
                 approval: true,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -449,6 +452,7 @@ fn board_answer_delivers_to_open_question() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -715,6 +719,7 @@ fn resume_allowed_with_note() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -1043,4 +1048,45 @@ fn after_names_what_to_wait_for_and_refuses_bad_references() {
         assert!(err.contains(want), "{args}: {err}");
     }
     assert_eq!(e.eng.tickets(P).unwrap().len(), before);
+}
+
+#[test]
+fn board_update_sets_and_clears_what_a_ticket_starts_after() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    epic_with_subs(&e, &[json!({}), json!({})]); // 1, with 2 and 3
+    for title in ["A", "B", "C"] {
+        call(&e, "board_create", json!({"title": title})).unwrap(); // 4, 5, 6
+    }
+    let set = |id: u32, after: &str| call(&e, "board_update", json!({"id": id, "after": after}));
+    let out = set(4, "T-5").unwrap();
+    assert!(out.contains("T-4 starts after T-5."), "{out}");
+    let out = call(&e, "board_get", json!({"id": 4})).unwrap();
+    assert!(out.contains("Starts after: T-5"), "{out}");
+    // Other edits leave the order alone.
+    call(&e, "board_update", json!({"id": 4, "title": "A2"})).unwrap();
+    assert_eq!(ticket(&e, 4).unwrap().starts_after, Some(5));
+    set(5, "T-6").unwrap();
+    set(1, "T-4").unwrap();
+    for (id, after, want) in [
+        (4, "T-4", "waiting for"),
+        (6, "T-4", "waiting for"),
+        // The epic waits for T-4, so its sub-tasks do too.
+        (4, "T-1", "waiting for"),
+        (4, "T-1.1", "waiting for"),
+        (1, "T-1.2", "waiting for"),
+        (2, "T-1.2", "waiting for"),
+        (2, "T-4", "sibling"),
+        (4, "T-99", "no T-99"),
+    ] {
+        let err = set(id, after).unwrap_err();
+        assert!(err.contains(want), "{id} after {after}: {err}");
+    }
+    assert_eq!(ticket(&e, 4).unwrap().starts_after, Some(5));
+    let out = set(4, "none").unwrap();
+    assert!(out.contains("waits for no other ticket"), "{out}");
+    assert_eq!(ticket(&e, 4).unwrap().starts_after, None);
+    set(3, "none").unwrap();
+    assert_eq!(ticket(&e, 3).unwrap().starts_after, None);
 }

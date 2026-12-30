@@ -18,9 +18,9 @@ const EFFECTIVE: Record<string, unknown> = {
   epic_max_concurrent: 1, epic_max_conflict_attempts: 3, epic_questions_to: 'lead', epic_prompt: 'ep', epic_ready_prompt: 'er', epic_conflict_prompt: 'ec', epic_question_prompt: 'eq', epic_integrate_prompt: 'ei',
 };
 
-async function setup(workspaceId: string | undefined, overridden: string[] = [], effective = EFFECTIVE, setImpl?: (...a: unknown[]) => Promise<BoardConfigDto>) {
+async function setup(workspaceId: string | undefined, overridden: string[] = [], effective = EFFECTIVE, setImpl?: (...a: unknown[]) => Promise<BoardConfigDto>, mustAskNote?: string) {
   const api = {
-    boardConfigGet: vi.fn(async () => ({ effective, overridden })),
+    boardConfigGet: vi.fn(async () => ({ effective, overridden, mustAskNote })),
     boardConfigSet: vi.fn(setImpl ?? (async (_w: unknown, partial: unknown) => ({
       effective: { ...effective, ...(partial as object) }, overridden,
     }))),
@@ -99,7 +99,7 @@ describe('BoardSettingsComponent', () => {
     const r = row(el, 'agents_decide_up_to');
     expect(r.textContent).toContain('How to build it. Harder ones come to you.');
     const track = r.querySelector<HTMLElement>('.hmx-level')!;
-    track.getBoundingClientRect = () => ({ left: 0, width: 280 }) as DOMRect;
+    track.getBoundingClientRect = () => ({ left: 0, width: 312 }) as DOMRect;
     const at = (type: string, x: number) => track.dispatchEvent(new MouseEvent(type, { clientX: x, bubbles: true, cancelable: true }));
     at('pointerdown', 180);
     at('pointermove', 230);
@@ -110,6 +110,36 @@ describe('BoardSettingsComponent', () => {
     at('pointerup', 230);
     await new Promise((d) => setTimeout(d, 450));
     expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { agents_decide_up_to: 8 });
+  });
+
+  it('says what 9 and 10 hand over', async () => {
+    const nine = await setup(undefined, [], { ...EFFECTIVE, agents_decide_up_to: 9 });
+    expect(row(nine.el, 'agents_decide_up_to').textContent).toContain('Almost everything in the ticket. Harder ones come to you.');
+    TestBed.resetTestingModule();
+    const ten = await setup(undefined, [], { ...EFFECTIVE, agents_decide_up_to: 10 });
+    const text = row(ten.el, 'agents_decide_up_to').textContent!;
+    expect(text).toContain('Also things on this Mac you won’t notice, like a free download.');
+    expect(text).not.toContain('Harder ones');
+  });
+
+  it('shows the server’s must-ask line at every level, and none without one', async () => {
+    const line = 'Must-ask questions always come to you: a sample.';
+    for (const level of [0, 10]) {
+      for (const workspace of [undefined, 'w1']) {
+        const { el } = await setup(workspace, [], { ...EFFECTIVE, agents_decide_up_to: level }, undefined, line);
+        expect(row(el, 'agents_decide_up_to').textContent).toContain(line);
+        TestBed.resetTestingModule();
+      }
+    }
+    const { el } = await setup(undefined);
+    expect(el.textContent).not.toContain('Must-ask questions always');
+  });
+
+  it('the Unattended note says what still comes to you', async () => {
+    const { el } = await setup(undefined);
+    expect(row(el, 'unattended').textContent).toContain(
+      'Agents decide up to at least level 9, the reviewer checks and merges, and a restart carries on. Must-ask questions still come to you.',
+    );
   });
 
   it('inherited label for non-overridden keys', async () => {

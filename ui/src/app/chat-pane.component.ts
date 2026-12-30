@@ -174,7 +174,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
       }
       <hmx-rule-suggestions [agentId]="agent().id" />
       @if (ticketAsk(); as a) {
-        <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [options]="a.options ?? []" [source]="a" [busy]="askBusy()" [error]="askError()"
+        <hmx-needs-you class="ticket-ask" [question]="a.question" [mustAsk]="a.mustAsk ?? null" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [options]="a.options ?? []" [source]="a" [busy]="askBusy()" [error]="askError()"
           (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
       }
       @if (question(); as qc) {

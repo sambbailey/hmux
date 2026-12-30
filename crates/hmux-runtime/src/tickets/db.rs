@@ -204,6 +204,7 @@ CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
     );
     CREATE INDEX ticket_merges_ticket ON ticket_merges (project_id, ticket_id);",
     "ALTER TABLE ticket_runs ADD COLUMN recoveries TEXT NOT NULL DEFAULT '{}';",
+    "ALTER TABLE ticket_runs ADD COLUMN level_scale INTEGER NOT NULL DEFAULT 10;",
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -215,7 +216,7 @@ const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
-     reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts, submitted_sha, recoveries";
+     reviewed_sha, review_rounds, review_agent_id, review_raised, conflict_attempts, submitted_sha, recoveries, level_scale";
 
 const TRIGGER_COLS: &str = "id, project_id, name, spec, description, acceptance, enabled, \
      next_run_ms, last_ticket_id, last_ms, skipped_ms";
@@ -302,6 +303,7 @@ fn row_run(r: &Row) -> rusqlite::Result<Run> {
         conflict_attempts: r.get(18)?,
         submitted_sha: r.get(19)?,
         recoveries: serde_json::from_str(&r.get::<_, String>(20)?).unwrap_or_default(),
+        level_scale: r.get(21)?,
     })
 }
 
@@ -311,8 +313,8 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
          base_sha = ?5, config_json = ?6, started_ms = ?7, ended_ms = ?8, outcome = ?9, \
          nudges = ?10, check_failures = ?11, created_count = ?12, reviewed_sha = ?13, \
          review_rounds = ?14, review_agent_id = ?15, review_raised = ?16, \
-         conflict_attempts = ?17, submitted_sha = ?18, recoveries = ?19 \
-         WHERE id = ?1",
+         conflict_attempts = ?17, submitted_sha = ?18, recoveries = ?19, \
+         level_scale = ?20 WHERE id = ?1",
         params![
             run.id,
             run.agent_id,
@@ -332,7 +334,8 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
             run.review_raised,
             run.conflict_attempts,
             run.submitted_sha,
-            serde_json::to_string(&run.recoveries)?
+            serde_json::to_string(&run.recoveries)?,
+            run.level_scale,
         ],
     )?;
     if n == 0 {
@@ -867,8 +870,8 @@ impl Db {
             "INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, worktree_path, \
              base_sha, config_json, started_ms, ended_ms, outcome, nudges, check_failures, \
              created_count, reviewed_sha, review_rounds, review_agent_id, review_raised, \
-             conflict_attempts, submitted_sha, recoveries) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+             conflict_attempts, submitted_sha, recoveries, level_scale) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 run.project_id,
                 run.ticket_id,
@@ -889,7 +892,8 @@ impl Db {
                 run.review_raised,
                 run.conflict_attempts,
                 run.submitted_sha,
-                serde_json::to_string(&run.recoveries)?
+                serde_json::to_string(&run.recoveries)?,
+            run.level_scale,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -1420,6 +1424,7 @@ mod tests {
     use super::*;
     use crate::tickets::trigger::Schedule;
     use crate::tickets::StepStatus;
+    use hmux_core::must_ask::{LEVEL_SCALE, OLD_LEVEL_SCALE};
     use serde_json::json;
 
     fn nt(title: &str) -> NewTicket {
@@ -1653,6 +1658,7 @@ mod tests {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            level_scale: hmux_core::must_ask::LEVEL_SCALE,
         };
         run.id = db.insert_run(&run).unwrap();
         let mut bumped = run.clone();
@@ -1946,6 +1952,7 @@ mod tests {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            level_scale: hmux_core::must_ask::LEVEL_SCALE,
         }
     }
 
@@ -2135,6 +2142,7 @@ mod tests {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            level_scale: hmux_core::must_ask::LEVEL_SCALE,
         };
         run.id = db.insert_run(&run).unwrap();
         assert_eq!(db.active_run("A", 1).unwrap().unwrap(), run);
@@ -2442,5 +2450,55 @@ mod tests {
         assert_eq!(ids(db.all_triggers().unwrap()), vec![good]);
         assert_eq!(ids(db.triggers("A").unwrap()), vec![good]);
         assert_eq!(*db.bad_triggers.borrow(), HashSet::from([bad]));
+    }
+
+    #[test]
+    fn level_scale_round_trips() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let mut run = run_for("A", 1, "tab1");
+        run.id = db.insert_run(&run).unwrap();
+        assert_eq!(
+            db.active_run("A", 1).unwrap().unwrap().level_scale,
+            LEVEL_SCALE
+        );
+        run.nudges = 1;
+        db.update_run(&run).unwrap();
+        assert_eq!(db.active_run("A", 1).unwrap().unwrap(), run);
+    }
+
+    #[test]
+    fn a_run_from_before_has_the_old_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            let added = MIGRATIONS
+                .iter()
+                .position(|m| m.contains("level_scale"))
+                .unwrap();
+            for m in &MIGRATIONS[..added] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [added as i64],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, \
+                 worktree_path, base_sha, config_json, started_ms, nudges, check_failures, created_count) \
+                 VALUES ('A', 1, 'tab1', 'b', '/tmp/w', 'abc', '{}', 5, 0, 0, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        assert_eq!(
+            db.active_run("A", 1).unwrap().unwrap().level_scale,
+            OLD_LEVEL_SCALE
+        );
     }
 }

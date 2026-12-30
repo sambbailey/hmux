@@ -34,7 +34,7 @@ One cost remains: a message to a tab with a long chat makes that agent process i
 
 ## Build notes
 
-- Tool in `hmux-hook/src/mcp.rs`, handled in `acp_runtime/mcp.rs`. Offered to a Claude tab's lead; not to subagents, teammates, ticket planners or reviewers.
+- Tool in `hmux-hook/src/mcp.rs`, handled in `acp_runtime/mcp.rs`. Offered to a Claude tab's lead; not to subagents, teammates, ticket planners or reviewers. A planning chat can be asked (added 2026-12-30), but not ask; it has no `reply_agent`, so a question waits for its running turn to end.
 - The grant (asker, target, messages left) is made when a message with an agent chip is sent, and saved so it survives a restart. The message tells Claude the target's id.
 - `finish_turn` returns early for a tab with no parent, so the asker is saved with the turn, and the reply goes through the existing `pending_wakes`. A new `NoteKind` says "agent", not "subagent".
 - Only the turn started by the ask is reported back, never turns the owner starts in that tab.

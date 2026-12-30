@@ -65,7 +65,7 @@ import { clusters, draggable, hold, NeedCard, numbered, search, Shown, ShownGrou
               <div class="rows" role="tablist" [attr.aria-label]="g.ws.name">
                 <ng-template #rowTpl let-r>
                   <hmx-side-tab [tight]="true" [attr.data-tab]="draggable(r)" [class.dragging]="!!drag.state() && drag.state()!.agentId === draggable(r)" [class.drop-over]="overTab() !== null && overTab() === draggable(r)" (pointerdown)="draggable(r) && tabDown.emit({ ev: $event, row: r })"
-                    [agent]="r.agent" [sim]="r.sim" [ticket]="r.ticketTab" [under]="!!r.under" [name]="r.title" [host]="host()" [selected]="isOn(r)" [attr.title]="r.title + hint(g, r)"
+                    [agent]="r.agent" [sim]="r.sim" [ticket]="r.ticketTab" [workspace]="r.ws.id" [under]="!!r.under" [name]="r.title" [host]="host()" [selected]="isOn(r)" [attr.title]="r.title + hint(g, r)"
                     (click)="open.emit(r)" (dblclick)="r.agent && jump.emit(r.agent.id)" (contextmenu)="tabMenu.emit({ ev: $event, row: r })" (remove)="closeTab.emit(r)" (restart)="restart.emit(r.agent!)"
                   />
                 </ng-template>

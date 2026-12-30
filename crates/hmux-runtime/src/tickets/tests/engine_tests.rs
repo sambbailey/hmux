@@ -43,8 +43,9 @@ struct Env {
 
 /// Polls `f` until it holds, failing after a generous timeout. Use instead of
 /// fixed sleeps: background work can be slow under a parallel `cargo test`.
+/// The limit leaves room for a few locked merge tries, 3 s of pauses each.
 fn wait_until(what: &str, f: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(60);
     while !f() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(10));
@@ -429,6 +430,7 @@ fn activity_disarms_pending_permission_timer() {
                         file: None,
                         approval: false,
                         level: None,
+                        must_ask_reason: None,
                         options: vec![],
                     },
                 )
@@ -493,6 +495,7 @@ fn ask_from_stale_permission_block_proceeds_without_repeat_alert() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -689,6 +692,7 @@ fn delete_review_and_blocked_tickets() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -1982,6 +1986,7 @@ fn only_an_agent_whose_ticket_waits_for_nothing_is_at_work() {
         file: None,
         approval: false,
         level: None,
+        must_ask_reason: None,
         options: vec![],
     };
     e.eng.input(P, 1, ask).unwrap();
@@ -2250,6 +2255,7 @@ fn reconcile_skips_ticket_started_concurrently() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
     };
     e.eng.with_db(|db| db.insert_run(&run)).unwrap();
     drop(guard);
@@ -2287,6 +2293,7 @@ fn owner_message_in_free_words_leaves_the_question_open() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -4680,6 +4687,42 @@ fn a_level_above_the_limit_waits_for_the_owner() {
     }
 }
 
+/// The merger's result on a board where agents decide up to 10 and the merger
+/// is "Same as agents".
+fn same_as_agents_at_10(level: u32) -> Option<Env> {
+    let e = merger_board(json!({"agents_decide_up_to": 10}))?;
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, level).unwrap();
+    Some(e)
+}
+
+#[test]
+fn same_as_agents_at_10_still_holds_a_10() {
+    let Some(e) = same_as_agents_at_10(10) else {
+        return;
+    };
+    assert_eq!(
+        state(&e, 1).sub_status.as_deref(),
+        Some("waiting for you to apply")
+    );
+    let why = merger_stop(&e).reason;
+    assert!(why.contains("above 9"), "{why}");
+}
+
+#[test]
+fn same_as_agents_at_10_settles_a_9() {
+    let Some(e) = same_as_agents_at_10(9) else {
+        return;
+    };
+    assert_ne!(
+        state(&e, 1).sub_status.as_deref(),
+        Some("waiting for you to apply")
+    );
+    assert!(waiting_alerts(&e).is_empty());
+}
+
 #[test]
 fn a_restart_starts_the_merger_again() {
     let Some(e) = merger_board(json!({"merger_max_attempts": 1})) else {
@@ -4897,6 +4940,7 @@ fn ask(question: &str, level: Option<u32>) -> Input {
         file: None,
         approval: false,
         level,
+        must_ask_reason: None,
         options: Vec::new(),
     }
 }

@@ -21,11 +21,11 @@ export function chipAgent(file: string): { id: string; name: string } | null {
 
 const rank = (a: AgentDto) => (a.status === 'needs_you' ? 0 : a.status === 'running' ? 1 : 2);
 
-/** The tabs `@query` offers in the chat of `self`: those that need you first, then running, then the most recent. */
+/** The tabs and ticket planning chats `@query` offers in the chat of `self`: those that need you first, then running, then the most recent. */
 export function agentsFor(agents: AgentDto[], self: string, query: string): AgentDto[] {
   if (query.includes('/') || query.startsWith('~') || query.startsWith('.')) return [];
   const q = query.toLowerCase();
-  const found = topLevel(agents)
+  const found = [...topLevel(agents), ...agents.filter((a) => a.planOf)]
     .filter((a) => a.id !== self && a.acpAgent !== 'local' && a.name.toLowerCase().includes(q))
     .sort((a, b) => rank(a) - rank(b) || (b.statusChangedMs ?? 0) - (a.statusChangedMs ?? 0));
   return q ? found : found.slice(0, FIRST);

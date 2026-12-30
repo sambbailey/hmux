@@ -344,6 +344,13 @@ pub struct Run {
     /// Retries used in this run while unattended.
     #[serde(default)]
     pub recoveries: recover::Recoveries,
+    /// The highest level in the text the run's agent was started with.
+    #[serde(default = "old_level_scale")]
+    pub level_scale: u32,
+}
+
+fn old_level_scale() -> u32 {
+    hmux_core::must_ask::OLD_LEVEL_SCALE
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

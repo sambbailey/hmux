@@ -44,9 +44,9 @@ const STATES: { value: TicketState; label: string }[] = [
   { value: 'done', label: 'Done' },
 ];
 
-/** The hardest question agents settle themselves at each level (the scale is in crates/hmux-hook/src/mcp.rs). */
+/** The hardest question agents settle themselves at each level (the scale is in crates/hmux-core/src/must_ask.rs). */
 const levelText = (n: number): string =>
-  n <= 0 ? 'Always ask me.' : n <= 3 ? 'Routine details.' : n <= 6 ? 'How to build it.' : n <= 8 ? 'Small visible changes.' : 'Almost everything.';
+  n <= 0 ? 'Always ask me.' : n <= 3 ? 'Routine details.' : n <= 6 ? 'How to build it.' : n <= 8 ? 'Small visible changes.' : n === 9 ? 'Almost everything in the ticket.' : 'Also things on this Mac you won’t notice, like a free download.';
 
 /** Template variables a prompt may use. */
 export const PROMPT_VARS = [
@@ -59,7 +59,7 @@ const GROUPS: Group[] = [
   {
     title: 'Running',
     fields: [
-      { key: 'unattended', label: 'Unattended', note: 'Agents decide up to level 9, the reviewer checks and merges, and a restart carries on. Level 10 still comes to you.', kind: 'bool' },
+      { key: 'unattended', label: 'Unattended', note: 'Agents decide up to at least level 9, the reviewer checks and merges, and a restart carries on. Must-ask questions still come to you.', kind: 'bool' },
       { key: 'auto_start', label: 'Start tickets automatically', note: 'Move waiting tickets into progress as slots free up.', kind: 'bool' },
       { key: 'max_concurrent', label: 'Run at once', note: 'Tickets running in parallel.', kind: 'int' },
       { key: 'on_restart', label: 'After an app restart', note: 'What running tickets do when hmux starts again.', kind: 'select', options: opt([['block', 'Block for me'], ['auto_resume', 'Resume automatically']]) },
@@ -206,7 +206,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
         <h3 class="sub">{{ g.title }}</h3>
         <div class="group">
           @for (f of g.fields; track f.key) {
-            <div class="row" [class.stack]="f.kind === 'textarea' || f.kind === 'columns'" [class.wraps]="f.kind === 'notify'" [attr.data-key]="f.key">
+            <div class="row" [class.stack]="f.kind === 'textarea' || f.kind === 'columns'" [class.wraps]="f.kind === 'notify' || f.kind === 'level'" [class.level]="f.kind === 'level'" [attr.data-key]="f.key">
               <div class="top">
                 <div class="text">
                   <div class="label">{{ f.label }}</div>
@@ -268,6 +268,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                   }
                 </span>
               </div>
+              @if (f.kind === 'level' && mustAskNote(); as n) { <div class="note">{{ n }}</div> }
               @if (f.kind === 'textarea') {
                 <textarea rows="5" spellcheck="false" [attr.aria-label]="f.label"
                   [attr.aria-invalid]="errors()[f.key] ? 'true' : null"
@@ -309,6 +310,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
     .wraps .top { flex-wrap: wrap; row-gap: 8px; }
     .wraps .text { flex: 1 0 auto; }
     .wraps .checks { flex: 1 1 260px; }
+    .level .text { flex: 1 1 180px; }
     .label { color: var(--text); }
     .note { margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .meta { flex: none; text-align: right; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
@@ -374,6 +376,7 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
   private readonly api = inject(HmuxApi);
   private readonly data = signal<BoardConfigDto | null>(null);
   protected readonly cfg = computed(() => this.data()?.effective ?? null);
+  protected readonly mustAskNote = computed(() => this.data()?.mustAskNote ?? '');
   protected readonly loadError = signal<string | null>(null);
   protected readonly errors = signal<Record<string, string>>({});
   protected readonly state = signal<Record<string, KeyState | undefined>>({});
@@ -436,7 +439,7 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
   /** Beside "Inherited" there is no room for the second sentence. */
   protected levelNote(key: string): string {
     const n = this.levelOf(key);
-    return levelText(n) + (n > 0 && !this.workspaceId() ? ' Harder ones come to you.' : '');
+    return levelText(n) + (n > 0 && n < 10 && !this.workspaceId() ? ' Harder ones come to you.' : '');
   }
 
   /** Show a level being dragged over; it saves once let go. */
