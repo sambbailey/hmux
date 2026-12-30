@@ -10,7 +10,7 @@ use super::config::{self, AgentTicketMode};
 use super::engine::{AgentEvent, TicketEngine};
 use super::plan::{auto_approve, check_plan, open_planner};
 use super::tools::{level_arg, must_ask_arg, within_limit, NEEDS_DECISION_TEXT};
-use super::{is_waiting, CreatedBy, Ticket, TicketKind, TicketState};
+use super::{is_waiting, CreatedBy, EventRow, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::subagents::StartPicks;
 use crate::eventlog;
 
@@ -181,6 +181,48 @@ impl AutoPlan {
             })
             .collect()
     }
+}
+
+/// A planner's writes to the plan.
+const PLAN_EDITS: [&str; 6] = [
+    "plan_edit",
+    "plan_design",
+    "plan_steps",
+    "plan_mock",
+    "plan_subtask",
+    "plan_undone",
+];
+
+/// The events after the owner's last answer: every answer covers all that was
+/// open.
+fn since_answer(events: &[EventRow]) -> &[EventRow] {
+    let from = events.iter().rposition(|e| e.kind == ANSWER_EVENT);
+    &events[from.map_or(0, |i| i + 1)..]
+}
+
+/// The questions put to the owner that have no answer.
+pub(super) fn unanswered(events: &[EventRow]) -> Vec<PlanQuestion> {
+    since_answer(events)
+        .iter()
+        .filter(|e| e.kind == QUESTION_EVENT)
+        .map(|e| {
+            let text = |k: &str| e.payload[k].as_str().unwrap_or_default().to_string();
+            PlanQuestion {
+                question: text("question"),
+                detail: text("detail"),
+                choices: serde_json::from_value(e.payload["choices"].clone()).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// The planner changed the plan after the first unanswered question, so the
+/// owner may have settled it in the chat.
+fn edited_since_asked(events: &[EventRow]) -> bool {
+    since_answer(events)
+        .iter()
+        .skip_while(|e| e.kind != QUESTION_EVENT)
+        .any(|e| PLAN_EDITS.contains(&e.kind.as_str()))
 }
 
 /// Made by a chat, a ticket agent or a reviewer. An epic's sub-tasks are
@@ -784,6 +826,22 @@ impl TicketEngine {
                 }
                 checkers.extend(a.checker.take());
                 a.chat = None;
+                // A find of the last check used to be only alerted, never asked.
+                if a.phase == Phase::Ready
+                    && db
+                        .ticket(project, id)?
+                        .is_some_and(|t| unplanned(&t, Some(&a)))
+                    && db.plan_agent(project, id)?.is_some()
+                {
+                    let events = db.events(project, id)?;
+                    let asks = unanswered(&events);
+                    if !asks.is_empty() && !edited_since_asked(&events) {
+                        let lines: Vec<&str> = asks.iter().map(|q| q.question.as_str()).collect();
+                        a.phase = Phase::Asking;
+                        a.question = Some(lines.join("\n"));
+                        a.asks = asks;
+                    }
+                }
                 db.set_auto_plan(project, id, &a)?;
                 if a.phase == Phase::Asking {
                     asking.extend(db.plan_agent(project, id)?);
