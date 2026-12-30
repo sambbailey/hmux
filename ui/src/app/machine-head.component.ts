@@ -27,6 +27,16 @@ export function machineCounts(agents: AgentDto[], quiet: (a: AgentDto) => boolea
 const WORDS = { needs: 'need you', quiet: 'quiet', working: 'running', done: 'done' } as const;
 const KINDS = ['needs', 'quiet', 'working', 'done'] as const;
 
+/** The state to show when there is room for one mark. */
+export function urgentMark(c: MachineCounts): string | null {
+  const k = KINDS.find((k) => c[k]);
+  return k === 'needs' ? 'needs_you' : (k ?? null);
+}
+
+export function countWords(c: MachineCounts): string[] {
+  return KINDS.filter((k) => c[k]).map((k) => `${c[k]} ${k === 'needs' && c[k] === 1 ? 'needs you' : WORDS[k]}`);
+}
+
 /**
  * The heading of a linked remote's section, in the workspace's sidebar and in
  * Overview, open and collapsed (docs/design/devbox-busy-mock.html). The + menu
@@ -67,8 +77,8 @@ const KINDS = ['needs', 'quiet', 'working', 'done'] as const;
   styles: `
     :host { position: relative; display: block; flex: none; }
     .head { width: 100%; height: 32px; box-sizing: border-box; padding: 0 10px 0 var(--head-in, 9px); display: flex; align-items: center; gap: 9px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; text-align: left; cursor: default; }
-    :host(.sub) .head { padding-left: 17px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); }
-    :host(:not(.rail):hover) .head, :host(:has(.acts [aria-expanded='true'])) .head { background: var(--hover); }
+    :host(.sub) .head { padding-left: 28px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); }
+    :host(:not(.rail):hover) .head, :host(:has(.acts [aria-expanded='true'])) .head { background: var(--head-hover, var(--hover)); }
     .head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     hmx-server-icon { flex: none; width: 16px; justify-content: center; color: var(--text-3); }
     .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -86,7 +96,7 @@ const KINDS = ['needs', 'quiet', 'working', 'done'] as const;
     /* Collapsed: the server icon alone, leading its tray and staying in view while the tabs scroll. */
     :host(.rail) { position: sticky; top: 0; z-index: 2; width: 36px; border-radius: 8px; background: var(--rail-head-bg, var(--sidebar-bg)); }
     :host(.rail) .head { position: relative; height: 28px; padding: 0; justify-content: center; }
-    :host(.rail) .head:hover { background: var(--hover-strong); }
+    :host(.rail) .head:hover { background: var(--head-hover, var(--hover-strong)); }
     :host(.rail) .head:hover hmx-server-icon { color: var(--text); }
     :host(.rail) .hmx-mark { position: absolute; right: 7px; bottom: 5px; box-shadow: 0 0 0 2px var(--rail-head-bg, var(--sidebar-bg)); }
     :host(.rail) .hmx-mark[data-mark='working'] { background: var(--brand-claude); }
@@ -102,18 +112,16 @@ export class MachineHeadComponent {
   readonly rail = input(false);
   /** Inside a workspace's group in Overview. */
   readonly sub = input(false);
+  /** The workspace it is linked to, where the label should say so. */
+  readonly of = input('');
   readonly toggle = output<void>();
 
   protected readonly kinds = KINDS;
-  protected readonly urgent = computed(() => {
-    const c = this.counts();
-    const k = KINDS.find((k) => c[k]);
-    return k === 'needs' ? 'needs_you' : (k ?? null);
-  });
-  private readonly said = computed(() => {
-    const c = this.counts();
-    return this.offline() ? ['offline'] : KINDS.filter((k) => c[k]).map((k) => `${c[k]} ${k === 'needs' && c[k] === 1 ? 'needs you' : WORDS[k]}`);
-  });
+  protected readonly urgent = computed(() => urgentMark(this.counts()));
+  private readonly said = computed(() => [
+    ...(this.of() ? [`linked to ${this.of()}`] : []),
+    ...(this.offline() ? ['offline'] : countWords(this.counts())),
+  ]);
   protected readonly label = computed(() => [this.name(), ...this.said()].join(', '));
   /** The heading while it is under the pointer or keyboard focus: collapsed, its name stands beside it. */
   protected readonly pointed = signal<HTMLElement | null>(null);
