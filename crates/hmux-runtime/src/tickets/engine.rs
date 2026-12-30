@@ -946,8 +946,12 @@ impl TicketEngine {
         }
         // After a stop of everything only tickets made since start by themselves.
         let held = self.host().holds_project(project);
-        let (cfg, tickets) = match self.with_db(|db| {
-            Ok::<_, anyhow::Error>((config::load(db, project)?, db.tickets(project)?))
+        let (cfg, tickets, plans) = match self.with_db(|db| {
+            Ok::<_, anyhow::Error>((
+                config::load(db, project)?,
+                db.tickets(project)?,
+                db.auto_plans(project)?,
+            ))
         }) {
             Ok(x) => x,
             Err(e) => {
@@ -999,6 +1003,8 @@ impl TicketEngine {
                 && held.is_none_or(|at| t.created_ms > at)
                 && !parked
                 && !unapproved
+                // An agent's ticket needs an approved plan first.
+                && !super::autoplan::unplanned(t, plans.get(&t.id))
                 && !super::is_waiting(t, &tickets)
         }) {
             let is_epic = t.kind == TicketKind::Epic;

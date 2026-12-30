@@ -878,7 +878,18 @@ pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<StartO
         eng.start_waiting(project, id)?;
         return Ok(StartOutcome::Started);
     }
+    let before = eng.with_db(|db| {
+        let t = db.ticket(project, id)?;
+        Ok::<_, anyhow::Error>((t, db.auto_plan(project, id)?))
+    })?;
     let outcome = eng.start_if_free(project, id)?;
+    // Started by hand: the ticket needs no plan any more, so it can wait for
+    // a slot without the scheduler refusing it.
+    if let (Some(t), plan) = before {
+        if super::autoplan::unplanned(&t, plan.as_ref()) {
+            eng.skip_auto_plan(project, id)?;
+        }
+    }
     let now = eng.host().now_ms();
     eng.with_db(|db| {
         db.transition(project, id, |t| {

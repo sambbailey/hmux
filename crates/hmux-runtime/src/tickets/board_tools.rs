@@ -800,6 +800,19 @@ impl TicketEngine {
         let ticket = self.ticket_exists(project, id)?;
         let lbl = ticket.label();
         let cfg = self.with_db(|db| config::load(db, project)).map_err(err)?;
+        let starts = matches!(
+            action,
+            ConfirmAction::Start
+                | ConfirmAction::Move {
+                    to: TicketState::InProgress
+                }
+        );
+        let plan = self.with_db(|db| db.auto_plan(project, id)).map_err(err)?;
+        if starts && super::autoplan::unplanned(&ticket, plan.as_ref()) {
+            return Err(format!(
+                "{lbl} is being planned. It starts once its plan is approved."
+            ));
+        }
         // Auto mode gives chat agents full control of the board: no Allow needed.
         if cfg.agent_ticket_mode == AgentTicketMode::Auto {
             eventlog::log(format!(

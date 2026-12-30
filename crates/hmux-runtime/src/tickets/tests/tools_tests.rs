@@ -211,6 +211,26 @@ fn create_limit_per_run() {
     assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().created_count, 2);
 }
 
+/// An agent's ticket starts only with an approved plan: approve every Backlog
+/// one and let the scheduler run.
+fn approve_plans(e: &Env) {
+    e.eng
+        .with_db(|db| {
+            for t in db.tickets(P)? {
+                if t.state == TicketState::Backlog {
+                    db.transition(P, t.id, |t| {
+                        t.plan_approved_ms = Some(1);
+                        Ok(vec![])
+                    })?;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    e.eng.schedule(P);
+    e.eng.idle();
+}
+
 #[test]
 fn held_tickets_never_autostart() {
     let Some(e) = env(json!({"agent_ticket_mode": "hold"})) else {
@@ -230,7 +250,7 @@ fn auto_mode_created_tickets_start() {
         return;
     };
     call(&e, "ticket_create", json!({"title": "idea"})).unwrap();
-    e.eng.idle();
+    approve_plans(&e);
     assert!(!ticket(&e, 2).proposed);
     assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
 }
@@ -302,7 +322,7 @@ fn create_without_flag_is_unchanged() {
     .unwrap();
     assert_eq!(out, "Created T-2.");
     call(&e, "ticket_create", json!({"title": "other"})).unwrap();
-    e.eng.idle();
+    approve_plans(&e);
     assert_eq!(ticket(&e, 2).starts_after, None);
     assert_eq!(ticket(&e, 3).starts_after, None);
     assert_eq!(ticket(&e, 2).state, TicketState::InProgress);

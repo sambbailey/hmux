@@ -1,6 +1,9 @@
 //! Tickets agents make are planned before they start. This holds where each
 //! one stands and drives the planner chat.
 
+use anyhow::Result;
+
+use super::engine::TicketEngine;
 use super::{CreatedBy, Ticket, TicketState};
 
 /// Where a ticket's auto plan stands.
@@ -104,6 +107,26 @@ pub(crate) fn unplanned(t: &Ticket, a: Option<&AutoPlan>) -> bool {
         && agent_made(t)
         && t.plan_approved_ms.is_none()
         && a.is_none_or(|a| a.phase != Phase::Skipped)
+}
+
+impl TicketEngine {
+    /// The owner started the ticket: its planning stops.
+    pub(super) fn skip_auto_plan(&self, project: &str, id: u32) -> Result<()> {
+        let planner = self.with_db(|db| {
+            let mut a = db
+                .auto_plan(project, id)?
+                .unwrap_or_else(|| AutoPlan::new(Phase::Skipped));
+            a.phase = Phase::Skipped;
+            a.question = None;
+            db.set_auto_plan(project, id, &a)?;
+            db.plan_agent(project, id)
+        })?;
+        if let Some(p) = planner {
+            self.host().set_needs_you(&p, false);
+            self.host().stop_agent(&p);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
