@@ -18,6 +18,8 @@ pub struct CheckOutcome {
     pub timed_out: bool,
     pub output_tail: String,
     pub duration_ms: u64,
+    /// Killed because nobody wanted its result any more.
+    pub stopped: bool,
 }
 
 /// Wait for a turn in the machine-wide full-run queue, which agents' `hmux
@@ -63,6 +65,8 @@ pub(crate) fn lock_path() -> PathBuf {
 pub const BASE_ENV: &str = "HMUX_BASE_BRANCH";
 
 const POLL: Duration = Duration::from_millis(20);
+/// How often a running check is asked whether it should stop.
+const STOP_POLL: Duration = Duration::from_millis(250);
 /// How long to wait for the output pipe to reach EOF after the child is gone.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 
@@ -71,13 +75,13 @@ const DRAIN_GRACE: Duration = Duration::from_millis(500);
 /// child runs in its own process group, which is SIGKILLed on timeout and
 /// again after a normal exit so background jobs cannot hold the pipe open.
 pub fn run(cmd: &str, cwd: &Path, timeout: Duration, tail_bytes: usize) -> CheckOutcome {
-    run_in(None, None, cmd, cwd, timeout, tail_bytes, &[])
+    run_in(None, None, cmd, cwd, timeout, tail_bytes, &[], &|| false)
 }
 
 /// [`run`] in a turn taken with [`slot`]: a full run the command starts
 /// itself does not wait for this one. `base` goes to the command as
 /// [`BASE_ENV`]; without one the command inherits none. `envs` are added to
-/// the command's own.
+/// the command's own. The process group is also SIGKILLed once `stop` says so.
 pub fn run_in(
     turn: Option<&Slot>,
     base: Option<&str>,
@@ -86,6 +90,7 @@ pub fn run_in(
     timeout: Duration,
     tail_bytes: usize,
     envs: &[(&str, &str)],
+    stop: &dyn Fn() -> bool,
 ) -> CheckOutcome {
     let started = Instant::now();
     // `exec 2>&1` merges stderr into the stdout pipe for the whole command
@@ -118,7 +123,7 @@ pub fn run_in(
         .spawn();
     let mut child = match spawned {
         Ok(c) => c,
-        Err(_) => return outcome(None, false, String::new(), started),
+        Err(_) => return outcome(None, false, false, String::new(), started),
     };
     let pgid = child.id() as i32;
     let mut stdout = child.stdout.take().expect("stdout piped");
@@ -129,6 +134,8 @@ pub fn run_in(
     thread::spawn(move || pump(&mut stdout, &sink, tail_bytes));
 
     let mut timed_out = false;
+    let mut stopped = false;
+    let mut asked = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break Some(st),
@@ -136,6 +143,14 @@ pub fn run_in(
                 timed_out = true;
                 kill_group(pgid);
                 break child.wait().ok();
+            }
+            Ok(None) if asked.elapsed() >= STOP_POLL => {
+                asked = Instant::now();
+                if stop() {
+                    stopped = true;
+                    kill_group(pgid);
+                    break child.wait().ok();
+                }
             }
             Ok(None) => thread::sleep(POLL),
             Err(_) => break None,
@@ -153,12 +168,19 @@ pub fn run_in(
     }
     let bytes = buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let exit_code = status.and_then(|s| s.code());
-    outcome(exit_code, timed_out, tail_of(&bytes, tail_bytes), started)
+    outcome(
+        exit_code,
+        timed_out,
+        stopped,
+        tail_of(&bytes, tail_bytes),
+        started,
+    )
 }
 
 fn outcome(
     exit_code: Option<i32>,
     timed_out: bool,
+    stopped: bool,
     output_tail: String,
     started: Instant,
 ) -> CheckOutcome {
@@ -167,6 +189,7 @@ fn outcome(
         timed_out,
         output_tail,
         duration_ms: started.elapsed().as_millis() as u64,
+        stopped,
     }
 }
 
@@ -244,6 +267,7 @@ mod tests {
             Duration::from_secs(10),
             16_384,
             &[],
+            &|| false,
         );
         assert!(out.output_tail.ends_with(turn.holder_pid().unwrap()));
     }
@@ -259,6 +283,7 @@ mod tests {
                 Duration::from_secs(10),
                 16_384,
                 &[],
+                &|| false,
             );
             assert!(out.output_tail.ends_with(says), "{}", out.output_tail);
         }
@@ -303,6 +328,33 @@ mod tests {
             "took {:?}",
             started.elapsed()
         );
+    }
+
+    fn run_stopping(cmd: &str, stop: &dyn Fn() -> bool) -> CheckOutcome {
+        let timeout = Duration::from_secs(20);
+        run_in(None, None, cmd, &dir(), timeout, 16_384, &[], stop)
+    }
+
+    #[test]
+    fn a_stopped_check_is_killed_with_its_children() {
+        let started = Instant::now();
+        let out = run_stopping("sleep 30 & sleep 30", &|| {
+            started.elapsed() >= Duration::from_millis(200)
+        });
+        assert!(out.stopped);
+        assert!(!out.timed_out);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_check_nobody_stops_reports_its_exit() {
+        let out = run_stopping("exit 3", &|| false);
+        assert_eq!(out.exit_code, Some(3));
+        assert!(!out.stopped);
     }
 
     #[test]

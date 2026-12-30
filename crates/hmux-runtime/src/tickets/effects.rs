@@ -901,6 +901,7 @@ impl TicketEngine {
             Duration::from_secs(cfg.check_timeout_secs),
             TAIL_BYTES,
             &[],
+            &|| false,
         );
         let passed = out.exit_code == Some(0) && !out.timed_out;
         let tail = if out.timed_out {
