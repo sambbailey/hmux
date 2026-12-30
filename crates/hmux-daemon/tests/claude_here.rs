@@ -42,8 +42,11 @@ const SSHD: &str = "/usr/sbin/sshd";
 const SSH: &str = "/usr/bin/ssh";
 const KEYGEN: &str = "/usr/bin/ssh-keygen";
 const APP: &str = "app-e2e";
-/// The Mac's beat over ssh, in place of 15 s; the remote waits for three.
-const BEAT_MS: u64 = 700;
+/// The Mac's beat over ssh, in place of the app's 15 s. The remote drops a link
+/// after three of them without a byte, and that must be longer than a loaded Mac
+/// may hold a process up.
+const BEAT_MS: u64 = 2_500;
+const SILENCE: Duration = Duration::from_millis(BEAT_MS * 3);
 /// The scripted command. It tells whose environment it runs in.
 const WORK: &str = r#"echo made > made.txt; pwd; echo "home=$HOME shell=$SHELL""#;
 /// In a prompt: it must never be on a command line.
@@ -930,7 +933,7 @@ fn a_remote_tab_runs_its_claude_here() {
             "a join and two servers: {:?}",
             frozen.0
         );
-        until("the sleep to end", Duration::from_secs(8), || {
+        until("the sleep to end", SILENCE + Duration::from_secs(6), || {
             (!alive(sleep)).then_some(())
         });
         let slept = began.elapsed();
