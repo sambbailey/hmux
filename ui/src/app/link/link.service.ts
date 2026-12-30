@@ -7,6 +7,8 @@ import { WorkspaceStore } from '../workspace-store';
 /** The calls a linked workspace makes, to this Mac's server and to the remote's. */
 export const LINK_CALLS = [
   'link_info',
+  'link_identity',
+  'link_identity_fill',
   'link_remove',
   'link_options',
   'link_set',
@@ -63,6 +65,13 @@ export interface LinkInfo {
   isRepo: boolean;
   trusted: boolean;
 }
+/** The git name and email of a repo. */
+interface GitIdentity {
+  name?: string | null;
+  email?: string | null;
+}
+/** What the remote did with each: it had it, it was copied there, or neither machine has it. */
+type IdentityFill = Record<'name' | 'email', 'had' | 'copied' | 'missing'>;
 export interface LastSeen {
   at: number;
   running: number;
@@ -181,11 +190,29 @@ export class LinkService {
     return s.workspaces.filter((w) => w.connectionId === remoteId);
   }
 
-  async link(workspaceId: string, remoteId: string, remoteWorkspaceId: string): Promise<void> {
+  /** Resolves with what the owner should still do, if anything: the link itself worked. */
+  async link(workspaceId: string, remoteId: string, remoteWorkspaceId: string): Promise<string | null> {
     const end = await this.end(remoteId, remoteWorkspaceId);
     await this.mac('link_set', { workspaceId, end, remoteWorkspaceId });
     // Pin the remote's base too, so a branch checked out there later is not taken for reviewed work.
     if (end.base) await this.router.call('board_config_set', { connectionId: remoteId, workspaceId: remoteWorkspaceId, partial: { base_branch: end.base } }).catch(() => {});
+    return this.identity(workspaceId, end.name, remoteId, remoteWorkspaceId);
+  }
+
+  /**
+   * A ticket merge on the remote commits there, which fails where git has no name or email: give it
+   * the Mac's, where it has none. Only after the link worked, so a refused link changes nothing there.
+   */
+  private async identity(workspaceId: string, remoteName: string, remoteId: string, remoteWorkspaceId: string): Promise<string | null> {
+    try {
+      const mine = (await this.mac<GitIdentity | null>('link_identity', { workspaceId })) ?? {};
+      const got = await this.remote<IdentityFill | null>(remoteId, 'link_identity_fill', { workspaceId: remoteWorkspaceId, name: mine.name ?? null, email: mine.email ?? null });
+      const missing = (['name', 'email'] as const).filter((k) => got?.[k] === 'missing');
+      return missing.length ? identityNote(remoteName, missing) : null;
+    } catch (e) {
+      // An older remote can't check, and links all the same.
+      return olderRemote(e) ? null : `Linked, but git's name and email on ${remoteName} could not be checked: ${text(e)}`;
+    }
   }
 
   async unlink(id: string): Promise<void> {
@@ -345,7 +372,7 @@ export class LinkService {
     try {
       info = await this.remote<LinkInfo>(remoteId, 'link_info', { workspaceId: remoteWorkspaceId });
     } catch (e) {
-      throw (e as { code?: string })?.code === 'not_found' || text(e).includes('no such method') ? `Update hmux on ${r.name} to link it.` : text(e);
+      throw olderRemote(e) ? `Update hmux on ${r.name} to link it.` : text(e);
     }
     return { remoteId, name: r.name, sshHost: r.sshHost, sshUser: r.sshUser, path: info.path, base: info.base ?? '', isRepo: info.isRepo, trusted: info.trusted };
   }
@@ -394,6 +421,17 @@ export class LinkService {
   private remote<T = void>(connectionId: string, method: (typeof LINK_CALLS)[number] | 'open_tickets', args: object): Promise<T> {
     return this.router.call<T>(method, { connectionId, ...args });
   }
+}
+
+/** The remote doesn't know the call. */
+function olderRemote(e: unknown): boolean {
+  return (e as { code?: string })?.code === 'not_found' || text(e).includes('no such method');
+}
+
+/** Neither machine has these, so the remote's ticket merges will fail until someone sets them there. */
+function identityNote(remote: string, missing: ('name' | 'email')[]): string {
+  const set = missing.map((k) => (k === 'name' ? 'git config --global user.name "Your Name"' : 'git config --global user.email "you@example.com"'));
+  return `Linked. Git on ${remote} has no ${missing.map((k) => `user.${k}`).join(' or ')}, and neither does this Mac, so tickets can't merge there yet. On ${remote}, run: ${set.join('; ')}`;
 }
 
 function text(e: unknown): string {
