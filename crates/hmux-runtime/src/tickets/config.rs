@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use super::db::Db;
 use super::prompt;
-use super::TicketState;
+use super::{ModelPick, ModelTier, PickedBy, TicketKind, TicketState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -329,7 +329,47 @@ impl Default for BoardConfig {
     }
 }
 
+/// The model a ticket's agent is started on, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartModel {
+    /// `None` = hmux's Claude-tab default.
+    pub model: Option<String>,
+    /// `None` when the settings alone decided.
+    pub tier: Option<ModelTier>,
+    /// `planner`, `owner`, `default` (no pick) or `settings`.
+    pub by: &'static str,
+    pub reason: String,
+}
+
 impl BoardConfig {
+    /// What a ticket starts on, on a config whose `model` a run has already
+    /// cleared for the advisor. An epic's lead keeps the board's own setting.
+    pub fn start_model(&self, kind: TicketKind, pick: Option<&ModelPick>) -> StartModel {
+        let settings =
+            !(self.advisor_enabled && self.advisor_planner_picks) || kind == TicketKind::Epic;
+        let (tier, by, reason) = match pick {
+            _ if settings => (None, "settings", String::new()),
+            None => (Some(ModelTier::Base), "default", String::new()),
+            Some(p) => {
+                let by = match p.by {
+                    PickedBy::Planner => "planner",
+                    PickedBy::Owner => "owner",
+                };
+                (Some(p.tier), by, p.reason.clone())
+            }
+        };
+        let model = match tier {
+            Some(ModelTier::Stronger) => Some(self.advisor_model.clone()),
+            _ => self.agent_model(),
+        };
+        StartModel {
+            model,
+            tier,
+            by,
+            reason,
+        }
+    }
+
     /// The model a ticket's agent starts on: `model`, or in advisor mode
     /// `advisor_base_model` when none is set. (A run clears `model` when the
     /// advisor is on, so there it is the model the run escalated to.)

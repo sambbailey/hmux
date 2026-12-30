@@ -765,7 +765,23 @@ impl TicketEngine {
             }
             let now = self.host().now_ms();
             let agent = run.as_ref().map(|r| r.agent_id.clone());
+            const VERDICTS: [&str; 3] = ["review_pass", "review_send_back", "review_gave_up"];
+            let is_verdict = |kind: &str| VERDICTS.contains(&kind);
+            let first_verdict = step.events.iter().any(|(k, _)| is_verdict(k)) && {
+                let run_id = run.as_ref().map(|r| r.id);
+                !db.events(project, id)?
+                    .iter()
+                    .any(|e| e.run_id == run_id && is_verdict(&e.kind))
+            };
             for (kind, payload) in &mut step.events {
+                if is_verdict(kind) {
+                    payload["first"] = json!(first_verdict);
+                }
+                if let (true, Some((files, added, deleted))) =
+                    (kind == "submit", facts.as_ref().and_then(|f| f.diff))
+                {
+                    payload["diff"] = json!([files, added, deleted]);
+                }
                 if kind == "ask" || matches!(kind.as_str(), "decided" | "plan_change_applied") {
                     payload["agent"] = json!(agent);
                     payload["mark"] = json!(mark);
