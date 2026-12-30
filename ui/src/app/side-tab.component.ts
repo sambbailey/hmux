@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, effect, ElementRef, inject, input, output, untracked, viewChild } from '@angular/core';
+import type { ReviewMark } from './acp-subagents';
 import type { AgentDto, SimTabDto, TabDto, TeammateDto } from './api.service';
 import { BgTasks } from './bg-tasks';
 import { TabIconComponent } from './tab-icon.component';
@@ -33,6 +34,8 @@ export interface TabHost {
   burners(a: AgentDto): Burner[];
   /** Its finished ones that are still listed. */
   finished(a: AgentDto): number;
+  /** What its ticket's reviewer is doing. */
+  review(a: AgentDto): ReviewMark | null;
   renaming(a: AgentDto): boolean;
   /** null: as it was. */
   rename(a: AgentDto, name: string | null): void;
@@ -71,7 +74,7 @@ export function labelledTab(e: Event): HTMLElement | null {
       <span class="mate-dot" [attr.data-status]="agent()?.status" aria-hidden="true"></span>
     } @else {
       <hmx-tab-icon [agent]="agent()" [connecting]="!!agent() && paneLoading.ids().has(agent()!.id)" [heat]="agent() ? heats.tabHeat(agent()!) : null"
-        [sim]="sim()" [tablet]="!!sim() && host().simTablet(sim()!)" [ticket]="ticket()" [workspace]="workspace()" />
+        [sim]="sim()" [tablet]="!!sim() && host().simTablet(sim()!)" [ticket]="ticket()" [workspace]="workspace()" [review]="review()" />
     }
     @if (editing()) {
       <input #box class="rename" aria-label="Agent name" [value]="before()" [attr.maxlength]="maxName" (click)="$event.stopPropagation()" (dblclick)="$event.stopPropagation()"
@@ -110,9 +113,9 @@ export function labelledTab(e: Event): HTMLElement | null {
     }
   `,
   styles: `
-    /* A list may set its tabs in (--tab-in) and part icon and name (--tab-gap). */
+    /* A list may set its tabs in (--tab-in), part icon and name (--tab-gap) and say what fill they lie on (--tab-ground). */
     :host {
-      --icon-cut: var(--sidebar-bg);
+      --icon-cut: var(--tab-ground, var(--sidebar-bg));
       position: relative; flex: none; box-sizing: border-box; min-width: 0; display: flex; align-items: center; gap: var(--tab-gap, 8px);
       min-height: 32px; padding: 0 30px 0 calc(12px + var(--tab-in, 0px)); border-radius: 8px; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1));
       transition: background-color 120ms var(--ease), color 120ms var(--ease);
@@ -223,6 +226,8 @@ export class SideTabComponent {
   }
   protected readonly burners = computed(() => (this.lead() ? this.host().burners(this.lead()!) : []));
   protected readonly finished = computed(() => (this.lead() ? this.host().finished(this.lead()!) : 0));
+  /** Collapsed, reviewers have no row: their agent's icon has a second dot. */
+  protected readonly review = computed(() => (this.rail() && this.lead() ? this.host().review(this.lead()!) : null));
   protected readonly tasks = computed(() => (this.claude() ? this.bg.running(this.claude()!.id) : 0));
   protected readonly asks = computed(() => (this.under() ? this.agent() : this.claude())?.status === 'needs_you');
   protected readonly ended = computed(() => !!this.agent()?.runName && this.agent()!.status === 'stopped');

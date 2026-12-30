@@ -30,7 +30,7 @@ export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan' | 'checks'> & 
     case 'in_progress': return 'running';
     case 'blocked': return 'needs_you';
     // A sub-task waiting on its lead (ready to merge, or mid-conflict) is not done.
-    case 'review': return t.subStatus === 'waiting for slot' || t.subStatus === 'ready to merge' || t.subStatus === 'conflict' || t.subStatus === 'waiting for main checkout' || t.subStatus === 'resolving conflict' || t.subStatus === 'waiting for you to apply' ? 'idle' : 'done';
+    case 'review': return t.subStatus === 'proving' ? 'running' : t.subStatus === 'waiting for slot' || t.subStatus === 'ready to merge' || t.subStatus === 'conflict' || t.subStatus === 'waiting for main checkout' || t.subStatus === 'resolving conflict' || t.subStatus === 'waiting for you to apply' ? 'idle' : 'done';
     case 'done': return 'done';
     default: return 'idle';
   }
@@ -160,6 +160,7 @@ export class TicketCardComponent {
     return at === null ? '' : `Waiting for limit · ${formatWhen(at, this.now())}`;
   });
   protected readonly dot = computed(() => {
+    if (this.ticket().proof === 'queued') return 'idle';
     const d = ticketDot(this.ticket());
     return d === 'running' && this.limitMs() !== null ? 'limited' : d;
   });
@@ -179,6 +180,7 @@ export class TicketCardComponent {
   protected readonly who = computed(() => {
     if (this.open()) return 'Planning';
     if (!this.hasAgent()) return this.ticket().state === 'backlog' ? 'Not started' : 'No agent';
+    if (this.proofRunning()) return 'Proof';
     if (this.reviewing() && !this.ticket().reviewQueuePosition) return 'Reviewer';
     return this.isEpic() ? 'Lead' : 'Claude';
   });
@@ -199,8 +201,20 @@ export class TicketCardComponent {
     if (t.state === 'review' && t.reviewQueuePosition) return { text: `In review queue · #${t.reviewQueuePosition}`, kind: 'reviewing' };
     if (this.reviewing()) return { text: `Reviewing…${this.round() > 1 ? ` round ${this.round()}/${this.rounds()}` : ''}`, kind: 'reviewing' };
     if (t.state === 'review' && t.lastError) return { text: `Merge failed: ${t.lastError}`, kind: 'err' };
+    if (t.proof === 'queued') return { text: 'Waiting to prove', kind: 'plain' };
+    if (t.proof === 'proving') {
+      const p = t.proofProgress;
+      return { text: p ? `Proving · ${p[0]} of ${p[1]}` : 'Proving', kind: 'plain' };
+    }
+    if (t.state === 'review' && t.proof === 'held') return { text: 'Waits for you to check', kind: 'needs' };
+    if (t.state === 'review' && t.proof === 'failed') return { text: 'Proof couldn’t run', kind: 'err' };
+    if (t.state === 'review' && t.proof === 'gave_up') return { text: 'Proof gave up', kind: 'err' };
     // Merged work has no problems left to act on.
-    if (t.state === 'done') return { text: 'Merged', kind: 'ok' };
+    if (t.state === 'done') {
+      if (t.proof === 'proved') return { text: 'Merged · proved', kind: 'ok' };
+      if (t.proof === 'partly') return { text: 'Merged · not fully proved', kind: 'plain' };
+      return { text: 'Merged', kind: 'ok' };
+    }
     const problems = this.problems();
     if (problems) return { text: problems, kind: 'err', title: [problems, ...this.conflicts()].join('\n') };
     const plain = this.limitLine() || this.subLine();
@@ -238,6 +252,7 @@ export class TicketCardComponent {
     const t = this.ticket();
     return t.state === 'done' && t.activeMs ? formatDuration(t.activeMs) : '';
   });
+  private readonly proofRunning = computed(() => this.ticket().proof === 'queued' || this.ticket().proof === 'proving');
   protected readonly reviewing = computed(() => this.ticket().state === 'review' && this.ticket().subStatus === 'reviewing');
   /** This review's number: the send-backs so far, plus this one. */
   protected readonly round = computed(() => (this.ticket().reviewRound ?? 0) + 1);

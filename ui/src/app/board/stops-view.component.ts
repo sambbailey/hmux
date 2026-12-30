@@ -13,6 +13,9 @@ const KIND_LABEL: Record<StopKind, string> = {
   reviewer_failed: 'Reviewer',
   merge_waiting: 'Merge waiting',
   merge_failed: 'Merge',
+  proof_rounds: 'Proof',
+  proof_failed: "Proof couldn't run",
+  proof_held: 'To check',
   merger_result: 'Merger result',
 };
 

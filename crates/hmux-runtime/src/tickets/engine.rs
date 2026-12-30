@@ -107,6 +107,8 @@ pub(super) struct Inner {
     /// Epics whose reset cascade is running. Their sub-tasks do not start
     /// meanwhile, so the cascade needs no lock held across host calls.
     pub(super) resetting: Mutex<HashSet<(String, u32)>>,
+    /// Live Proof agents by (project, ticket).
+    pub(super) proofs: Mutex<HashMap<(String, u32), Arc<super::proof_agent::Session>>>,
     /// Same for reviewer slots (`schedule_reviewers`).
     pub(super) rsched: Mutex<()>,
     /// Chat tabs' asking board tools waiting for the owner (see `board_tools`).
@@ -140,6 +142,9 @@ pub enum StartOutcome {
     Started,
     /// Board full: the ticket waits in Backlog; the message says why.
     Queued(String),
+    /// A sub-task whose epic is not running: the start was refused and the
+    /// ticket is unchanged.
+    Held(String),
 }
 
 #[derive(Clone)]
@@ -244,6 +249,7 @@ impl TicketEngine {
                 live_checks: Default::default(),
                 plan_seen: Mutex::new(HashMap::new()),
                 resetting: Mutex::new(HashSet::new()),
+                proofs: Mutex::default(),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),
                 #[cfg(test)]
@@ -340,7 +346,7 @@ impl TicketEngine {
 
     /// Why a Backlog epic or sub-task cannot start now, if it cannot: an epic
     /// needs sub-tasks and a free epic slot; a sub-task needs its epic's run.
-    fn epic_hold(&self, project: &str, t: &Ticket) -> Result<Option<String>> {
+    fn epic_hold(&self, project: &str, t: &Ticket) -> Result<Option<StartOutcome>> {
         self.with_db(|db| {
             if t.kind == TicketKind::Epic {
                 if db.children(project, t.id)?.is_empty() {
@@ -353,13 +359,15 @@ impl TicketEngine {
                     .filter(|x| super::is_open_epic(x))
                     .count();
                 if open >= max {
-                    return Ok(Some(format!(
+                    return Ok(Some(StartOutcome::Queued(format!(
                         "Waiting for a free epic slot ({open} of {max} running)"
-                    )));
+                    ))));
                 }
             } else if let Some(pid) = t.parent_id {
                 if self.is_resetting(project, pid) || !parent_ready(db, project, pid)? {
-                    return Ok(Some("Waiting for the epic to start".to_string()));
+                    return Ok(Some(StartOutcome::Held(
+                        "Waiting for the epic to start".to_string(),
+                    )));
                 }
             }
             Ok(None)
@@ -368,7 +376,8 @@ impl TicketEngine {
 
     /// Start a Backlog ticket if a slot is free. A full board leaves it in
     /// Backlog and returns `Queued` with the message to show; the scheduler
-    /// starts it when a slot frees. The check and the start share the
+    /// starts it when a slot frees. A sub-task whose epic is not running
+    /// returns `Held`. The check and the start share the
     /// scheduler lock so concurrent starts cannot overshoot the limit.
     pub fn start_if_free(&self, project: &str, id: u32) -> Result<StartOutcome> {
         let outcome = {
@@ -384,8 +393,8 @@ impl TicketEngine {
                 _ => None,
             };
             let counts = ticket.as_ref().is_some_and(|t| t.kind == TicketKind::Task);
-            if let Some(msg) = hold {
-                StartOutcome::Queued(msg)
+            if let Some(refused) = hold {
+                refused
             } else if is_backlog && counts && running >= max {
                 StartOutcome::Queued(format!(
                     "Waiting for a free slot ({running} of {max} running)"
@@ -785,6 +794,12 @@ impl TicketEngine {
                 if let Some(n) = d.review_rounds {
                     r2.review_rounds = n;
                 }
+                if let Some(n) = d.proof_rounds {
+                    r2.proof_rounds = n;
+                }
+                if d.unprove {
+                    r2.proved_sha = None;
+                }
                 if let Some(n) = d.conflict_attempts {
                     r2.conflict_attempts = n;
                 }
@@ -995,6 +1010,7 @@ impl TicketEngine {
 
     pub(super) fn after(&self, project: &str) {
         self.schedule_reviewers(project);
+        self.schedule_proofs(project);
         self.schedule_inner(project);
         self.autoplan_next(project);
         self.host().board_changed(project);
@@ -1238,7 +1254,10 @@ impl TicketEngine {
             Ok(None) => {
                 return match self.with_db(|db| db.merge_of_agent(agent_id)) {
                     Ok(Some(_)) => self.on_merger_event(agent_id, ev),
-                    _ => self.on_reviewer_event(agent_id, ev),
+                    _ => match self.with_db(|db| db.run_by_proof_agent(agent_id)) {
+                        Ok(Some(run)) => self.on_proof_event(&run, agent_id, ev),
+                        _ => self.on_reviewer_event(agent_id, ev),
+                    },
                 };
             }
             Err(e) => {

@@ -1,6 +1,6 @@
 import { AcpSubagentDto, AgentDto } from './api.service';
 import { lookOf } from './mate/looks';
-import { chipsFor, isTeammateTab, landing, orderTabs, reviewsOf, subsOf, topLevel } from './acp-subagents';
+import { chipsFor, isTeammateTab, landing, reviewMark, orderTabs, reviewsOf, subsOf, topLevel } from './acp-subagents';
 
 const ag = (id: string, parentId?: string): AgentDto => ({ id, name: id, status: 'idle', kind: 'acp', ...(parentId ? { parentId } : {}) });
 const dto = (id: string, over: Partial<AcpSubagentDto> = {}): AcpSubagentDto => ({
@@ -89,5 +89,16 @@ describe('teammate helpers', () => {
     expect(landing('lost', list, subs)).toBe('lost');
     expect(landing('r1', list, subs)).toBe('r1');
     expect(landing('b', list, subs)).toBe('b');
+  });
+
+  it('reviewMark: the most urgent of a lead’s reviewers; an idle or stopped one says nothing', () => {
+    const rev = (id: string, status: AgentDto['status'], of = 'a') => ({ ...ag(id), status, reviewOf: of });
+    const mark = (...l: AgentDto[]) => reviewMark([ag('a'), ...l], 'a');
+    expect(mark()).toBeNull();
+    expect(mark(rev('r', 'running', 'b'))).toBeNull();
+    expect([mark(rev('r', 'idle')), mark(rev('r', 'stopped'))]).toEqual([null, null]);
+    expect(mark(rev('r', 'done'))).toBe('done');
+    expect(mark(rev('r', 'done'), rev('q', 'running'))).toBe('working');
+    expect(mark(rev('q', 'running'), rev('r', 'needs_you'))).toBe('needs_you');
   });
 });

@@ -70,6 +70,7 @@ pub(super) fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
         "rebase_prompt" => &cfg.rebase_prompt,
         "send_back_prompt" => &cfg.send_back_prompt,
         "reviewer_prompt" => &cfg.reviewer_prompt,
+        "proof_prompt" => &cfg.proof_prompt,
         "merger_prompt" => &cfg.merger_prompt,
         "epic_prompt" => &cfg.epic_prompt,
         "epic_ready_prompt" => &cfg.epic_ready_prompt,
@@ -185,6 +186,8 @@ impl TicketEngine {
                 }
                 Effect::StartReviewer => self.schedule_reviewers(project),
                 Effect::StopReviewer => self.stop_reviewer(project, ticket.id),
+                Effect::StartProof => self.schedule_proofs(project),
+                Effect::StopProof => self.stop_proof(project, ticket.id),
                 Effect::StartMerger { with, paths } => {
                     let (p, id) = (project.to_string(), ticket.id);
                     let (with, paths) = (with.to_owned(), paths.to_owned());
@@ -693,6 +696,9 @@ impl TicketEngine {
             submitted_sha: None,
             recoveries: Default::default(),
             level_scale: hmux_core::must_ask::LEVEL_SCALE,
+            proof_agent_id: None,
+            proof_rounds: 0,
+            proved_sha: None,
         };
         // The ticket may have been reset (or otherwise moved) while we were
         // busy. Check and insert under one lock so a reset either sees the run
@@ -783,7 +789,11 @@ impl TicketEngine {
         if machine::scheduled(&ticket) {
             text = format!("{}\n\n{}", text.trim_end(), prompt::SCHEDULED_NOTE);
         }
-        text = format!("{}\n\n{}", text.trim_end(), prompt::FULL_RUN_NOTE);
+        text = format!(
+            "{}\n\n{}",
+            text.trim_end(),
+            prompt::full_run_note(prompt::TestRunner::Agent, &cfg.check_command)
+        );
         // The owner's screenshots ride along as images on the first prompt.
         self.host()
             .prompt(&run.agent_id, &text, &ticket.screenshots)?;
@@ -881,10 +891,12 @@ impl TicketEngine {
         let started_ms = self.host().now_ms();
         let out = checks::run_in(
             Some(&turn),
+            cfg.base_branch.as_deref(),
             &cfg.check_command,
             &cwd,
             Duration::from_secs(cfg.check_timeout_secs),
             TAIL_BYTES,
+            &[],
         );
         let passed = out.exit_code == Some(0) && !out.timed_out;
         let tail = if out.timed_out {

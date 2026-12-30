@@ -78,6 +78,15 @@ pub enum MergerFor {
     Off,
 }
 
+/// What happens to a ticket with nothing failed where some criteria need a Mac
+/// or the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProofUnproved {
+    Merge,
+    Wait,
+}
+
 /// Default model a ticket agent works on in advisor mode.
 pub const DEFAULT_ADVISOR_BASE_MODEL: &str = "claude-sonnet-5-5";
 /// Default model escalated to in advisor mode.
@@ -188,6 +197,23 @@ pub struct BoardConfig {
     /// Reviewer tabs running at once (separate from `max_concurrent`).
     pub reviewer_max_concurrent: u32,
     pub reviewer_prompt: String,
+    /// Proof: before a ticket merges, hmux runs what was built and tries each
+    /// acceptance criterion.
+    pub proof_enabled: bool,
+    pub proof_build_command: String,
+    /// Empty: criteria are proved by commands only.
+    pub proof_start_command: String,
+    pub proof_stop_command: String,
+    /// Widths the layout rules are measured at.
+    pub proof_sizes: Vec<u32>,
+    /// `None` = the first design guide found in the project.
+    pub proof_design_guide: Option<String>,
+    pub proof_model: Option<String>,
+    pub proof_effort: Option<String>,
+    /// Send-backs per run before an alert.
+    pub proof_max_rounds: u32,
+    pub proof_unproved: ProofUnproved,
+    pub proof_prompt: String,
     /// Epics in In Progress, Blocked or Review at once (the lead does not
     /// count against `max_concurrent`; its sub-tasks do).
     pub epic_max_concurrent: u32,
@@ -274,6 +300,17 @@ impl Default for BoardConfig {
             reviewer_max_raised: 3,
             reviewer_max_concurrent: 1,
             reviewer_prompt: prompt::DEFAULT_REVIEWER.to_string(),
+            proof_enabled: false,
+            proof_build_command: String::new(),
+            proof_start_command: String::new(),
+            proof_stop_command: String::new(),
+            proof_sizes: vec![375, 768, 1280],
+            proof_design_guide: None,
+            proof_model: Some(DEFAULT_ADVISOR_BASE_MODEL.to_string()),
+            proof_effort: Some("medium".to_string()),
+            proof_max_rounds: 2,
+            proof_unproved: ProofUnproved::Merge,
+            proof_prompt: prompt::DEFAULT_PROOF.to_string(),
             epic_max_concurrent: 1,
             epic_max_conflict_attempts: 3,
             epic_questions_to: EpicQuestionsTo::Lead,
@@ -366,15 +403,16 @@ pub fn effective(global: Option<&Value>, project: Option<&Value>) -> Result<Boar
             let Some(new) = d.as_str() else { continue };
             let bare = new.strip_suffix("\n{{epic_scope}}").unwrap_or(new);
             let mut olds = Vec::new();
-            // The epic prompt's earlier ending (the board ran the checks).
-            let older = new.replace(
-                prompt::EPIC_INTEGRATE_BULLET,
-                prompt::EPIC_OLD_CHECKS_BULLET,
-            );
+            // Earlier wording (see `EARLIER_WORDING`), also in the older forms.
+            let older = prompt::EARLIER_WORDING
+                .iter()
+                .fold(new.to_string(), |t, (now, was)| t.replace(now, was));
+            let older_bare = older.strip_suffix("\n{{epic_scope}}").unwrap_or(&older);
             if older != new {
                 olds.push(older.clone());
+                olds.push(older_bare.to_string());
             }
-            for s in [new, bare, older.as_str()] {
+            for s in [new, bare, older.as_str(), older_bare] {
                 if s.contains("{{label}}") {
                     olds.push(s.replace("{{label}}", "T-{{id}}"));
                 }
@@ -442,6 +480,14 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
         if v.is_some_and(|v| v < lo || v > hi) {
             bad(k, &format!("must be {lo} to {hi}"));
         }
+    }
+    if !(1..=5).contains(&c.proof_sizes.len())
+        || c.proof_sizes.iter().any(|w| !(320..=3840).contains(w))
+    {
+        bad("proof_sizes", "must be 1 to 5 widths from 320 to 3840");
+    }
+    if !(1..=5).contains(&c.proof_max_rounds) {
+        bad("proof_max_rounds", "must be 1 to 5");
     }
     for (k, m) in [
         ("advisor_model", &c.advisor_model),
@@ -604,6 +650,44 @@ mod tests {
     }
 
     #[test]
+    fn saved_defaults_from_before_the_submit_ran_the_checks_upgrade() {
+        for (key, cur, now, was) in [
+            (
+                "prompt_template",
+                prompt::DEFAULT_PROMPT,
+                "- Run the tests for what you changed before submitting, and fix what they report.",
+                "- Run `{{check_command}}` yourself before submitting, and fix what it reports.",
+            ),
+            (
+                "checks_failed_prompt",
+                prompt::DEFAULT_CHECKS_FAILED,
+                "Fix the problems, rerun what failed, commit, and call `ticket_submit_for_review` again. Submitting runs the full checks, so don't run them yourself first.",
+                "Fix the problems, commit, and call `ticket_submit_for_review` again.",
+            ),
+            (
+                "rebase_prompt",
+                prompt::DEFAULT_REBASE,
+                "run the project's tests again ({{check_hint}})",
+                "re-run the checks",
+            ),
+            (
+                "reviewer_prompt",
+                prompt::DEFAULT_REVIEWER,
+                "and run the targeted tests you need",
+                "and run `{{check_command}}` if useful",
+            ),
+        ] {
+            let old = cur.replace(now, was);
+            assert_ne!(old, cur, "{key}");
+            let c = effective(Some(&json!({ key: old })), None).unwrap();
+            assert_eq!(serde_json::to_value(&c).unwrap()[key], json!(cur), "{key}");
+            let own = format!("{old}mine");
+            let c = effective(Some(&json!({ key: own })), None).unwrap();
+            assert_eq!(serde_json::to_value(&c).unwrap()[key], json!(own), "{key}");
+        }
+    }
+
+    #[test]
     fn unattended_lays_over_the_settings() {
         let saved = BoardConfig {
             unattended: true,
@@ -758,6 +842,53 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(validate(&bad).unwrap_err()[0].0, "reviewer_max_concurrent");
+    }
+
+    #[test]
+    fn proof_defaults_are_off_and_bounded() {
+        let c = BoardConfig::default();
+        assert!(!c.proof_enabled);
+        assert_eq!(c.proof_sizes, [375, 768, 1280]);
+        assert_eq!(c.proof_model.as_deref(), Some(DEFAULT_ADVISOR_BASE_MODEL));
+        assert_eq!(c.proof_effort.as_deref(), Some("medium"));
+        assert_eq!(c.proof_max_rounds, 2);
+        assert_eq!(c.proof_unproved, ProofUnproved::Merge);
+        assert_eq!(c.proof_design_guide, None);
+        assert!(validate(&c).is_ok());
+        for (sizes, rounds, key) in [
+            (vec![], 2, "proof_sizes"),
+            (vec![319], 2, "proof_sizes"),
+            (vec![400; 6], 2, "proof_sizes"),
+            (vec![400], 0, "proof_max_rounds"),
+            (vec![400], 6, "proof_max_rounds"),
+        ] {
+            let bad = BoardConfig {
+                proof_sizes: sizes,
+                proof_max_rounds: rounds,
+                ..Default::default()
+            };
+            assert_eq!(validate(&bad).unwrap_err()[0].0, key);
+        }
+    }
+
+    #[test]
+    fn unattended_leaves_proof_alone() {
+        let c = BoardConfig {
+            unattended: true,
+            ..Default::default()
+        }
+        .resolved();
+        assert!(!c.proof_enabled);
+        assert_eq!(c.proof_unproved, ProofUnproved::Merge);
+        assert_eq!(c.proof_max_rounds, 2);
+    }
+
+    #[test]
+    fn a_config_saved_before_proof_loads_with_the_defaults() {
+        let c = effective(Some(&json!({ "reviewer_enabled": true })), None).unwrap();
+        assert!(!c.proof_enabled);
+        assert_eq!(c.proof_prompt, prompt::DEFAULT_PROOF);
+        assert_eq!(c.proof_sizes, [375, 768, 1280]);
     }
 
     #[test]

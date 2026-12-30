@@ -265,6 +265,12 @@ rpc_commands! {
     ticket_delete(TicketArgs) => ticket_delete;
     ticket_detail(TicketArgs) => ticket_detail;
     ticket_stops(ProjectArgs) => ticket_stops;
+    ticket_proof_get(TicketArgs) => ticket_proof_get;
+    ticket_proof_picture(TicketFileArgs) => ticket_proof_picture;
+    ticket_proof_checks(ProjectArgs) => ticket_proof_checks;
+    ticket_proof_looked(ProofLookedArgs) => ticket_proof_looked;
+    proof_browser_state(ProjectArgs) => proof_browser_state;
+    proof_browser_install(ProjectArgs) => proof_browser_install;
     ticket_debug_report(TicketArgs) => ticket_debug_report;
     ticket_merge_get(TicketArgs) => ticket_merge_get;
     ticket_merge_accept(TicketArgs) => ticket_merge_accept;

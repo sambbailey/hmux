@@ -71,7 +71,7 @@ import { BurnerPopup } from './burner-popup';
 import { labelledTab, MAX_NAME, SideTabComponent, type TabHost } from './side-tab.component';
 import { Burner, burnersOf } from './burners';
 import { atWork } from './subagent-chips';
-import { chipsFor, isTeammateTab, landing, reviewsOf, subsOf, topLevel } from './acp-subagents';
+import { chipsFor, isTeammateTab, landing, reviewMark, reviewsOf, subsOf, topLevel } from './acp-subagents';
 import { HeatService } from './heat.service';
 import { SubagentNames } from './subagent-names.service';
 import { BgTasks } from './bg-tasks';
@@ -2290,6 +2290,15 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly paneKeyFn = (id: string) => this.paneKey(id);
   protected readonly leadNameFn = (a: AgentDto) => this.leadNameOf(a);
   protected readonly hasTeammatesFn = (a: AgentDto) => this.hasTeammates(a);
+  private agentsBeside(a: AgentDto): AgentDto[] {
+    return this.workspaces().find((w) => w.agents.some((x) => x.id === a.id))?.agents ?? [];
+  }
+
+  private reviewWords(a: AgentDto): string {
+    const mark = reviewMark(this.agentsBeside(a), a.id);
+    return mark ? { needs_you: 'reviewer needs you', working: 'reviewer running', done: 'reviewer done' }[mark] : '';
+  }
+
   /** What a tab shows, wherever it is listed. */
   protected readonly tabHost: TabHost = {
     statusText: (a) => this.tabStatusText(a),
@@ -2302,11 +2311,12 @@ export class AppComponent implements OnInit, OnDestroy {
     limitResets: (a) => this.limitResets(a),
     burners: (a) => this.workingSubs(a),
     finished: (a) => this.finishedList(a).length,
+    review: (a) => reviewMark(this.agentsBeside(a), a.id),
     renaming: (a) => this.editingId() === a.id,
     rename: (a, name) => (name === null ? this.cancelRename() : void this.commitRename(a, name)),
     simState: (s) => this.simState(s),
     simTablet: (s) => this.simTablet(s),
-    railState: (t) => (isSim(t) ? { state: this.simUse(t) || this.simState(t), stopped: false } : { state: this.statusText(t), stopped: t.status === 'stopped' && commandState(t) !== 'done' }),
+    railState: (t) => (isSim(t) ? { state: this.simUse(t) || this.simState(t), stopped: false } : { state: [this.statusText(t), this.reviewWords(t)].filter(Boolean).join(' · '), stopped: t.status === 'stopped' && commandState(t) !== 'done' }),
   };
 
   protected readonly overviewHost: OverviewHost = {

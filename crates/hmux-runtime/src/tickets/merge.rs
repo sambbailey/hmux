@@ -20,6 +20,7 @@ use super::engine::{lock, snapshot, TicketEngine};
 use super::git::{self, CatchUp, MergeError, WorktreeMerge};
 use super::machine::{ConflictWith, Input, SUB_MERGING};
 use super::prompt;
+use super::proof_agent::ReplayAfter;
 use super::stops::StopKind;
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
@@ -143,6 +144,16 @@ impl TicketEngine {
             .map(|e| e.id))
     }
 
+    /// The owner approved since the last submit, so nothing waits on Proof.
+    fn owner_approved(&self, project: &str, id: u32) -> Result<bool> {
+        let events = self.with_db(|db| db.events(project, id))?;
+        let newest = events
+            .iter()
+            .rev()
+            .find(|e| e.kind == "approve" || e.kind == "submit");
+        Ok(newest.is_some_and(|e| e.kind == "approve"))
+    }
+
     /// Worker for `Effect::Merge`: catch the branch up with its base, re-run
     /// the checks when configured, merge, and report the outcome as
     /// `MergeOk` / `MergeFailed` / `ChecksFailed`.
@@ -168,6 +179,19 @@ impl TicketEngine {
         let Some(mut tip) = self.submitted_tip(project, id, &run, &repo, &cfg)? else {
             return Ok(());
         };
+        // With Proof on, the board lands only what Proof passed, or that plus
+        // a clean catch-up it replayed. An owner's approve stands on its own.
+        let gated = cfg.proof_enabled && !self.owner_approved(project, id)?;
+        let mut proved = run.proved_sha.clone();
+        if gated {
+            let base_ref = format!("refs/heads/{base}");
+            let covered = proved
+                .as_deref()
+                .is_some_and(|p| p == tip || git::is_catch_up_of(&repo, &tip, p, &base_ref));
+            if !covered {
+                return self.refuse_changed(project, id, &run, &cfg, &tip);
+            }
+        }
         let has_checks = !cfg.check_command.trim().is_empty();
         let mut caught_up = false;
         // This worker's identity: the Approve that started it (see the wait below).
@@ -252,6 +276,24 @@ impl TicketEngine {
                         .map(|_| ());
                 }
             }
+            if gated && proved.as_deref() != Some(tip.as_str()) {
+                match self.replay_saved(&ticket, &run, &cfg, &tip)? {
+                    ReplayAfter::Passed => {
+                        self.with_db(|db| db.set_proved_sha(run.id, Some(&tip)))?;
+                        proved = Some(tip.clone());
+                    }
+                    ReplayAfter::Failed(notes) => {
+                        let notes = format!("This broke when combined with {base}.\n\n{notes}");
+                        let back = Input::ProofSendBack { notes };
+                        return self.apply(project, id, back).map(|_| ());
+                    }
+                    ReplayAfter::CouldNotRun(error) => {
+                        let failed = Input::ProofFailed { error };
+                        return self.apply(project, id, failed).map(|_| ());
+                    }
+                    ReplayAfter::Stopped => return Ok(()),
+                }
+            }
             // One merge at a time per repo. Catch-up and checks ran outside the
             // lock, so the base may have moved since: look again before merging.
             let repo_guard = repo_lock(&repo);
@@ -285,6 +327,13 @@ impl TicketEngine {
             let input = match merged {
                 Ok((sha, landed)) => {
                     self.with_db(|db| db.set_merge_sha(project, id, &sha))?;
+                    if cfg.proof_enabled && !resolved.is_empty() {
+                        self.note_on_proof(
+                            project,
+                            id,
+                            "The combined local files were not proved.",
+                        );
+                    }
                     if let Some(land) = landed.filter(|_| !resolved.is_empty()) {
                         self.resolution_landed(project, id, &land);
                     }

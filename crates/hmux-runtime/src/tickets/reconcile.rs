@@ -1,6 +1,8 @@
 //! Startup reconcile: bring tickets back in line with what survived a restart
 //! (tabs, worktrees, interrupted merges and checks) and sweep leftovers.
 
+use std::time::SystemTime;
+
 use std::path::{Path, PathBuf};
 
 use hmux_core::store::AgentWorktree;
@@ -13,7 +15,8 @@ use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{
     Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_APPLY, SUB_CONFLICT, SUB_INTEGRATING,
-    SUB_MERGE_WAIT, SUB_MERGING, SUB_READY, SUB_RESOLVING, SUB_REVIEWING, SUB_RUNNING_CHECKS,
+    SUB_MERGE_WAIT, SUB_MERGING, SUB_PROVING, SUB_READY, SUB_RESOLVING, SUB_REVIEWING,
+    SUB_RUNNING_CHECKS,
 };
 use super::review::STARTING;
 use super::stops::EndedBy;
@@ -26,6 +29,8 @@ const WORKTREE_MISSING: &str = "worktree missing";
 impl TicketEngine {
     /// Reconcile every project's tickets once at startup, then schedule.
     pub fn reconcile_all(&self) {
+        super::proof_agent::sweep_pictures(&self.host().proofs_root(), SystemTime::now());
+        self.sweep_left_over_runs();
         let projects = match self.with_db(|db| db.projects()) {
             Ok(p) => p,
             Err(e) => {
@@ -79,7 +84,8 @@ impl TicketEngine {
                     let working =
                         t.state == TicketState::InProgress && sub != Some(SUB_RUNNING_CHECKS);
                     let reviewed = t.state == TicketState::Review && sub == Some(SUB_REVIEWING);
-                    if !working && !reviewed {
+                    let proved = t.state == TicketState::Review && sub == Some(SUB_PROVING);
+                    if !working && !reviewed && !proved {
                         continue;
                     }
                     let Some(run) = db.active_run(&project, t.id)? else {
@@ -87,6 +93,8 @@ impl TicketEngine {
                     };
                     if working {
                         ids.push(run.agent_id);
+                    } else if proved {
+                        ids.extend(run.proof_agent_id.filter(|a| a != STARTING));
                     } else {
                         ids.extend(run.review_agent_id.filter(|a| a != STARTING));
                     }
@@ -170,6 +178,10 @@ impl TicketEngine {
             self.reconcile_reviewing(project, id, &run);
             return;
         }
+        if t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_PROVING) {
+            self.reconcile_proving(project, id, &run);
+            return;
+        }
         if t.state == TicketState::Review
             && t.parent_id.is_some()
             && matches!(interrupted.as_deref(), Some(SUB_READY | SUB_CONFLICT))
@@ -202,7 +214,7 @@ impl TicketEngine {
         }
         match (t.state, interrupted.as_deref()) {
             (TicketState::Review, Some(SUB_MERGING | SUB_MERGE_WAIT)) => {
-                if let Err(e) = self.approve(project, id) {
+                if let Err(e) = self.input(project, id, Input::MergeRestart) {
                     self.fail(project, id, &e);
                 }
             }

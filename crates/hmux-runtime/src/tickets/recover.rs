@@ -14,6 +14,8 @@ pub struct Recoveries {
     pub checks: u8,
     pub review: u8,
     pub reviewer: u8,
+    pub proof: u8,
+    pub prover: u8,
     pub merge: u8,
 }
 
@@ -29,6 +31,8 @@ impl Recoveries {
             StopKind::Checks => (&mut self.checks, 1),
             StopKind::ReviewRounds => (&mut self.review, 1),
             StopKind::ReviewerFailed => (&mut self.reviewer, 1),
+            StopKind::ProofRounds => (&mut self.proof, 1),
+            StopKind::ProofFailed => (&mut self.prover, 1),
             StopKind::MergeFailed => (&mut self.merge, 3),
             _ => return None,
         })

@@ -169,7 +169,7 @@ pub fn ticket_plan_approve<H: Host>(host: &H, a: TicketArgs) -> Result<Option<St
     crate::tickets::plan::ticket_plan_approve(engine(host)?, &a.workspace_id, a.id)
         .map(|o| match o {
             StartOutcome::Started => None,
-            StartOutcome::Queued(m) => Some(m),
+            StartOutcome::Queued(m) | StartOutcome::Held(m) => Some(m),
         })
         .map_err(msg)
 }
@@ -204,7 +204,7 @@ pub fn ticket_start<H: Host>(host: &H, a: TicketArgs) -> Result<Option<String>, 
     c::ticket_start(engine(host)?, &a.workspace_id, a.id)
         .map(|o| match o {
             StartOutcome::Started => None,
-            StartOutcome::Queued(m) => Some(m),
+            StartOutcome::Queued(m) | StartOutcome::Held(m) => Some(m),
         })
         .map_err(msg)
 }
@@ -329,6 +329,45 @@ pub fn ticket_stops<H: Host>(
     a: ProjectArgs,
 ) -> Result<Vec<crate::tickets::stops::Stop>, String> {
     c::ticket_stops(engine(host)?, &a.workspace_id).map_err(msg)
+}
+
+pub fn ticket_proof_get<H: Host>(host: &H, a: TicketArgs) -> Result<Option<c::ProofView>, String> {
+    c::ticket_proof_get(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+pub fn ticket_proof_picture<H: Host>(host: &H, a: TicketFileArgs) -> Result<String, String> {
+    c::ticket_proof_picture(engine(host)?, &a.workspace_id, a.id, &a.file).map_err(msg)
+}
+
+pub fn ticket_proof_checks<H: Host>(
+    host: &H,
+    a: ProjectArgs,
+) -> Result<Vec<c::ProofCheck>, String> {
+    c::ticket_proof_checks(engine(host)?, &a.workspace_id).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProofLookedArgs {
+    pub workspace_id: String,
+    pub proof_id: i64,
+    pub index: usize,
+}
+
+pub fn ticket_proof_looked<H: Host>(host: &H, a: ProofLookedArgs) -> Result<(), String> {
+    c::ticket_proof_looked(engine(host)?, &a.workspace_id, a.proof_id, a.index).map_err(msg)
+}
+
+/// The workspace picks the machine: Proof's browser lives where its board does.
+pub fn proof_browser_state<H: Host>(
+    host: &H,
+    _: ProjectArgs,
+) -> Result<crate::tickets::proof_browser::BrowserState, String> {
+    Ok(c::proof_browser_state(engine(host)?))
+}
+
+pub fn proof_browser_install<H: Host>(host: &H, _: ProjectArgs) -> Result<(), String> {
+    c::proof_browser_install(engine(host)?).map_err(msg)
 }
 
 pub fn ticket_debug_report<H: Host>(host: &H, a: TicketArgs) -> Result<String, String> {

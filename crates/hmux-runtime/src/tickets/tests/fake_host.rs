@@ -33,6 +33,13 @@ pub enum HostCall {
         asker: String,
         targets: Vec<String>,
     },
+    CreateProofTab {
+        name: String,
+        cwd: PathBuf,
+        model: Option<String>,
+        effort: Option<String>,
+        parent: String,
+    },
     CreateReviewerTab {
         name: String,
         cwd: PathBuf,
@@ -130,6 +137,12 @@ pub struct FakeHost {
     pub fail_reviewer_tab: AtomicBool,
     /// Everything is stopped.
     pub quiet: Mutex<bool>,
+    /// What `proof_preflight` answers.
+    pub proof_missing: Mutex<Option<String>>,
+    /// Runs Proof's scripts instead of a browser.
+    pub proof_runner: Mutex<Option<std::sync::Arc<dyn crate::tickets::proof_replay::Runner>>>,
+    /// Replaces the Proof agent's time limit.
+    pub proof_limit: Mutex<Option<std::time::Duration>>,
     /// Runs on every prompt, before it is recorded (agent id).
     pub on_prompt: Mutex<Option<PromptHook>>,
     /// Runs on every stop (agent id), before it is recorded.
@@ -167,6 +180,9 @@ impl FakeHost {
             fail_set_model: AtomicBool::new(false),
             panic_on_create_tab: AtomicBool::new(false),
             fail_reviewer_tab: AtomicBool::new(false),
+            proof_missing: Mutex::default(),
+            proof_runner: Mutex::default(),
+            proof_limit: Mutex::default(),
             on_prompt: Mutex::new(None),
             on_stop: Mutex::new(None),
             on_needs_you: Mutex::new(None),
@@ -259,6 +275,10 @@ impl TicketHost for FakeHost {
         self.worktree_root.join(".mocks")
     }
 
+    fn proofs_root(&self) -> PathBuf {
+        self.worktree_root.join(".proofs")
+    }
+
     fn create_ticket_tab(
         &self,
         _project: &str,
@@ -276,6 +296,57 @@ impl TicketHost for FakeHost {
         });
         Ok(format!(
             "agent-{}",
+            self.next_agent.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+
+    fn proof_lock(&self) -> PathBuf {
+        self.worktree_root.join(".proof.lock")
+    }
+
+    fn proof_limit(&self) -> std::time::Duration {
+        let set = *self.proof_limit.lock().unwrap();
+        set.unwrap_or(std::time::Duration::from_secs(1800))
+    }
+
+    fn proof_preflight(&self, _cfg: &BoardConfig) -> Result<(), String> {
+        let missing = self.proof_missing.lock().unwrap().clone();
+        missing.map_or(Ok(()), Err)
+    }
+
+    fn proof_runner(&self) -> Result<Box<dyn crate::tickets::proof_replay::Runner>, String> {
+        struct Shared(std::sync::Arc<dyn crate::tickets::proof_replay::Runner>);
+        impl crate::tickets::proof_replay::Runner for Shared {
+            fn run(
+                &self,
+                job: &crate::tickets::proof_replay::Job,
+            ) -> Result<crate::tickets::proof_replay::JobResult, String> {
+                self.0.run(job)
+            }
+        }
+        match self.proof_runner.lock().unwrap().clone() {
+            Some(r) => Ok(Box::new(Shared(r))),
+            None => Err("no runner".into()),
+        }
+    }
+
+    fn create_proof_tab(
+        &self,
+        _project: &str,
+        name: &str,
+        cwd: &Path,
+        cfg: &BoardConfig,
+        parent: &str,
+    ) -> anyhow::Result<String> {
+        self.rec(HostCall::CreateProofTab {
+            name: name.to_string(),
+            cwd: cwd.to_path_buf(),
+            model: cfg.proof_model.clone(),
+            effort: cfg.proof_effort.clone(),
+            parent: parent.to_string(),
+        });
+        Ok(format!(
+            "proof-{}",
             self.next_agent.fetch_add(1, Ordering::SeqCst)
         ))
     }

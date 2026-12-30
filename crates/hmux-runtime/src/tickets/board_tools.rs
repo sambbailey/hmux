@@ -921,7 +921,9 @@ impl TicketEngine {
                 }
                 let mut out = match commands::ticket_start(self, project, id)? {
                     StartOutcome::Started => format!("Started {lbl}."),
-                    StartOutcome::Queued(m) => format!("{lbl} queued: {m}."),
+                    StartOutcome::Queued(m) | StartOutcome::Held(m) => {
+                        format!("{lbl} queued: {m}.")
+                    }
                 };
                 let no_check = self.with_db(|db| {
                     let epic = db
@@ -950,7 +952,8 @@ impl TicketEngine {
                     .state;
                 match (to, state) {
                     (TicketState::InProgress, TicketState::Backlog) => {
-                        if let StartOutcome::Queued(m) = commands::ticket_start(self, project, id)?
+                        if let StartOutcome::Queued(m) | StartOutcome::Held(m) =
+                            commands::ticket_start(self, project, id)?
                         {
                             return Ok(format!("{lbl} queued: {m}."));
                         }

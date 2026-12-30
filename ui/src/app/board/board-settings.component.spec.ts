@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
-import { BoardConfigDto, HmuxApi } from '../api.service';
+import { BoardConfigDto, BrowserStateDto, HmuxApi } from '../api.service';
 import { BoardSettingsComponent } from './board-settings.component';
 
 const EFFECTIVE: Record<string, unknown> = {
@@ -14,16 +14,20 @@ const EFFECTIVE: Record<string, unknown> = {
   columns: ['Backlog', 'In Progress', 'Review', 'Done'], prompt_template: 'Do {{title}}', nudge_prompt: 'n',
   checks_failed_prompt: 'c', rebase_prompt: 'r', send_back_prompt: 's',
   planner_model: 'claude-opus-5-5', planner_effort: null, reviewer_enabled: false, reviewer_model: null, reviewer_effort: null, reviewer_permission_mode: 'default', reviewer_auto_merge: false, reviewer_max_rounds: 3, reviewer_max_raised: 3, reviewer_max_concurrent: 1, reviewer_prompt: 'rv',
+  proof_enabled: false, proof_build_command: '', proof_start_command: '', proof_stop_command: '', proof_sizes: [375, 768, 1280], proof_design_guide: null, proof_model: 'claude-sonnet-5-5', proof_effort: 'medium', proof_max_rounds: 2, proof_unproved: 'merge', proof_prompt: 'pp',
   unattended: false, combine_local_edits: true, merger_for: 'all', merger_model: null, merger_effort: null, merger_decides_up_to: null, merger_show_first: false, merger_quiet_mins: 2, merger_max_attempts: 2, merger_undo_days: 7, merger_prompt: 'mp',
   epic_max_concurrent: 1, epic_max_conflict_attempts: 3, epic_questions_to: 'lead', epic_prompt: 'ep', epic_ready_prompt: 'er', epic_conflict_prompt: 'ec', epic_question_prompt: 'eq', epic_integrate_prompt: 'ei',
 };
 
-async function setup(workspaceId: string | undefined, overridden: string[] = [], effective = EFFECTIVE, setImpl?: (...a: unknown[]) => Promise<BoardConfigDto>, mustAskNote?: string) {
+async function setup(workspaceId: string | undefined, overridden: string[] = [], effective = EFFECTIVE, setImpl?: (...a: unknown[]) => Promise<BoardConfigDto>, mustAskNote?: string, browser: BrowserStateDto[] = [{ state: 'ready' }]) {
   const api = {
     boardConfigGet: vi.fn(async () => ({ effective, overridden, mustAskNote })),
     boardConfigSet: vi.fn(setImpl ?? (async (_w: unknown, partial: unknown) => ({
       effective: { ...effective, ...(partial as object) }, overridden,
     }))),
+    // Answers in turn; the last one repeats.
+    proofBrowserState: vi.fn(async () => (browser.length > 1 ? browser.shift()! : browser[0])),
+    proofBrowserInstall: vi.fn(async () => {}),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const f = TestBed.createComponent(BoardSettingsComponent);
@@ -69,10 +73,10 @@ describe('BoardSettingsComponent', () => {
     expect(row(el, 'unattended').textContent).toContain('Set a check command first. Nothing would test a merge.');
   });
 
-  it('has a Merger section after Reviewer', async () => {
+  it('has a Merger section after Reviewer and Proof', async () => {
     const { el, api, f } = await setup(undefined);
     const titles = [...el.querySelectorAll('h3.sub')].map((h) => h.textContent!.trim());
-    expect(titles[titles.indexOf('Reviewer') + 1]).toBe('Merger');
+    expect(titles.slice(titles.indexOf('Reviewer'), titles.indexOf('Reviewer') + 3)).toEqual(['Reviewer', 'Proof', 'Merger']);
     const group = row(el, 'merger_for').closest('.group')!;
     expect([...group.querySelectorAll('[data-key]')].map((n) => n.getAttribute('data-key'))).toEqual([
       'combine_local_edits', 'merger_for', 'merger_model', 'merger_effort', 'merger_decides_up_to', 'merger_show_first',
@@ -334,5 +338,86 @@ describe('BoardSettingsComponent', () => {
     for (const k of ['epic_max_conflict_attempts', 'epic_prompt', 'epic_ready_prompt', 'epic_conflict_prompt', 'epic_question_prompt', 'epic_integrate_prompt']) {
       expect(row(el, k)).toBeTruthy();
     }
+  });
+
+  describe('Proof', () => {
+    const toggle = (el: HTMLElement) => row(el, 'proof_enabled').querySelector<HTMLButtonElement>('[role="switch"]')!;
+    const dialogButton = (el: HTMLElement, label: string) =>
+      [...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent!.trim() === label)!;
+
+    it('asks before downloading a browser; Not now keeps Proof off', async () => {
+      const { el, f, api } = await setup('w1', [], EFFECTIVE, undefined, undefined, [{ state: 'missing' }]);
+      toggle(el).click();
+      await settle(f);
+      expect(el.querySelector('hmx-confirm-dialog')!.textContent).toContain('Download a browser for Proof?');
+      expect(el.querySelector('hmx-confirm-dialog')!.textContent).toContain('Your own browsers aren’t used.');
+      dialogButton(el, 'Not now').click();
+      await settle(f);
+      expect(el.querySelector('hmx-confirm-dialog')).toBeNull();
+      expect(api.boardConfigSet).not.toHaveBeenCalled();
+      expect(api.proofBrowserInstall).not.toHaveBeenCalled();
+      expect(toggle(el).getAttribute('aria-checked')).toBe('false');
+    });
+
+    it('Download turns Proof on and follows the download to the end', async () => {
+      const { el, f, api } = await setup('w1', [], EFFECTIVE, undefined, undefined, [{ state: 'missing' }, { state: 'installing' }, { state: 'ready' }]);
+      toggle(el).click();
+      await settle(f);
+      vi.useFakeTimers();
+      dialogButton(el, 'Download').click();
+      await vi.advanceTimersByTimeAsync(0);
+      f.detectChanges();
+      expect(api.proofBrowserInstall).toHaveBeenCalledWith('w1');
+      expect(api.boardConfigSet).toHaveBeenCalledWith('w1', { proof_enabled: true });
+      expect(row(el, 'proof_enabled').textContent).toContain('Downloading the browser…');
+      await vi.advanceTimersByTimeAsync(3000);
+      f.detectChanges();
+      expect(row(el, 'proof_enabled').textContent).toContain('Browser ready');
+    });
+
+    it('turns on at once when the browser is there, and off without asking', async () => {
+      const { el, f, api } = await setup(undefined);
+      toggle(el).click();
+      await settle(f);
+      expect(el.querySelector('hmx-confirm-dialog')).toBeNull();
+      expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { proof_enabled: true });
+      toggle(el).click();
+      await settle(f);
+      expect(api.boardConfigSet).toHaveBeenLastCalledWith(undefined, { proof_enabled: false });
+    });
+
+    it('shows a failed download with the command to run', async () => {
+      const failed: BrowserStateDto = { state: 'failed', detail: 'Missing libraries.', command: 'sudo npx playwright install-deps chromium' };
+      const { el } = await setup(undefined, [], { ...EFFECTIVE, proof_enabled: true }, undefined, undefined, [failed]);
+      expect(row(el, 'proof_enabled').textContent).toContain('Missing libraries.');
+      expect(row(el, 'proof_enabled').querySelector('code')!.textContent).toBe('sudo npx playwright install-deps chromium');
+      expect(row(el, 'proof_enabled').querySelector('.copy')).not.toBeNull();
+    });
+
+    it('sizes are typed as a list; anything but numbers is refused', async () => {
+      const { el, f, api } = await setup(undefined);
+      const box = row(el, 'proof_sizes').querySelector('input')!;
+      expect(box.value).toBe('375, 768, 1280');
+      const type = async (v: string) => {
+        box.value = v;
+        box.dispatchEvent(new Event('input'));
+        box.dispatchEvent(new Event('blur'));
+        await settle(f);
+      };
+      await type('375, wide');
+      expect(row(el, 'proof_sizes').textContent).toContain('Enter widths as numbers, like 375, 768, 1280.');
+      expect(api.boardConfigSet).not.toHaveBeenCalled();
+      await type('700, 1000 1440');
+      expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { proof_sizes: [700, 1000, 1440] });
+    });
+
+    it('the unattended switch says when nothing proves a merge', async () => {
+      const note = 'Proof is off: nobody sees the result before it merges.';
+      const off = await setup(undefined, [], { ...EFFECTIVE, unattended: true });
+      expect(row(off.el, 'unattended').textContent).toContain(note);
+      TestBed.resetTestingModule();
+      const on = await setup(undefined, [], { ...EFFECTIVE, unattended: true, proof_enabled: true });
+      expect(row(on.el, 'unattended').textContent).not.toContain(note);
+    });
   });
 });

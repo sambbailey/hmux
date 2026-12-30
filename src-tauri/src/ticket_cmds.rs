@@ -307,6 +307,70 @@ pub fn ticket_delete(app: AppHandle, workspace_id: String, id: u32) -> Result<()
 }
 
 #[tauri::command(async)]
+pub fn ticket_proof_get(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+) -> Result<Option<hmux_runtime::tickets::commands::ProofView>, String> {
+    api::ticket_proof_get(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_proof_picture(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    file: String,
+) -> Result<String, String> {
+    api::ticket_proof_picture(
+        &TauriHost(app),
+        api::TicketFileArgs {
+            workspace_id,
+            id,
+            file,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn ticket_proof_checks(
+    app: AppHandle,
+    workspace_id: String,
+) -> Result<Vec<hmux_runtime::tickets::commands::ProofCheck>, String> {
+    api::ticket_proof_checks(&TauriHost(app), api::ProjectArgs { workspace_id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_proof_looked(
+    app: AppHandle,
+    workspace_id: String,
+    proof_id: i64,
+    index: usize,
+) -> Result<(), String> {
+    api::ticket_proof_looked(
+        &TauriHost(app),
+        api::ProofLookedArgs {
+            workspace_id,
+            proof_id,
+            index,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn proof_browser_state(
+    app: AppHandle,
+    workspace_id: String,
+) -> Result<hmux_runtime::tickets::proof_browser::BrowserState, String> {
+    api::proof_browser_state(&TauriHost(app), api::ProjectArgs { workspace_id })
+}
+
+#[tauri::command(async)]
+pub fn proof_browser_install(app: AppHandle, workspace_id: String) -> Result<(), String> {
+    api::proof_browser_install(&TauriHost(app), api::ProjectArgs { workspace_id })
+}
+
+#[tauri::command(async)]
 pub fn ticket_stops(
     app: AppHandle,
     workspace_id: String,

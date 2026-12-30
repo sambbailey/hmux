@@ -471,7 +471,7 @@ impl TicketEngine {
         let text = format!(
             "{}\n\n{}",
             prompt::render(template(&cfg, "merger_prompt")?, &v).trim_end(),
-            prompt::FULL_RUN_NOTE
+            prompt::full_run_note(prompt::TestRunner::Merger(with), &cfg.check_command)
         );
         self.host().prompt(&agent, &text, &[])?;
         Ok(())

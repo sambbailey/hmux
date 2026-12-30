@@ -8,6 +8,7 @@ import { TicketCommitsComponent } from './ticket-commits.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
 import { MergeResultComponent } from './merge-result.component';
+import { ProofSectionComponent } from './proof-section.component';
 import { CopyReportComponent } from './copy-report.component';
 import { PlanStepsComponent } from './plan-steps.component';
 import { NeedsYouComponent } from './needs-you.component';
@@ -60,7 +61,19 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'checks_passed': return { label: 'Checks passed', detail: '' };
     case 'checks_failed': return { label: 'Checks failed', detail: str(p, 'output_tail') };
     case 'checks_skipped': return { label: 'Checks skipped', detail: '' };
-    case 'approve': return { label: 'Approved', detail: '' };
+    case 'approve': return { label: (p as Record<string, unknown> | null)?.['without_proof'] ? 'Approved without proof' : 'Approved', detail: '' };
+    case 'proof_pass': {
+      const outcome = str(p, 'outcome');
+      const label = outcome === 'partly' ? 'Proof: not fully proved' : outcome === 'nothing_to_run' ? 'Proof: nothing to run' : 'Proof passed';
+      return { label, detail: str(p, 'reason') };
+    }
+    case 'proof_held': return { label: 'Proof: waits for you', detail: str(p, 'why') };
+    case 'proof_send_back': {
+      const round = (p as Record<string, unknown> | null)?.['round'];
+      return { label: round ? `Proof sent back (round ${num(p, 'round')}/${num(p, 'max_rounds')})` : 'Proof sent back', detail: str(p, 'notes') };
+    }
+    case 'proof_gave_up': return { label: 'Proof gave up: round limit reached', detail: str(p, 'notes') };
+    case 'proof_failed': return { label: 'Proof couldn’t run', detail: str(p, 'error') };
     case 'merge_error': return { label: 'Merge failed', detail: str(p, 'error') };
     case 'branch_changed': return { label: 'Branch changed after review: reviewing again', detail: str(p, 'error') };
     case 'merge_waiting': return { label: 'Waiting for main checkout', detail: str(p, 'error') };
@@ -172,7 +185,7 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [NeedsYouComponent, CopyReportComponent, MergeResultComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
+  imports: [NeedsYouComponent, CopyReportComponent, MergeResultComponent, ProofSectionComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': '"page"' },
   template: `
@@ -241,6 +254,7 @@ export function stateLabel(state: string): string {
       }
       @if (ticket().state !== 'backlog') {
         <hmx-merge-result [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" />
+        <hmx-proof-section [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" (openTicket)="openTicket.emit($event)" />
       }
       @if (ticket().state === 'in_progress' && ticket().progress; as p) {
         <div class="now"><span class="dot" aria-hidden="true"></span>{{ p }}</div>
