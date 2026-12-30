@@ -31,20 +31,7 @@ step scripts/touch-sources.sh
 step cargo fmt --all -- --check
 step cargo clippy --workspace --all-targets -- -D warnings
 
-# A worktree has placeholder sidecars, which the daemon's e2e test cannot run
-# in a workspace run: it runs by itself below, after the real one is built.
-placeholders=
-for f in src-tauri/binaries/*; do
-  if [ -e "$f" ] && [ "$(wc -c <"$f")" -lt 4096 ]; then placeholders=1; fi
-done
-if [ -n "$placeholders" ]; then
-  step cargo test --workspace --exclude hmux-daemon
-  step cargo test -p hmux-daemon --lib --bins
-  step cargo build -p hmux-hook
-  step cargo test -p hmux-daemon --test e2e
-else
-  step cargo test --workspace
-fi
+step cargo test --workspace
 step cargo test -p hmux-daemon --features dev
 step cargo test -p hmux-daemon --features qa
 
