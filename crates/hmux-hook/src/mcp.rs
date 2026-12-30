@@ -445,7 +445,7 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_create",
-            format!("Create a ticket in Backlog. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. For a plan, put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover what the ticket builds. A sub-task waits for the previous one unless you pass after or parallel. {SPLIT_RULES}"),
+            format!("Create a ticket in Backlog. If it has to wait for another ticket, pass after: it then starts once that one is Done, so never ask the user to come back and say when. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. For a plan, put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover what the ticket builds. A sub-task waits for the previous one unless you pass after or parallel. {SPLIT_RULES}"),
             json!({
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
@@ -779,6 +779,26 @@ fn reply_of(data: Option<&Value>) -> Reply {
     reply
 }
 
+/// Sent when a chat with the board tools connects. Some clients show only tool
+/// names until a tool is looked up, so what the board can do must be said here.
+const BOARD_INSTRUCTIONS: &str = "This workspace has a ticket board. If work has to wait for a ticket, offer to create a ticket that starts after it (board_create with after: \"T-3\"), or set after on an existing Backlog ticket with board_update. It then starts by itself when the board starts tickets automatically. Never tell the user to come back and say when. A ticket can wait for one ticket, not for a branch.";
+
+/// The `initialize` result for a tab offered `tools`.
+fn hello(protocol: &str, tools: &Value) -> Value {
+    let mut v = json!({
+        "protocolVersion": protocol,
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": "hmux", "version": env!("CARGO_PKG_VERSION")},
+    });
+    let board = tools
+        .as_array()
+        .is_some_and(|t| t.iter().any(|t| t["name"] == "board_create"));
+    if board {
+        v["instructions"] = json!(BOARD_INSTRUCTIONS);
+    }
+    v
+}
+
 /// Serve MCP over newline-delimited JSON-RPC until `input` ends. `call`
 /// runs a tool (`Ok(reply)`, or `Err(message)` for a tool error). Tool calls
 /// run on their own threads, so a blocking `spawn_agent` never holds up the
@@ -804,11 +824,12 @@ pub fn serve(
                 continue;
             };
             let ok = match msg["method"].as_str().unwrap_or_default() {
-                "initialize" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {
-                    "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "hmux", "version": env!("CARGO_PKG_VERSION")},
-                }})),
+                "initialize" => {
+                    let protocol = msg["params"]["protocolVersion"]
+                        .as_str()
+                        .unwrap_or("2024-11-05");
+                    reply(json!({"jsonrpc": "2.0", "id": id, "result": hello(protocol, tools)}))
+                }
                 "ping" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
                 "tools/list" => {
                     reply(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}}))
@@ -1655,6 +1676,32 @@ mod tests {
         assert_eq!(req.op, "acp.task_claim");
         assert_eq!(req.args["id"], 2);
         assert_eq!(req.args["token"], "tok");
+    }
+
+    #[test]
+    fn only_chats_with_the_board_are_told_a_ticket_can_wait() {
+        let told = |role: &str, features: &str| {
+            hello("2025-03-26", &tools_for(role, features))["instructions"].clone()
+        };
+        for role in ["lead", "tab"] {
+            let text = told(role, "board");
+            let text = text.as_str().unwrap_or_default();
+            assert!(text.contains("board_create with after"), "{role}: {text}");
+            assert!(text.contains("board_update"), "{role}: {text}");
+        }
+        for (role, features) in [
+            ("lead", ""),
+            ("lead", "plan,board"),
+            ("lead", "review"),
+            ("lead", "tickets"),
+            ("tab", ""),
+        ] {
+            assert!(told(role, features).is_null(), "{role} {features}");
+        }
+        let tools = listed("lead", "board");
+        let create = tools.iter().find(|t| t["name"] == "board_create").unwrap();
+        let text = create["description"].as_str().unwrap();
+        assert!(text.contains("pass after"), "{text}");
     }
 
     #[test]
