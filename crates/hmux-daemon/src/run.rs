@@ -176,8 +176,9 @@ pub fn start(o: &Options) -> Result<Running> {
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
     let exe_dir = boot::exe_dir();
+    // Agents on a server need `hmux` (`full-run`, `term`) too.
+    boot::link_command(&paths, &exe_dir);
     if o.local {
-        boot::link_command(&paths, &exe_dir);
         let owned = paths.data_dir.join(SERVER_OWNED);
         if let Err(e) = std::fs::write(&owned, "") {
             eventlog::log(format!("{} not written: {e}", owned.display()));
