@@ -209,13 +209,21 @@ Not run (needs the running app). Steps:
 
 ## Remotes get the context window settings (T-31), 2026-12-30
 The app sends Auto-compact, Compact at and Context window to each remote on connect and on change
-(`set_compaction`); the remote saves them over its own. With two Macs on one server the last to send wins.
+(`set_compaction`, with its install id). The remote uses them for the tabs whose Claude runs on that
+Mac. A headless `hmux-daemon` also saves them as its own, so its other tabs follow (two apps: the last
+to send wins for those). Another Mac running hmux keeps its own Settings and its tabs.
 
-Not run (needs the running app and a remote with the new `hmux-daemon`). Steps:
-1. Settings › Context window 200k, then connect the remote. Its `settings.json` has `"contextWindow": 200000`.
-2. New Claude Code terminal tab on the remote: `/autocompact` says "200k (from CLAUDE_CODE_AUTO_COMPACT_WINDOW)".
-3. With "Run Claude on: This Mac", a new Claude chat on the remote: the ring is a share of 200k.
-4. Set Context window to Auto with the remote connected: its `settings.json` follows; a new tab has no variable.
+Not run (needs the running app). Headless remote with the new `hmux-daemon`:
+1. Settings › Context window 200k, then connect. Its `settings.json` has `"contextWindow": 200000`.
+2. New Claude Code terminal tab on it: `/autocompact` says "200k (from CLAUDE_CODE_AUTO_COMPACT_WINDOW)".
+3. With "Run Claude on: This Mac", a new Claude chat on it: the ring is a share of 200k.
+4. Set Context window to Auto while connected: its `settings.json` follows; a new tab has no variable.
+
+Another Mac (B) as the remote, both with this build:
+5. On B set Context window Auto and Auto-compact off. On A set 200k at 75%. Connect A to B.
+6. B's Settings page and `settings.json` stay as they were, also after A sleeps and reconnects, and a new
+   tab opened on B itself has no `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
+7. A chat from A on B with "Run Claude on: This Mac": the ring is a share of 200k and compacts at 75%.
 
 ## Run history
 | Date | Target | Scope | Result | Report |

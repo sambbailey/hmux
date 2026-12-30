@@ -62,6 +62,68 @@ fn remote(script: Script) -> (Fx, Fake) {
     (f, bridge)
 }
 
+/// A tab on a Mac's own server, set to 400k at 90%, whose app `app-1` is set to
+/// 200k at 75%. 160k tokens are 40% of the one and 80% of the other.
+fn two_macs(run_on: bool) -> (Fx, Option<Fake>) {
+    let script = Script {
+        usage: vec![
+            json!({"used": 160000, "size": 1000000, "_meta": {"_claude/model": "claude-opus-5-5"}}),
+        ],
+        ..Script::default()
+    };
+    let f = fx_on(script.clone(), true);
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            context_window: Some(400_000),
+            ..f.core.settings()
+        })
+        .unwrap();
+    let theirs = crate::app_state::Compaction {
+        auto_compact: true,
+        auto_compact_threshold: 75,
+        context_window: Some(200_000),
+    };
+    f.core.set_compaction("app-1", theirs).unwrap();
+    let mut theirs = None;
+    if run_on {
+        set_run_on(&f, &f.id, studio());
+        let (bridge, fake) = launcher(Script {
+            lead_id: f.id.clone(),
+            ..script
+        });
+        use_bridge(&f, bridge);
+        theirs = Some(fake);
+    }
+    (f, theirs)
+}
+
+#[test]
+fn a_run_on_tab_compacts_as_the_mac_that_runs_its_claude_is_set() {
+    let (f, bridge) = two_macs(true);
+    let bridge = bridge.expect("a run_on tab");
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("update", || !lock(&f.sink.contexts).is_empty());
+    assert_eq!(lock(&f.sink.contexts)[0], (f.id.clone(), Some(80)));
+    wait_for("compact sent", || {
+        let seen = lock(&bridge.seen);
+        seen.methods
+            .iter()
+            .filter(|m| *m == "session/prompt")
+            .count()
+            == 2
+    });
+}
+
+#[test]
+fn an_ordinary_tab_on_the_same_server_compacts_as_the_server_is_set() {
+    let (f, _) = two_macs(false);
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("update", || !lock(&f.sink.contexts).is_empty());
+    assert_eq!(*lock(&f.sink.contexts), vec![(f.id.clone(), Some(40))]);
+    settle();
+    assert_eq!(prompt_texts(&f), ["hi"]);
+}
+
 /// The far end of each bridge launched: the test writes what the relay would.
 #[derive(Default)]
 struct Piped {

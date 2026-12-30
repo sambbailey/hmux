@@ -262,11 +262,15 @@ export class RemotesService {
   }
 
   /**
-   * A remote has no Settings page: its Claude tabs compact as this app's say. It
-   * also works out the context percentage of the tabs whose Claude runs here.
+   * The remote works out the context percentage, and compacts, for the tabs whose
+   * Claude runs here, so it is told how this app is set. A headless server takes it
+   * for its own tabs too; another Mac keeps its own Settings.
    */
   private sendCompaction(link: Link, s: SettingsDto): void {
+    const appId = this.here.install()?.id;
+    if (!appId) return; // a phone: it runs no Claude and has no say
     const args = {
+      appId,
       autoCompact: s.autoCompact ?? true,
       autoCompactThreshold: s.autoCompactThreshold ?? DEFAULT_SETTINGS.autoCompactThreshold,
       contextWindow: s.contextWindow ?? null,

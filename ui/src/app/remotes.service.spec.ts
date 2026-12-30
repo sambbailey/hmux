@@ -113,19 +113,20 @@ describe('RemotesService', () => {
   const compactions = (l: FakeLink) => l.calls.filter(([m]) => m === 'set_compaction').map(([, a]) => a);
 
   it('a remote gets the context window settings on each connect and each change', async () => {
-    const { svc, links, local } = setup();
+    const { svc, links, local, here } = setup();
     let mine: Record<string, unknown> = { autoCompact: true, autoCompactThreshold: 75, contextWindow: 200000, claudeArgs: '--mine' };
     local.answer = (m) => (m === 'get_settings' ? mine : undefined);
     await svc.init();
+    here.install.set({ id: 'mac-1', name: 'Mac' });
     links[0].state.next('connected');
     await tick();
-    const first = { autoCompact: true, autoCompactThreshold: 75, contextWindow: 200000 };
+    const first = { appId: 'mac-1', autoCompact: true, autoCompactThreshold: 75, contextWindow: 200000 };
     expect(compactions(links[0])).toEqual([first]);
 
     mine = { autoCompact: false, autoCompactThreshold: 90 };
     local.listeners.get('settings-changed')!(mine);
     await tick();
-    const next = { autoCompact: false, autoCompactThreshold: 90, contextWindow: null };
+    const next = { appId: 'mac-1', autoCompact: false, autoCompactThreshold: 90, contextWindow: null };
     expect(compactions(links[0])).toEqual([first, next]);
 
     links[0].state.next('reconnecting');
@@ -135,11 +136,12 @@ describe('RemotesService', () => {
   });
 
   it('settings that cannot be read are not sent, and a server too old to take them is left', async () => {
-    const { svc, links, local } = setup();
+    const { svc, links, local, here } = setup();
     local.answer = (m) => {
       if (m === 'get_settings') throw 'not ready';
     };
     await svc.init();
+    here.install.set({ id: 'mac-1', name: 'Mac' });
     links[0].state.next('connected');
     await tick();
     expect(compactions(links[0])).toEqual([]);
