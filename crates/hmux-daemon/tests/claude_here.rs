@@ -534,7 +534,9 @@ struct Mac {
 impl Mac {
     fn new(world: &World) -> Mac {
         let (tx, ends) = mpsc::channel();
+        let log = world.path("mac/log");
         let on_end: OnEnd = Arc::new(move |_, _, _, end| {
+            note(&log, json!({"kind": "end", "why": format!("{end:?}")}));
             let _ = tx.send(end);
         });
         let runner = Runner::new(world.path("mac/data"), world.path("mac/hmux-hook"), on_end)
@@ -1050,7 +1052,10 @@ fn real_adapter_asks_as_claudes_own_tools_do() {
 
 // ---- the adapter, as a program ----
 
-fn note(log: &Path, v: Value) {
+fn note(log: &Path, mut v: Value) {
+    let ms = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    // As events.log stamps its lines.
+    v["at"] = hmux_runtime::eventlog::iso8601(ms).into();
     let file = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1066,12 +1071,20 @@ struct Mcp {
 }
 
 impl Mcp {
-    fn start(server: &Value) -> Mcp {
+    /// Its stderr goes to `<name>.stderr` in `log`.
+    fn start(server: &Value, log: &Path) -> Mcp {
+        let name = server["name"].as_str().unwrap();
+        let stderr = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log.join(format!("{name}.stderr")))
+            .unwrap();
         let args = server["args"].as_array().unwrap();
         let mut child = Command::new(server["command"].as_str().unwrap())
             .args(args.iter().map(|a| a.as_str().unwrap()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let input = child.stdin.take().unwrap();
@@ -1159,6 +1172,7 @@ impl Adapter {
                 break;
             }
         }
+        note(&self.log, json!({"kind": "call", "tool": tool}));
         let remote = self.remote.as_mut().unwrap();
         let result = remote.request("tools/call", json!({"name": tool, "arguments": args}));
         note(
@@ -1181,7 +1195,7 @@ impl Adapter {
         );
         for server in params["mcpServers"].as_array().unwrap() {
             let name = server["name"].as_str().unwrap();
-            let mut mcp = Mcp::start(server);
+            let mut mcp = Mcp::start(server, &self.log);
             let listed = mcp.request("tools/list", json!({}));
             let tools: Vec<&Value> = listed["tools"]
                 .as_array()
@@ -1274,8 +1288,14 @@ fn child_adapter() {
     } else if let Some(log) = std::env::var_os("HMUX_TEST_ADAPTER") {
         // libtest has printed half a line: end it before the first message.
         println!();
+        let log = PathBuf::from(log);
+        // What it says goes nowhere: its last words are a note.
+        let notes = log.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            note(&notes, json!({"kind": "panic", "text": info.to_string()}));
+        }));
         Adapter {
-            log: log.into(),
+            log,
             input: std::io::stdin().lines(),
             remote: None,
             hmux: None,
