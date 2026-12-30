@@ -89,6 +89,13 @@ describe('LinkSettingsComponent', () => {
     expect(el.textContent).not.toContain('Unlink');
   });
 
+  it('a linked workspace with something left to do says it under the row', async () => {
+    links.link.mockResolvedValue('Linked. Git on devbox has no user.name.');
+    const { el, click } = await render();
+    await click('Link');
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Linked. Git on devbox has no user.name.');
+  });
+
   it('shows nothing for a remote workspace or a plain folder', async () => {
     expect((await render('r1')).el.textContent?.trim()).toBe('');
     workspaces.set([{ ...local, isRepo: false }]);

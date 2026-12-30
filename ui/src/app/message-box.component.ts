@@ -284,6 +284,8 @@ export class MessageBoxComponent implements OnInit {
   private readonly voice = inject(VoiceService);
   private voiceAt = 0;
   private voiceLen = 0;
+  /** The number of the dictation, one undo step each. */
+  private voiceRun = 0;
   private voicing = false;
   /** The user typed mid-dictation: leave their edit alone until it ends. */
   private voiceDetached = false;
@@ -565,7 +567,7 @@ export class MessageBoxComponent implements OnInit {
     });
     const offCancel = this.voice.onCancel((owner) => {
       if (owner !== this.ownerKey() || this.covered()) return;
-      if (!this.voiceDetached) this.applyVoice('');
+      if (!this.voiceDetached) this.applyVoice('', true);
       this.voicing = this.voiceDetached = false;
     });
     this.destroyRef.onDestroy(() => {
@@ -582,17 +584,19 @@ export class MessageBoxComponent implements OnInit {
     this.voicing = false;
   }
 
-  private applyVoice(text: string): void {
+  private applyVoice(text: string, cancelled = false): void {
     if (!this.voicing) {
       this.engaged.emit();
       const from = this.editor()?.view.state.selection.main.from ?? this.caret();
       this.voiceAt = Math.min(from, this.draft().length);
       this.voiceLen = 0;
       this.voicing = true;
+      this.voiceRun++;
     }
     const r = spliceDraft(this.draft(), this.voiceAt, this.voiceLen, text);
     this.voiceLen = r.len;
-    this.setDraft(r.draft, this.voiceAt + r.len);
+    // A cancel stays an undo step of its own, so ⌘Z brings the words back.
+    this.setDraft(r.draft, this.voiceAt + r.len, cancelled ? undefined : this.voiceRun);
   }
 
   protected onKeyup(e: KeyboardEvent): void {
@@ -702,13 +706,13 @@ export class MessageBoxComponent implements OnInit {
   }
 
   /** Replace the draft (and its stored copy), caret at the end or at `caret`. */
-  private setDraft(v: string, caret = v.length): void {
+  private setDraft(v: string, caret = v.length, dictation?: number): void {
     const key = this.ownerKey();
     this.draft.set(v);
     this.drafts.set(key, v);
     this.drafts.setCaret(key, caret);
     this.caret.set(caret);
-    this.editor()?.edit(v, caret);
+    this.editor()?.edit(v, caret, dictation);
   }
 
   /** A pasted image (a screenshot, an image copied in a browser) is saved and

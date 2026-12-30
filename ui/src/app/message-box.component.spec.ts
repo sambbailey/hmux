@@ -265,6 +265,56 @@ describe('MessageBoxComponent', () => {
     expect(t.field().value).toBe(`${at} now`);
   });
 
+  /** One dictation, each live update reaching the field on its own. */
+  async function dictate(t: Awaited<ReturnType<typeof setup>>, updates: [settled: string, volatile: string][]) {
+    await t.key(' ', { code: 'Space', altKey: true });
+    for (const [settled, volatile] of updates) {
+      t.mic.emit({ t: 'text', settled, volatile });
+      await t.settle();
+    }
+  }
+
+  async function endDictation(t: Awaited<ReturnType<typeof setup>>) {
+    t.mic.emit({ t: 'ended' });
+    await t.settle();
+  }
+
+  it('one undo takes back a whole dictation, redo brings it back', async () => {
+    const t = await setup();
+    t.field().type('fix');
+    await t.settle();
+    await dictate(t, [['', 'please'], ['', 'please fix'], ['please fix the test', '']]);
+    await endDictation(t);
+    expect(t.field().value).toBe('fix please fix the test');
+    t.field().undo();
+    expect(t.field().value).toBe('fix');
+    t.field().redo();
+    expect(t.field().value).toBe('fix please fix the test');
+  });
+
+  it('two dictations are two undo steps', async () => {
+    const t = await setup();
+    await dictate(t, [['', 'one']]);
+    await endDictation(t);
+    await dictate(t, [['', 'two'], ['', 'two three']]);
+    await endDictation(t);
+    t.field().undo();
+    expect(t.field().value).toBe('one');
+    t.field().undo();
+    expect(t.field().value).toBe('');
+  });
+
+  it('undo after Esc brings the whole cancelled dictation back', async () => {
+    const t = await setup();
+    await dictate(t, [['', 'oops'], ['', 'oops again']]);
+    await t.key('Escape');
+    expect(t.field().value).toBe('');
+    t.field().undo();
+    expect(t.field().value).toBe('oops again');
+    t.field().undo();
+    expect(t.field().value).toBe('');
+  });
+
   it('an agent alone is nothing to send where words are needed', async () => {
     const t = await setup();
     t.h.needsWords.set(true);
