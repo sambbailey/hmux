@@ -169,7 +169,7 @@ pub fn ticket_plan_approve<H: Host>(host: &H, a: TicketArgs) -> Result<Option<St
     crate::tickets::plan::ticket_plan_approve(engine(host)?, &a.workspace_id, a.id)
         .map(|o| match o {
             StartOutcome::Started => None,
-            StartOutcome::Queued(m) => Some(m),
+            StartOutcome::Queued(m) | StartOutcome::Held(m) => Some(m),
         })
         .map_err(msg)
 }
@@ -204,7 +204,7 @@ pub fn ticket_start<H: Host>(host: &H, a: TicketArgs) -> Result<Option<String>, 
     c::ticket_start(engine(host)?, &a.workspace_id, a.id)
         .map(|o| match o {
             StartOutcome::Started => None,
-            StartOutcome::Queued(m) => Some(m),
+            StartOutcome::Queued(m) | StartOutcome::Held(m) => Some(m),
         })
         .map_err(msg)
 }
