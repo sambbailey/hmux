@@ -230,6 +230,7 @@ fn combine<H: Host>(
             .flatten();
         let out = checks::run_in(
             turn.as_ref(),
+            cfg.base_branch.as_deref(),
             command,
             &cwd,
             Duration::from_secs(cfg.check_timeout_secs),

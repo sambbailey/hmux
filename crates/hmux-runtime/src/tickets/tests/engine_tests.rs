@@ -536,7 +536,9 @@ fn failing_checks_prompt_with_output_and_count() {
     let d = e.eng.detail(P, 1).unwrap();
     assert_eq!(d.ticket.state, TicketState::InProgress);
     assert_eq!(d.run.unwrap().check_failures, 1);
-    assert!(prompts(&e).iter().any(|p| p.contains("nope-output")));
+    assert!(prompts(&e)
+        .iter()
+        .any(|p| p.contains("nope-output") && p.contains("rerun what failed")));
 }
 
 #[test]
@@ -3915,7 +3917,7 @@ fn integrate_prompt_names_the_check_command() {
         .find(|p| p.contains("You own integration"))
         .unwrap();
     assert!(
-        p.contains("(`true` or the project's usual test command)"),
+        p.contains("(only those for what you touched: submitting runs `true` in full)"),
         "{p}"
     );
 }
@@ -5905,4 +5907,75 @@ mod unplanned_gate {
         e.eng.idle();
         assert_eq!(state(&e, t), TicketState::InProgress);
     }
+}
+
+/// The first prompt of a fresh ticket on a board with this config.
+fn first_prompt(cfg: Value) -> Option<String> {
+    let e = env(cfg)?;
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    Some(prompts(&e).remove(0))
+}
+
+#[test]
+fn the_agent_leaves_the_full_run_to_the_submit() {
+    let Some(text) = first_prompt(json!({"check_command": "true"})) else {
+        return;
+    };
+    assert!(
+        text.contains("Submitting runs the full checks (`true`)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn without_a_check_command_the_agent_runs_the_suite_once() {
+    let Some(text) = first_prompt(json!({})) else {
+        return;
+    };
+    assert!(
+        text.contains("the full suite once before you submit"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_reviewer_knows_the_checks_passed() {
+    let mut cfg = reviewer_cfg();
+    cfg["check_command"] = json!("true");
+    let Some((e, reviewer)) = reviewing(cfg) else {
+        return;
+    };
+    let text = prompts_to(&e, &reviewer).remove(0);
+    assert!(text.contains("already passed on this commit"), "{text}");
+}
+
+#[test]
+fn the_merger_is_told_what_is_checked_after_it() {
+    let told = |base_clash: bool| {
+        let e = merger_board(json!({"check_command": "true"}))?;
+        if base_clash {
+            commit_on_base(&e, "BASE\n2\n3\n4\n5\nsix\n");
+        } else {
+            owner_edits(&e);
+        }
+        let (agent, _) = approve_and_wait_for_merger(&e, 1);
+        Some(prompts_to(&e, &agent).remove(0))
+    };
+    let Some(base) = told(true) else { return };
+    assert!(
+        base.contains("the board runs the full checks (`true`) on the merged branch"),
+        "{base}"
+    );
+    let Some(local) = told(false) else { return };
+    assert!(local.contains("don't cover the combined files"), "{local}");
+}
+
+#[test]
+fn checks_get_the_boards_base_branch() {
+    let cfg = json!({"check_command": "test \"$HMUX_BASE_BRANCH\" = main"});
+    let Some(e) = env(cfg) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
 }
