@@ -1929,48 +1929,29 @@ fn sim_in<'a>(list: &'a Value, udid: &str) -> &'a Value {
 }
 
 /// The last list sent, once it has the device and `done` says the device is as
-/// wanted. A list without it is not yet: the next look sends a better one.
+/// wanted. A list without it is not yet. One that says why it could not be
+/// made (`reason`) is looked for again, as the daemon's poller does: nothing
+/// else lists in these tests, so it would stay the last for good.
 fn sim_event_when(h: &TestHost, udid: &str, done: impl Fn(&Value) -> bool) -> Value {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let last = sim_events(h).pop();
-        if let Some(l) = last.filter(|l| sim_device(l, udid).is_some_and(&done)) {
-            return l;
+        if let Some(l) = last
+            .as_ref()
+            .filter(|l| sim_device(l, udid).is_some_and(&done))
+        {
+            return l.clone();
         }
         assert!(
             std::time::Instant::now() < end,
             "never; last: {:?}",
             sim_events(h).last()
         );
+        if last.is_some_and(|l| !l["reason"].is_null()) {
+            dispatch(h, "list_simulators", json!({})).unwrap();
+        }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-}
-
-#[test]
-fn a_wait_for_a_simulator_rides_out_a_failed_first_listing() {
-    let (h, log) = sim_host("[ -e \"$D/busy\" ] && { echo 'timed out' >&2; exit 1; }");
-    let busy = log.with_file_name("busy");
-    std::fs::write(&busy, "").unwrap();
-    // Nothing good was sent yet, so there is no list of devices to keep.
-    dispatch(&h, "list_simulators", json!({})).unwrap();
-    let last = sim_events(&h).pop().unwrap();
-    assert_eq!(
-        (&last["reason"], &last["devices"]),
-        (&json!("timed out"), &json!([]))
-    );
-    assert!(sim_device(&last, SIM_ON).is_none());
-    let later = {
-        let h = h.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            std::fs::remove_file(busy).unwrap();
-            dispatch(&h, "list_simulators", json!({})).unwrap();
-        })
-    };
-    let l = sim_event_when(&h, SIM_ON, |d| d["state"] == "on");
-    later.join().unwrap();
-    assert_eq!(l["reason"], json!(null));
-    assert_eq!(sim_in(&l, SIM_ON)["state"], "on");
 }
 
 #[test]
@@ -2665,7 +2646,11 @@ fn a_chat_tab_says_whether_it_has_a_stored_conversation() {
 
 /// `sim_host` with a driver, and an agent of the workspace.
 fn held_host() -> (TestHost, String) {
-    let (h, _) = sim_host("");
+    held_host_with("")
+}
+
+fn held_host_with(extra: &str) -> (TestHost, String) {
+    let (h, _) = sim_host(extra);
     h.state
         .sims
         .set_driver(Arc::new(Default::default()) as Arc<FakeDriver>);
@@ -2708,6 +2693,29 @@ fn it_ends_after_60_s_of_quiet_and_the_ui_is_told() {
     sim_event_when(&h, SIM_ON, |d| d["user"].is_null());
     assert_eq!(sim_events(&h).len(), sent + 1);
     dispatch(&h, "list_simulators", json!({})).unwrap();
+    assert_eq!(sim_events(&h).len(), sent + 1);
+}
+
+#[test]
+fn a_hold_is_waited_for_through_a_failed_first_listing() {
+    // The first `simctl list` fails once, as on a Mac too busy to answer. Only
+    // the daemon looks again by itself; here the wait has to.
+    let (h, agent) = held_host_with(
+        r#"[ "$1" = list ] && [ -e "$D/busy" ] && { rm "$D/busy"; echo 'timed out' >&2; exit 1; }"#,
+    );
+    std::fs::write(h._dir.path().join("sim/busy"), "").unwrap();
+    let first = dispatch(&h, "list_simulators", json!({})).unwrap();
+    assert_eq!(first["reason"], "timed out");
+    assert_eq!(first["devices"], json!([]));
+    agent_acts(&h, SIM_ON, &agent).unwrap();
+    let user = json!({"by": "agent", "agentId": agent, "name": "Fix login"});
+    let l = sim_event_when(&h, SIM_ON, |d| d["user"] == user);
+    assert_eq!(l["reason"], json!(null));
+    let sent = sim_events(&h).len();
+    h.state
+        .sim_control
+        .advance(std::time::Duration::from_secs(61));
+    sim_event_when(&h, SIM_ON, |d| d["user"].is_null());
     assert_eq!(sim_events(&h).len(), sent + 1);
 }
 
