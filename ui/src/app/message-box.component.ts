@@ -1,12 +1,14 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, OnInit, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
-import { AgentIconComponent } from './agent-icon.component';
+import { ApplicationRef, ChangeDetectionStrategy, Component, DestroyRef, ElementRef, EnvironmentInjector, Injector, OnInit, computed, createComponent, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { FoundFileDto, HmuxApi } from './api.service';
-import { agentChip, agentsFor, chipAgent } from './at-agents';
+import { agentChip, agentsFor } from './at-agents';
 import { FilePlace, copyImage, savePasted } from './attach-images';
-import { atQuery, baseName, chipNames, withoutAt } from './at-mention';
+import { AtQuery, atQuery, chipNames } from './at-mention';
 import { ChatDrafts } from './chat-drafts';
 import { CommandMenuComponent, MenuRow, MenuSection } from './command-menu.component';
 import { FileIconComponent } from './file-icon.component';
+import { MentionComponent } from './mention.component';
+import { withoutAgents } from './mentions';
+import type { EditorHooks, MentionView, MessageEditor } from './message-editor';
 import { ago } from './notifications.service';
 import { ServerCalls } from './overview/server-calls.service';
 import { tabStatusLabel } from './status';
@@ -16,6 +18,16 @@ import { WorkspaceStore } from './workspace-store';
 
 /** The box grows to this height, then scrolls. */
 const MAX_INPUT_PX = 200;
+
+type Editors = typeof import('./message-editor');
+/** CodeMirror loads with the first box shown: the startup bundle is at its size limit. */
+const editors = signal<Editors | null>(null);
+let loading: Promise<void> | null = null;
+export const loadMessageEditor = (): Promise<void> =>
+  (loading ??= import('./message-editor').then(
+    (m) => editors.set(m),
+    () => void (loading = null), // the next box tries again
+  ));
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 
 /** `now`: ⌘/Ctrl was held. */
@@ -36,7 +48,7 @@ export interface BoxMessage {
 @Component({
   selector: 'hmx-message-box',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgentIconComponent, CommandMenuComponent, FileIconComponent],
+  imports: [CommandMenuComponent, FileIconComponent],
   template: `
     @if (menuShown() && !away()) {
       <div class="slash">
@@ -53,12 +65,10 @@ export interface BoxMessage {
       @if (files().length) {
         <div class="files" role="list" aria-label="Attached files">
           @for (f of files(); track f) {
-            <span class="file" role="listitem" [title]="agentOf(f) ? chips()[f] + '’s chat' : f">
+            <span class="file" role="listitem" [title]="f">
               @if (previews()[f]; as src) {
                 <!-- Styled inline: the component's CSS is at its size budget. -->
                 <img class="f-thumb f-icon" [src]="src" alt="" height="40" style="max-width: 64px; margin: 3px 0 3px -4px; border-radius: 3px; object-fit: cover" />
-              } @else if (chipAgents()[f]; as a) {
-                <hmx-agent-icon [agent]="a" />
               } @else {
                 <hmx-file-icon class="f-icon" [attr.data-kind]="f.endsWith('/') ? 'folder' : 'file'" [name]="f" [dir]="f.endsWith('/')" [size]="14" />
               }
@@ -71,27 +81,8 @@ export interface BoxMessage {
         </div>
       }
       <div class="row">
-      <textarea
-        #field
-        data-app-shortcuts
-        rows="1"
-        [attr.aria-label]="label()"
-        [attr.placeholder]="placeholder()"
-        spellcheck="false"
-        autocorrect="off"
-        autocapitalize="off"
-        autocomplete="off"
-        writingsuggestions="false"
-        [value]="draft()"
-        [attr.aria-expanded]="menuShown() || atShown()"
-        [attr.aria-controls]="menuShown() ? 'hmx-slash-list' : atShown() ? 'hmx-at-list' : null"
-        [attr.aria-activedescendant]="menuShown() ? (menu()?.activeDomId() ?? null) : atShown() ? (atMenu()?.activeDomId() ?? null) : null"
-        (input)="onInput($event)"
-        (keyup)="onKeyup($event)"
-        (click)="syncCaret()"
-        (keydown)="onKeydown($event)"
-        (paste)="onPaste($event)"
-      ></textarea>
+      <!-- The text field: CodeMirror goes in here (message-editor.ts). -->
+      <div #field class="field" [style.max-height.px]="expanded() ? null : maxInput" (mousedown)="onFieldDown()" (keyup)="onKeyup($event)"></div>
       <div class="actions">
       <button
         type="button"
@@ -137,7 +128,6 @@ export interface BoxMessage {
     /* Expanded: a tall editor; expand at the top right, send at the bottom right. */
     .box.expanded { height: min(52vh, 560px, 50cqh); }
     .box.expanded .row { flex: 1; min-height: 66px; align-items: stretch; }
-    .box.expanded textarea { max-height: none; height: auto; }
 
     /* Attached files: one quiet chip each (icon, name, remove on hover). */
     .files { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
@@ -157,13 +147,8 @@ export interface BoxMessage {
     .f-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     /* Files dragged over the window land here. */
     .box.dropping { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-halo); }
-    textarea {
-      flex: 1; min-width: 0; resize: none; border: 0; outline: none; background: transparent; color: var(--text);
-      /* 20px lines from the top, level with the expand button's middle. */
-      box-sizing: border-box; display: block; height: 20px; min-height: 60px; margin: 0; padding: 3px 0 0;
-      font: inherit; font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); max-height: ${MAX_INPUT_PX}px; overflow-y: auto;
-    }
-    textarea::placeholder { color: var(--text-3); }
+    /* Its insides are CodeMirror's, styled in styles.css. */
+    .field { flex: 1; min-width: 0; min-height: 60px; display: flex; flex-direction: column; cursor: text; }
     .send, .stop {
       flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 5px; cursor: default;
       transition: background-color 120ms var(--ease), opacity 120ms var(--ease);
@@ -237,7 +222,7 @@ export class MessageBoxComponent implements OnInit {
   protected readonly previews = signal<Record<string, string>>({});
   readonly hasDraft = computed(() => this.draft().trim().length > 0 || this.files().length > 0);
   /** Mid-turn messages: waiting for Claude to take them in (`sent`), or for the turn to end. */
-  protected readonly canSend = computed(() => this.canSendEmpty() || (this.agentNeedsWords() ? !!this.draft().trim() || this.files().some((f) => !chipAgent(f)) : this.hasDraft()));
+  protected readonly canSend = computed(() => this.canSendEmpty() || (this.agentNeedsWords() ? !!withoutAgents(this.draft()) || this.files().length > 0 : this.hasDraft()));
   protected readonly slashDismissed = signal(false);
   private readonly caret = signal(0);
   /** The text after `/` up to the caret, while the caret is in the first word of a draft that starts with `/`. */
@@ -283,13 +268,18 @@ export class MessageBoxComponent implements OnInit {
   protected readonly atHints: [string, string][] = [['↵', 'add'], ['⇥', 'look inside'], ['esc', 'close']];
   protected readonly atMenu = viewChild<CommandMenuComponent>('atMenu');
   protected readonly chips = computed(() => chipNames(this.files()));
-  protected readonly agentOf = chipAgent;
-  /** The agents among the chips, as they are now; one that was closed has no icon. */
-  protected readonly chipAgents = computed(() => Object.fromEntries(this.files().map((f) => [f, this.store.agentById(chipAgent(f)?.id ?? null)])));
   /** What agents did last: asked for only while the `@` list is open. */
   private readonly calls = signal<ServerCalls | null>(null);
 
-  private readonly field = viewChild<ElementRef<HTMLTextAreaElement>>('field');
+  private readonly field = viewChild<ElementRef<HTMLElement>>('field');
+  /** The text field, once its module is here; `draft` and `caret` are the truth either way. */
+  private readonly editor = signal<MessageEditor | null>(null);
+  protected readonly maxInput = MAX_INPUT_PX;
+  private readonly env = inject(EnvironmentInjector);
+  private readonly app = inject(ApplicationRef);
+  private wantsFocus = false;
+  /** The key whose text is in the field. */
+  private shownKey: string | null = null;
   /** Dictation into the box: where this session's text sits in the draft. */
   private readonly voice = inject(VoiceService);
   private voiceAt = 0;
@@ -299,6 +289,7 @@ export class MessageBoxComponent implements OnInit {
   private voiceDetached = false;
 
   constructor() {
+    this.initEditor();
     this.initVoice();
     this.watchAt();
     this.watchActions();
@@ -326,7 +317,6 @@ export class MessageBoxComponent implements OnInit {
 
   ngOnInit(): void {
     this.follow();
-    setTimeout(() => this.resize());
   }
 
   private follow(): void {
@@ -337,21 +327,96 @@ export class MessageBoxComponent implements OnInit {
       this.loadPreviews(files);
     }
     const text = this.drafts.get(key);
-    if (text === this.draft()) return;
+    if (key === this.shownKey && text === this.draft()) return;
+    this.shownKey = key;
+    const caret = Math.min(this.drafts.caret(key) ?? text.length, text.length);
     this.draft.set(text);
-    this.caret.set(text.length);
-    const el = this.element();
-    if (el) el.value = text;
-    this.resize();
+    this.caret.set(caret);
+    this.editor()?.reset(text, caret);
+  }
+
+  private initEditor(): void {
+    void loadMessageEditor();
+    effect(() => {
+      const el = this.field()?.nativeElement;
+      const module = editors();
+      if (!el || !module) return;
+      untracked(() => {
+        if (this.editor()) return;
+        this.editor.set(module.createMessageEditor(el, this.draft(), this.caret(), this.hooks));
+        // Asked for before it could be given, and nothing else took it since.
+        const at = document.activeElement;
+        if (this.wantsFocus && (!at || at === document.body || el.closest('hmx-message-box')?.contains(at))) this.focus();
+        this.wantsFocus = false;
+      });
+    });
+    effect(() => {
+      const editor = this.editor();
+      if (!editor) return;
+      const slash = this.menuShown();
+      const at = !slash && this.atShown();
+      const attributes = {
+        'aria-label': this.label(),
+        'aria-multiline': 'true',
+        'aria-expanded': String(slash || at),
+        'aria-controls': slash ? 'hmx-slash-list' : at ? 'hmx-at-list' : null,
+        'aria-activedescendant': slash ? (this.menu()?.activeDomId() ?? null) : at ? (this.atMenu()?.activeDomId() ?? null) : null,
+      };
+      untracked(() => editor.attributes(attributes));
+    });
+    effect(() => {
+      const editor = this.editor();
+      const text = this.placeholder();
+      untracked(() => editor?.placeholder(text));
+    });
+    this.destroyRef.onDestroy(() => this.editor()?.destroy());
+  }
+
+  private readonly hooks: EditorHooks = {
+    mount: (host, ref, name, selected, remove) => this.mountChip(host, ref, name, selected, remove),
+    change: (text, caret, byUser) => this.onChange(text, caret, byUser),
+    caret: (at) => {
+      this.caret.set(at);
+      this.drafts.setCaret(this.ownerKey(), at);
+    },
+    keydown: (e) => {
+      this.onKeydown(e);
+      return e.defaultPrevented;
+    },
+    paste: (e) => {
+      this.onPaste(e);
+      return e.defaultPrevented;
+    },
+  };
+
+  private mountChip(host: HTMLElement, ref: string, name: string, selected: boolean, remove: () => void): MentionView {
+    const chip = createComponent(MentionComponent, { hostElement: host, environmentInjector: this.env, elementInjector: this.injector });
+    chip.setInput('ref', ref);
+    chip.setInput('removable', true);
+    const update = (name: string, selected: boolean) => {
+      chip.setInput('name', name);
+      chip.setInput('selected', selected);
+      chip.changeDetectorRef.detectChanges();
+    };
+    chip.instance.removed.subscribe(remove);
+    this.app.attachView(chip.hostView);
+    update(name, selected);
+    return { update, destroy: () => chip.destroy() };
   }
 
   focus(): void {
-    this.element()?.focus({ preventScroll: true });
+    const editor = this.editor();
+    if (editor) editor.view.focus();
+    else this.wantsFocus = true;
+  }
+
+  protected onFieldDown(): void {
+    if (!this.editor()) this.wantsFocus = true;
   }
 
   /** The text field. */
-  element(): HTMLTextAreaElement | undefined {
-    return this.field()?.nativeElement;
+  element(): HTMLElement | undefined {
+    return this.editor()?.view.contentDOM;
   }
 
   /** What was in it is on its way. */
@@ -359,7 +424,10 @@ export class MessageBoxComponent implements OnInit {
     this.cutVoice();
     this.expanded.set(false);
     this.setFiles([]);
-    this.setDraft('');
+    this.draft.set('');
+    this.drafts.set(this.ownerKey(), '');
+    this.caret.set(0);
+    this.editor()?.reset('', 0);
   }
 
   /** A message that didn't go goes under what the box holds, so none is lost when several fail. */
@@ -374,9 +442,7 @@ export class MessageBoxComponent implements OnInit {
 
   /** Take the unsent message out of the box: the page is keeping it. */
   take(): { text: string; files: string[] } {
-    // The page keeps words and files; an agent's chat is only ever copied into a message.
-    const named = this.files().filter(chipAgent).map((f) => `@${baseName(f)}`);
-    const out = { text: [this.draft().trim(), named.join(' ')].filter(Boolean).join('\n\n'), files: this.files().filter((f) => !chipAgent(f)) };
+    const out = { text: this.draft().trim(), files: this.files() };
     this.clear();
     return out;
   }
@@ -385,17 +451,17 @@ export class MessageBoxComponent implements OnInit {
     this.sent.emit({ text: this.draft().trim(), files: this.files(), now });
   }
 
-  protected onInput(e: Event): void {
-    if (this.voicing && this.mineVoice()) {
+  private onChange(text: string, caret: number, byUser: boolean): void {
+    if (byUser && this.voicing && this.mineVoice()) {
       this.voiceDetached = true;
       this.voice.stop();
     }
-    const v = (e.target as HTMLTextAreaElement).value;
-    this.draft.set(v);
-    this.drafts.set(this.ownerKey(), v);
-    this.caret.set((e.target as HTMLTextAreaElement).selectionStart ?? v.length);
-    this.typed.emit();
-    this.resize();
+    const key = this.ownerKey();
+    this.draft.set(text);
+    this.caret.set(caret);
+    if (this.drafts.get(key) !== text) this.drafts.set(key, text);
+    this.drafts.setCaret(key, caret);
+    if (byUser) this.typed.emit();
   }
 
   protected onPick(id: string): void {
@@ -519,33 +585,18 @@ export class MessageBoxComponent implements OnInit {
   private applyVoice(text: string): void {
     if (!this.voicing) {
       this.engaged.emit();
-      const el = this.element();
-      this.voiceAt = Math.min(el?.selectionStart ?? this.draft().length, this.draft().length);
+      const from = this.editor()?.view.state.selection.main.from ?? this.caret();
+      this.voiceAt = Math.min(from, this.draft().length);
       this.voiceLen = 0;
       this.voicing = true;
     }
     const r = spliceDraft(this.draft(), this.voiceAt, this.voiceLen, text);
     this.voiceLen = r.len;
-    const end = this.voiceAt + r.len;
-    this.draft.set(r.draft);
-    this.drafts.set(this.ownerKey(), r.draft);
-    this.caret.set(end);
-    const el = this.element();
-    if (el) {
-      el.value = r.draft;
-      el.setSelectionRange(end, end);
-    }
-    this.resize();
+    this.setDraft(r.draft, this.voiceAt + r.len);
   }
 
   protected onKeyup(e: KeyboardEvent): void {
     if ((e.code === 'Space' || e.key === 'Alt') && this.mineVoice()) this.voice.release();
-    this.syncCaret();
-  }
-
-  protected syncCaret(): void {
-    const el = this.element();
-    if (el) this.caret.set(el.selectionStart ?? el.value.length);
   }
 
   /** Ask for the rows of the `@…` being typed; a late answer to older text is dropped. */
@@ -627,8 +678,7 @@ export class MessageBoxComponent implements OnInit {
     const at = this.at();
     const agent = id.startsWith('ag-') ? this.store.agentById(id.slice('ag-'.length)) : null;
     if (at && agent) {
-      this.setDraft(withoutAt(this.draft(), at), at.start);
-      this.attach([agentChip(agent)]);
+      this.mention(at, agentChip(agent));
       return;
     }
     const row = this.atRows()?.[Number(id.slice('at-'.length))];
@@ -641,21 +691,24 @@ export class MessageBoxComponent implements OnInit {
       this.focus();
       return;
     }
-    this.setDraft(withoutAt(draft, at), at.start);
-    this.attach([row.path]);
+    this.mention(at, row.path);
+  }
+
+  /** The mention's chip, where its `@…` is. */
+  private mention(at: AtQuery, ref: string): void {
+    this.engaged.emit();
+    this.editor()?.pick(at.start, at.end, ref);
+    this.focus();
   }
 
   /** Replace the draft (and its stored copy), caret at the end or at `caret`. */
   private setDraft(v: string, caret = v.length): void {
+    const key = this.ownerKey();
     this.draft.set(v);
-    this.drafts.set(this.ownerKey(), v);
+    this.drafts.set(key, v);
+    this.drafts.setCaret(key, caret);
     this.caret.set(caret);
-    const el = this.element();
-    if (el) {
-      el.value = v;
-      el.setSelectionRange(caret, caret);
-    }
-    this.resize();
+    this.editor()?.edit(v, caret);
   }
 
   /** A pasted image (a screenshot, an image copied in a browser) is saved and
@@ -735,15 +788,8 @@ export class MessageBoxComponent implements OnInit {
     setTimeout(() => this.resize());
   }
 
+  /** The field sizes itself; this has CodeMirror look at its new size. */
   resize(): void {
-    const el = this.element();
-    if (!el) return;
-    if (this.expanded()) {
-      // The expanded box sizes the text area; it scrolls inside.
-      el.style.height = '';
-      return;
-    }
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_PX)}px`;
+    this.editor()?.view.requestMeasure();
   }
 }

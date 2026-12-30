@@ -1,10 +1,10 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, DestroyRef, Injector, afterNextRender, computed, effect, inject, input, linkedSignal, output, signal, untracked, viewChild } from '@angular/core';
-import { chipAgent } from '../at-agents';
 import { AgentDto, HmuxApi, TicketDto } from '../api.service';
 import { ChatFooterComponent, openedWith } from '../chat-footer.component';
 import { ChatDrafts, ChatPaneComponent } from '../chat-pane.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
+import { agentLinks, mentionsIn, sendable, withoutAgents } from '../mentions';
 import { MessageBoxComponent } from '../message-box.component';
 import { WorkspaceStore } from '../workspace-store';
 import { BoardService } from './board.service';
@@ -409,7 +409,7 @@ export class BacklogPageComponent {
   protected async plan(message: string, files: string[]): Promise<void> {
     const s = this.session();
     const words = this.hasText();
-    if (this.opening() || (!words && !message && files.every((f) => chipAgent(f)))) return;
+    if (this.opening() || (!words && !withoutAgents(message) && !files.length)) return;
     const ws = this.workspaceId();
     const key = this.boxKey();
     const wasBrief = s.id() === null && !words;
@@ -419,29 +419,41 @@ export class BacklogPageComponent {
     this.error.set('');
     this.queued.set('');
     // Only what went: the owner may be typing the next thing already.
-    const sent = (gone: string[]): void => {
+    const sent = (text: string, gone: string[]): void => {
       const now = this.drafts.get(key).trim();
-      this.drafts.set(key, now.startsWith(message) ? now.slice(message.length).trimStart() : now);
+      this.drafts.set(key, now.startsWith(text) ? now.slice(text.length).trimStart() : now);
       this.drafts.setFiles(key, this.drafts.files(key).filter((f) => !gone.includes(f)));
     };
+    const agents = agentLinks(message);
     try {
       const id = await s.createForPlan(message, files);
       if (wasBrief) {
         this.stopgap.set(s.text().title);
+        sent(message, files);
         // The agents stay until Claude is there to get them.
-        sent(files.filter((f) => !chipAgent(f)));
+        if (agents) this.drafts.set(key, [agents, this.drafts.get(key)].filter(Boolean).join(' '));
       }
       // Nothing to say but files and agents: Claude gets them with the ticket, not after its first turn.
-      const text = wasBrief ? '' : message;
-      const rest = wasBrief ? files.filter((f) => chipAgent(f)) : files;
-      const first = text ? null : await this.copies({ workspaceId: ws }, rest).catch(() => null);
-      const extra = { ...this.picks(), ...(first?.files.length ? { files: first.files } : {}) };
+      const text = wasBrief || !withoutAgents(message) ? '' : message;
+      const extras = wasBrief ? [] : files;
+      const first = text
+        ? null
+        : await this.copied({ workspaceId: ws }, agents)
+            .then((c) => [...extras, ...new Set(mentionsIn(c.text).map((m) => m.ref))])
+            .catch(() => null);
+      const extra = { ...this.picks(), ...(first?.length ? { files: first } : {}) };
       const planner = await (Object.keys(extra).length ? this.api.ticketPlanOpen(ws, id, extra) : this.api.ticketPlanOpen(ws, id));
       openedWith(planner, this.held());
       if (text) {
-        await this.copies({ agentId: planner }, rest).then(({ files: real, mentions = [] }) => (mentions.length ? this.api.acpPrompt(planner, text, real, mentions) : this.api.acpPrompt(planner, text, real))).catch(() => this.leave(planner, text, rest));
-      } else if (!first) this.leave(planner, '', rest);
-      if (text || rest.length) sent(files);
+        await this.copied({ agentId: planner }, text)
+          .then((m) => {
+            const all = [...files, ...m.images.filter((i) => !files.includes(i))];
+            return m.mentions.length ? this.api.acpPrompt(planner, m.text, all, m.mentions) : this.api.acpPrompt(planner, m.text, all);
+          })
+          .catch(() => this.leave(planner, text, files));
+      } else if (!first) this.leave(planner, agents, extras);
+      if (!wasBrief) sent(message, files);
+      else sent(agents, []);
       // What was typed while Claude started goes on in the chat box, which takes over now.
       this.drafts.set(planner, [this.drafts.get(planner), this.drafts.get(key)].filter(Boolean).join('\n\n'));
       this.drafts.setFiles(planner, [...this.drafts.files(planner), ...this.drafts.files(key)]);
@@ -461,19 +473,14 @@ export class BacklogPageComponent {
     this.drafts.setFiles(planner, files);
   }
 
-  /** The files to send for these chips, each agent as a copy of its chat. */
-  private async copies(to: { agentId: string } | { workspaceId: string }, chips: string[]): Promise<{ files: string[]; mentions?: string[] }> {
-    const files: string[] = [];
-    const mentions: string[] = [];
-    for (const f of chips) {
-      const a = chipAgent(f);
-      if (a) mentions.push(a.id);
-      files.push(!a ? f : await this.api.chatCopy(to, a.id, a.name).catch((e: unknown) => {
-        this.error.set(`Couldn’t read ${a.name}’s chat`);
+  /** The message with each agent it mentions copied as its chat is now. */
+  private copied(to: { agentId: string } | { workspaceId: string }, text: string) {
+    return sendable(text, (id, name) =>
+      this.api.chatCopy(to, id, name).catch((e: unknown) => {
+        this.error.set(`Couldn’t read ${name}’s chat`);
         throw e;
-      }));
-    }
-    return { files, ...(mentions.length ? { mentions } : {}) };
+      }),
+    );
   }
 
   protected tryAgain(): void {

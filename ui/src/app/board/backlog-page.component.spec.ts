@@ -1,3 +1,5 @@
+import { loadMessageEditor } from '../message-box.component';
+import { boxField } from '../message-box.testing';
 import { Component, input, output, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
@@ -107,7 +109,13 @@ async function setup(opts: Opts = {}) {
   await settle();
   const button = (name: string) => [...el.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name) as HTMLButtonElement;
   const field = (name: string) => el.querySelector(`textarea[aria-label="${name}"]`) as HTMLTextAreaElement;
+  const msg = () => boxField(el);
   const write = (name: string, v: string) => {
+    if (name === 'Message Claude') {
+      msg().el.focus();
+      msg().type(v);
+      return;
+    }
     field(name).focus();
     field(name).value = v;
     field(name).dispatchEvent(new Event('input'));
@@ -126,10 +134,13 @@ async function setup(opts: Opts = {}) {
     button(name).click();
     await settle();
   };
-  return { f, el, api, tabs, calls, settle, button, click, field, write, chat, cmdEnter, line, status, show, view, setAgents };
+  return { f, el, api, tabs, calls, settle, button, click, field, msg, write, chat, cmdEnter, line, status, show, view, setAgents };
 }
 
+const BOARD = '[@Board](agent:a1/Board)';
+
 describe('BacklogPageComponent', () => {
+  beforeAll(() => loadMessageEditor());
   beforeEach(() => clearStartPicks());
   afterEach(() => {
     document.body.replaceChildren();
@@ -137,7 +148,7 @@ describe('BacklogPageComponent', () => {
   });
 
   it('a blank page asks what needs to happen, with the caret in Claude’s box', async () => {
-    const { status, button, field, el, view } = await setup({ t: null });
+    const { msg, status, button, field, el, view } = await setup({ t: null });
     expect(view()).toBe('start');
     expect(status()).toBe('New ticket');
     expect(el.querySelector('h1')!.textContent).toBe('What needs to happen?');
@@ -147,18 +158,18 @@ describe('BacklogPageComponent', () => {
     expect(button('More')).toBeUndefined();
     expect(button('Write it myself')).toBeDefined();
     expect(field('Title')).toBeNull();
-    expect(document.activeElement).toBe(field('Message Claude'));
+    expect(document.activeElement).toBe(msg().el);
   });
 
   it('Write it myself: the title has the caret, and what was said is the detail', async () => {
-    const { write, click, field, view, settle } = await setup({ t: null });
+    const { msg, write, click, field, view, settle } = await setup({ t: null });
     write('Message Claude', 'snooze a toast');
     await settle();
     await click('Write it myself');
     expect(view()).toBe('ticket');
     expect(document.activeElement).toBe(field('Title'));
     expect(field('Detail').value).toBe('snooze a toast');
-    expect(field('Message Claude').value).toBe('');
+    expect(msg().value).toBe('');
   });
 
   it('names a sub-task T-<epic>.<n> in its header', async () => {
@@ -330,13 +341,13 @@ describe('BacklogPageComponent', () => {
 
   it('Claude that cannot start keeps the message and can be tried again', async () => {
     const ticketPlanOpen = vi.fn().mockRejectedValueOnce(new Error('x')).mockResolvedValue('pl1');
-    const { write, button, settle, line, field, api, chat } = await setup({ api: { ticketPlanOpen } });
+    const { msg, write, button, settle, line, field, api, chat } = await setup({ api: { ticketPlanOpen } });
     write('Message Claude', 'keep it small');
     await settle();
     button('Send').click();
     await settle();
     expect(line()).toContain('Claude couldn’t start. Your ticket is saved.');
-    expect(field('Message Claude').value).toBe('keep it small');
+    expect(msg().value).toBe('keep it small');
     button('Try again').click();
     await settle();
     expect(api.acpPrompt).toHaveBeenCalledExactlyOnceWith('pl1', 'keep it small', []);
@@ -646,21 +657,21 @@ describe('BacklogPageComponent', () => {
   });
 
   it('a page saved mid-sentence keeps Claude’s box as it is', async () => {
-    const { f, click, write, field, settle, show, el, tabs } = await setup({ t: null });
+    const { msg, f, click, write, field, settle, show, el, tabs } = await setup({ t: null });
     await click('Write it myself');
     write('Title', 'Snooze a toast');
     write('Message Claude', 'and keep it small');
     TestBed.inject(ChatDrafts).setFiles(tabs.keyOf('w', 0), ['/r/x.ts']);
     await settle();
-    const box = field('Message Claude');
-    box.setSelectionRange(3, 3);
+    const box = msg().el;
+    msg().select(3);
     await new Promise((r) => setTimeout(r, AUTOSAVE_MS + 50));
     f.componentRef.setInput('ticketId', 42);
     await settle();
     await show(ticket({ id: 42, title: 'Snooze a toast' }));
-    expect(field('Message Claude')).toBe(box);
+    expect(msg().el).toBe(box);
     expect(document.activeElement).toBe(box);
-    expect([box.value, box.selectionStart]).toEqual(['and keep it small', 3]);
+    expect([msg().value, msg().caret]).toEqual(['and keep it small', 3]);
     expect(el.querySelectorAll('.file').length).toBe(1);
   });
 
@@ -679,11 +690,11 @@ describe('BacklogPageComponent', () => {
   });
 
   it('an agent in the first message goes to the planner, not into the ticket', async () => {
-    const { write, click, api, settle, calls } = await setup({ t: null, before: attach(['agent:a1/Board']) });
-    write('Message Claude', 'Work on this');
+    const { write, click, api, settle, calls } = await setup({ t: null });
+    write('Message Claude', `Work on this ${BOARD}`);
     await settle();
     await click('Send');
-    expect(api.ticketCreate.mock.calls[0][2]).toBe('Work on this');
+    expect(api.ticketCreate.mock.calls[0][2]).toBe('Work on this @Board');
     // Part of Claude's first turn, not queued after it.
     expect(calls).toEqual(['create', 'copy', 'planOpen']);
     expect(api.chatCopy).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'w' }, 'a1', 'Board');
@@ -692,33 +703,37 @@ describe('BacklogPageComponent', () => {
   });
 
   it('an agent alone is not a ticket; with words on the page it can go', async () => {
-    const a = await setup({ t: null, before: attach(['agent:a1/Board']) });
+    const a = await setup({ t: null });
+    a.write('Message Claude', BOARD);
+    await a.settle();
     expect(a.button('Send').disabled).toBe(true);
-    a.field('Message Claude').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    a.msg().el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await a.settle();
     expect(a.calls).toEqual([]);
     expect(a.view()).toBe('start');
     TestBed.resetTestingModule();
-    const b = await setup({ before: attach(['agent:a1/Board'], 7) });
+    const b = await setup();
+    b.write('Message Claude', BOARD);
+    await b.settle();
     expect(b.button('Send').disabled).toBe(false);
   });
 
   it('on a ticket with words, message, files and agents go to the planner in one', async () => {
-    const { write, click, api, settle } = await setup({ before: attach(['/r/x.ts', 'agent:a1/Board', '/a.png'], 7) });
-    write('Message Claude', 'Look');
+    const { write, click, api, settle } = await setup({ before: attach(['/a.png'], 7) });
+    write('Message Claude', `Look at [@x.ts](file:///r/x.ts) with ${BOARD} soon`);
     await settle();
     await click('Send');
-    expect(api.acpPrompt).toHaveBeenCalledExactlyOnceWith('pl1', 'Look', ['/r/x.ts', '/copy', '/a.png'], ['a1']);
+    expect(api.acpPrompt).toHaveBeenCalledExactlyOnceWith('pl1', 'Look at [@x.ts](file:///r/x.ts) with [@copy](file:///copy) soon', ['/a.png'], ['a1']);
     expect(api.ticketUpdate).not.toHaveBeenCalled();
   });
 
   it('an agent whose chat cannot be read waits in the planner’s box, and the page says why', async () => {
-    const { write, click, settle, line, chat } = await setup({ t: null, before: attach(['agent:a1/Board']), api: { chatCopy: vi.fn().mockRejectedValue(new Error('x')) } });
-    write('Message Claude', 'Work on this');
+    const { write, click, settle, line, chat } = await setup({ t: null, api: { chatCopy: vi.fn().mockRejectedValue(new Error('x')) } });
+    write('Message Claude', `Work on this ${BOARD}`);
     await settle();
     await click('Send');
     expect(chat()).toBeDefined();
-    expect(TestBed.inject(ChatDrafts).files('pl1')).toEqual(['agent:a1/Board']);
+    expect(TestBed.inject(ChatDrafts).get('pl1')).toBe(BOARD);
     expect(line()).toContain('Couldn’t read Board’s chat');
     chat()!.sent.emit();
     await settle();
@@ -727,8 +742,8 @@ describe('BacklogPageComponent', () => {
 
   it('an agent is still there to send when Claude could not start the first time', async () => {
     const ticketPlanOpen = vi.fn().mockRejectedValueOnce(new Error('x')).mockResolvedValue('pl1');
-    const { write, click, settle, api } = await setup({ t: null, before: attach(['agent:a1/Board']), api: { ticketPlanOpen } });
-    write('Message Claude', 'Work on this');
+    const { write, click, settle, api } = await setup({ t: null, api: { ticketPlanOpen } });
+    write('Message Claude', `Work on this ${BOARD}`);
     await settle();
     await click('Send');
     await click('Try again');
@@ -736,12 +751,21 @@ describe('BacklogPageComponent', () => {
     expect(api.acpPrompt).not.toHaveBeenCalled();
   });
 
-  it('Write it myself keeps a file by its path and an agent by its name', async () => {
-    const { write, click, settle, field } = await setup({ t: null, before: attach(['/r/x.ts', 'agent:a1/Board']) });
-    write('Message Claude', 'Work on this');
+  it('Write it myself keeps a file by its path and an agent by its name, where they were', async () => {
+    const { write, click, settle, field } = await setup({ t: null, before: attach(['/r/x.ts']) });
+    write('Message Claude', `Work on this ${BOARD}`);
     await settle();
     await click('Write it myself');
-    expect(field('Detail').value).toBe('Work on this\n\n@Board\n\n/r/x.ts');
+    expect(field('Detail').value).toBe('Work on this @Board\n\n/r/x.ts');
+  });
+
+  it('mentions stay where they were: in the new ticket’s words, the agent’s copy with Claude', async () => {
+    const { write, click, api, settle } = await setup({ t: null });
+    write('Message Claude', `Work on [@x.ts](file:///r/x.ts) with ${BOARD} soon`);
+    await settle();
+    await click('Send');
+    expect(api.ticketCreate.mock.calls[0][2]).toBe('Work on /r/x.ts with @Board soon');
+    expect(api.ticketPlanOpen).toHaveBeenCalledExactlyOnceWith('w', 42, { files: ['/copy'] });
   });
 
   it('a dictated first message does not come back once it is sent', async () => {
@@ -813,7 +837,8 @@ describe('BacklogPageComponent', () => {
   });
 
   it('an agent and a screenshot on a blank page are not enough to send', async () => {
-    const { f, button, settle } = await setup({ t: null, before: attach(['agent:a1/Board']) });
+    const { f, button, write, settle } = await setup({ t: null });
+    write('Message Claude', BOARD);
     (f.componentInstance as unknown as { session(): { setScreenshots(p: string[]): void } }).session().setScreenshots(['/a.png']);
     await settle();
     expect(button('Send').disabled).toBe(true);
