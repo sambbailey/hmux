@@ -24,6 +24,8 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
     triggerList: vi.fn(async () => triggers()),
     boardState: vi.fn(async () => b),
     ticketStops: vi.fn(async () => [] as unknown[]),
+    ticketProofChecks: vi.fn(async () => [] as unknown[]),
+    boardConfigGet: vi.fn(async () => ({ effective: {} as Record<string, unknown>, overridden: [] })),
     ticketCreate: vi.fn(async () => ticket(9, 'backlog')),
     ticketReorder: vi.fn(async () => {}),
     ticketMove: vi.fn(async () => {}),
@@ -753,5 +755,26 @@ describe('BoardComponent stops', () => {
     seg[0].click();
     fixture.detectChanges();
     expect(el.querySelector('.cols')).not.toBeNull();
+  });
+
+  it('offers To check while Proof is on or something is waiting, with the number', async () => {
+    const labels = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>('.view-seg button')].map((b) => b.textContent!.trim());
+    const views = async (over: Record<string, unknown>) => {
+      TestBed.resetTestingModule();
+      const s = await setup(board([ticket(4, 'done')]), over);
+      await new Promise((r) => setTimeout(r));
+      s.fixture.detectChanges();
+      return s;
+    };
+    expect(labels((await views({})).el)).toEqual(['Board', 'Stops']);
+    const on = vi.fn(async () => ({ effective: { proof_enabled: true }, overridden: [] }));
+    expect(labels((await views({ boardConfigGet: on })).el)).toEqual(['Board', 'Stops', 'To check']);
+    const one = { proofId: 1, index: 0, ticketId: 4, title: 'x', text: 'Feels smooth', result: 'needs_you', saw: 's', endedMs: 0, deleted: false };
+    const { el, fixture } = await views({ ticketProofChecks: vi.fn(async () => [one]) });
+    expect(labels(el)).toEqual(['Board', 'Stops', 'To check · 1']);
+    el.querySelectorAll<HTMLButtonElement>('.view-seg button')[2].click();
+    fixture.detectChanges();
+    expect(el.querySelector('.cols')).toBeNull();
+    expect(el.querySelector('hmx-proof-checks-view')!.textContent).toContain('Feels smooth');
   });
 });
