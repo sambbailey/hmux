@@ -124,6 +124,9 @@ import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } 
 import { DEFAULT_SETTINGS, validateSettings } from './settings';
 import { DEFAULT_MODEL, modelByValue, type ModelChoice } from './model';
 
+/** A sample: the real line is built by the server from its must-ask list. */
+const MUST_ASK_NOTE = 'Must-ask questions always come to you.';
+
 type Unlisten = () => void;
 type Api = Pick<HmuxApi, keyof HmuxApi>;
 
@@ -1998,11 +2001,11 @@ export class MockHmuxApi implements Api {
   }
   private boardConfig: Record<string, unknown> = { auto_start: true, max_concurrent: 2, agents_decide_up_to: 6, columns: ['Backlog', 'In Progress', 'Review', 'Done'] };
   async boardConfigGet(_workspaceId?: string): Promise<BoardConfigDto> {
-    return { effective: { ...this.boardConfig }, overridden: [] };
+    return { effective: { ...this.boardConfig }, overridden: [], mustAskNote: MUST_ASK_NOTE };
   }
   async boardConfigSet(_workspaceId: string | undefined, partial: Record<string, unknown>): Promise<BoardConfigDto> {
     Object.assign(this.boardConfig, partial);
-    return { effective: { ...this.boardConfig }, overridden: Object.keys(partial) };
+    return { effective: { ...this.boardConfig }, overridden: Object.keys(partial), mustAskNote: MUST_ASK_NOTE };
   }
   onBoardChanged(cb: (e: BoardChangedEvent) => void): Promise<Unlisten> {
     return this.on('board-changed', cb);

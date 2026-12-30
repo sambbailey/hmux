@@ -1165,6 +1165,8 @@ export interface BoardConfigDto {
   effective: Record<string, unknown>;
   /** Keys set at this level (the rest are inherited). */
   overridden: string[];
+  /** Which questions always come to the owner. Absent from an older server. */
+  mustAskNote?: string;
 }
 /** Rejection payload of `board_config_set`. */
 export interface BoardConfigErrors {

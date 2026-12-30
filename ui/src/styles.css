@@ -988,9 +988,9 @@ body {
 .hmx-seg > button:disabled { opacity: 0.4; }
 @media (prefers-reduced-motion: reduce) { .hmx-seg > button { transition: none; } }
 
-/* Level slider (hmx-level-slider): .hmx-seg's box and picked pill, 0 to 9; the pill
+/* Level slider (hmx-level-slider): .hmx-seg's box and picked pill, 0 to 10; the pill
    slides to --n. The native range under it takes the keyboard, never the pointer. */
-.hmx-level { position: relative; display: grid; grid-template-columns: repeat(10, 28px); padding: 2px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--border); touch-action: none; user-select: none; -webkit-user-select: none; }
+.hmx-level { position: relative; display: grid; grid-template-columns: repeat(11, 28px); padding: 2px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--border); touch-action: none; user-select: none; -webkit-user-select: none; }
 .hmx-level > i { position: absolute; top: 2px; left: 2px; width: 28px; height: 24px; border-radius: 5px; background: var(--selected); box-shadow: inset 0 0 0 1px var(--border); transform: translateX(calc(var(--n) * 28px)); transition: transform 140ms var(--ease); }
 .hmx-level > span { position: relative; display: grid; place-items: center; height: 24px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; transition: color 120ms var(--ease); }
 .hmx-level > span.in { color: var(--text-2); }
