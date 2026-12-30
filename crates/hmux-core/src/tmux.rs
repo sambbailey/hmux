@@ -1183,23 +1183,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("slow-tmux");
-        std::fs::write(
-            &bin,
-            "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nexec sleep 5\n",
-        )
-        .unwrap();
+        std::fs::write(&bin, "#!/bin/sh\nexec sleep 5\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // A process another test forks just now may hold the script's write
-        // handle until it execs, and running it meanwhile fails with "Text
-        // file busy". Once it has run, nothing holds the handle any more.
-        for _ in 0..200 {
-            match Command::new(&bin).arg("--probe").status() {
-                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                _ => break,
-            }
-        }
         let mut t = Tmux::with_bin("hmux-test-timeout", dir.path().join("conf"), bin);
         t.set_timeout(Duration::from_millis(200));
         let start = Instant::now();
