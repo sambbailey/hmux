@@ -9,9 +9,8 @@ if [ -z "${HMUX_CHECKS_QUEUED:-}" ]; then
   exec "$(dirname "$0")/full-run.sh" "$0" "$@"
 fi
 
-# Low priority, nice 15 at most: a caller already niced adds to it, and close
-# to 20 zsh can't lower a background job further and says so in its output
-# (two hmux-hook tests read that output).
+# Low priority, nice 15 at most: a caller already niced adds to it, and at 20
+# the tests' own processes barely run.
 if [ -z "${HMUX_CHECKS_NICED:-}" ]; then
   now=$(ps -o ni= -p $$ | tr -d ' ')
   export HMUX_CHECKS_NICED=1

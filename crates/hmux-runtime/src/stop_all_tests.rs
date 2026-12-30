@@ -23,6 +23,7 @@ use crate::tickets::trigger::{Schedule, TriggerInput};
 use crate::tickets::{
     config, CreatedBy, NewTicket, PlanChange, PlanStep, StepStatus, Ticket, TicketKind, TicketState,
 };
+use crate::tmux_recovery::tests::kill_and_wait;
 use crate::{api, boot, tmux_recovery};
 
 struct NoNotify;
@@ -494,7 +495,7 @@ fn a_tmux_death_half_way_revives_nothing() {
     let sent = lock(&w.prompts).len();
     h.killed();
     write_half_way(&w);
-    w.tmux.kill_server().unwrap();
+    kill_and_wait(&w.tmux);
 
     let h = start(&w);
     settle();
@@ -630,7 +631,7 @@ fn without_a_mark_nothing_changes() {
     tmux_recovery::tick(&h);
     h.owe(&lead, "a report");
     h.killed();
-    w.tmux.kill_server().unwrap();
+    kill_and_wait(&w.tmux);
 
     let h = start(&w);
     assert!(!h.state.quiet());
