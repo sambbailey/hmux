@@ -4310,6 +4310,8 @@ fn limit_tick_is_quiet_when_nothing_changed() {
     assert_eq!(e.host.calls().len(), before);
 }
 
+#[path = "proof_agent_tests.rs"]
+mod proof_agent_tests;
 #[path = "trigger_tests.rs"]
 mod trigger_tests;
 

@@ -473,6 +473,18 @@ pub trait TicketTools: Send + Sync {
     fn reviewer_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
         Vec::new()
     }
+    /// True when this agent is the read-only Proof agent of a ticket.
+    fn is_proof_agent(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// Run one `proof_*` tool for Proof tab `agent_id`.
+    fn proof_call(&self, _agent_id: &str, _tool: &str, _args: &Value) -> Result<String, String> {
+        Err("proof tools are not available here".into())
+    }
+    /// The tool patterns a Proof tab may use without a card.
+    fn proof_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// True when this agent is a ticket's merger tab.
     fn is_merger_agent(&self, _agent_id: &str) -> bool {
         false

@@ -97,6 +97,8 @@ pub(super) struct Inner {
     /// Epics whose reset cascade is running. Their sub-tasks do not start
     /// meanwhile, so the cascade needs no lock held across host calls.
     pub(super) resetting: Mutex<HashSet<(String, u32)>>,
+    /// Live Proof agents by (project, ticket).
+    pub(super) proofs: Mutex<HashMap<(String, u32), Arc<super::proof_agent::Session>>>,
     /// Same for reviewer slots (`schedule_reviewers`).
     pub(super) rsched: Mutex<()>,
     /// Chat tabs' asking board tools waiting for the owner (see `board_tools`).
@@ -225,6 +227,7 @@ impl TicketEngine {
                 queued: Default::default(),
                 plan_seen: Mutex::new(HashMap::new()),
                 resetting: Mutex::new(HashSet::new()),
+                proofs: Mutex::default(),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),
                 #[cfg(test)]
@@ -935,6 +938,7 @@ impl TicketEngine {
 
     pub(super) fn after(&self, project: &str) {
         self.schedule_reviewers(project);
+        self.schedule_proofs(project);
         self.schedule_inner(project);
         self.host().board_changed(project);
     }
@@ -1143,7 +1147,10 @@ impl TicketEngine {
             Ok(None) => {
                 return match self.with_db(|db| db.merge_of_agent(agent_id)) {
                     Ok(Some(_)) => self.on_merger_event(agent_id, ev),
-                    _ => self.on_reviewer_event(agent_id, ev),
+                    _ => match self.with_db(|db| db.run_by_proof_agent(agent_id)) {
+                        Ok(Some(run)) => self.on_proof_event(&run, agent_id, ev),
+                        _ => self.on_reviewer_event(agent_id, ev),
+                    },
                 };
             }
             Err(e) => {

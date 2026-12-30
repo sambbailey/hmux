@@ -317,6 +317,13 @@ impl AcpRuntime {
         }
         if let Some(t) = self
             .ticket_tools()
+            .filter(|t| self.parent_of(agent_id).is_none() && t.is_proof_agent(agent_id))
+        {
+            // Read-only too: hmux runs its scripts.
+            return reviewer_meta(sources, t.proof_allowed_tools(agent_id));
+        }
+        if let Some(t) = self
+            .ticket_tools()
             .filter(|t| self.parent_of(agent_id).is_none() && t.is_planner_agent(agent_id))
         {
             // Read-only like a reviewer: it changes only its ticket, through hmux.
@@ -547,6 +554,9 @@ impl AcpRuntime {
                 } else if t.is_merger_agent(agent_id) {
                     f.clear();
                     f.push("merger");
+                } else if t.is_proof_agent(agent_id) {
+                    f.clear();
+                    f.push("proof");
                 } else if t.is_reviewer_agent(agent_id) {
                     f.clear();
                     f.push("review");

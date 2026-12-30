@@ -386,6 +386,68 @@ fn merge_tools() -> Vec<Value> {
     ]
 }
 
+fn proof_tools() -> Vec<Value> {
+    let text = json!({"type": "string"});
+    let object = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
+    let strings = |names: &[&str], required: &[&str]| {
+        let props: serde_json::Map<String, Value> = names
+            .iter()
+            .map(|n| (n.to_string(), text.clone()))
+            .collect();
+        object(Value::Object(props), required)
+    };
+    let list = |item: Value| json!({"type": "array", "items": item});
+    let kind = json!({"type": "string", "enum": ["browser", "command"]});
+    let body = json!({"type": "string", "description": "A browser script's async function body, or a shell command."});
+    let criterion = object(
+        json!({
+            "text": text,
+            "ownReading": {"type": "boolean", "description": "Taken from the description: the ticket lists no criteria."},
+            "result": {"type": "string", "enum": ["proved", "failed", "needs_mac", "needs_you"]},
+            "saw": {"type": "string", "description": "What you saw."},
+            "expected": {"type": "string", "description": "What you expected, when it failed."},
+            "script": {"type": "string", "description": "The id of the script that shows it."},
+            "keeps": {"type": "boolean", "description": "The criterion is that something stays the same."}
+        }),
+        &["text", "result"],
+    );
+    let script = object(
+        json!({"id": text, "kind": kind, "body": body}),
+        &["id", "kind", "body"],
+    );
+    let breaking = ["behaviour", "patch", "testCommand", "testName", "failLine"];
+    let style = ["screen", "issue", "rule"];
+    vec![
+        json!({
+            "name": "proof_start",
+            "description": "Build the ticket's version and start it. Returns its URL, or the log when it could not. Takes a while.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "proof_try",
+            "description": "Run one script against the running app. Returns whether it passed, its output, console errors and picture paths.",
+            "inputSchema": object(json!({"kind": kind, "body": body}), &["kind", "body"])
+        }),
+        json!({
+            "name": "proof_submit",
+            "description": "Hand in your scripts and judgements, once, as your last action. hmux runs the scripts itself; only that run counts.",
+            "inputSchema": object(
+                json!({
+                    "criteria": list(criterion),
+                    "scripts": list(script),
+                    "screens": list(strings(&["file", "screen", "reason"], &["file"])),
+                    "breaks": list(strings(&breaking, &breaking)),
+                    "breaksLeftOut": list(text.clone()),
+                    "weakened": list(strings(&["item", "reason"], &["item", "reason"])),
+                    "styleIssues": list(strings(&style, &style)),
+                    "nothingToRun": {"type": "string", "description": "Only when the app is unchanged: why there is nothing to run."}
+                }),
+                &["criteria", "scripts"],
+            )
+        }),
+    ]
+}
+
 fn review_tools() -> Vec<Value> {
     vec![
         json!({
@@ -647,6 +709,10 @@ pub fn tools_for(role: &str, features: &str) -> Value {
         let mut tools = merge_tools();
         tools.push(ask_agent_tool());
         return Value::Array(tools);
+    }
+    if has("proof") {
+        // The Proof agent is read-only too, and only these three reach hmux.
+        return Value::Array(proof_tools());
     }
     if has("review") {
         // A reviewer is read-only: no subagents, no tickets, no board.
@@ -1378,6 +1444,22 @@ mod tests {
             t.iter().find(|t| t["name"] == "epic_overview").unwrap()["inputSchema"]["required"],
             Value::Null
         );
+    }
+
+    #[test]
+    fn proof_feature_lists_only_the_three_proof_tools() {
+        let want = ["proof_start", "proof_try", "proof_submit"];
+        assert_eq!(names(&listed("lead", "proof")), want);
+        // A Proof agent never gets more, whatever else is switched on.
+        assert_eq!(
+            names(&listed("lead", "proof,tickets,board,teams,epic")),
+            want
+        );
+        for role in ["teammate", "tab"] {
+            assert!(!names(&listed(role, "proof"))
+                .iter()
+                .any(|n| n.starts_with("proof_")));
+        }
     }
 
     #[test]
