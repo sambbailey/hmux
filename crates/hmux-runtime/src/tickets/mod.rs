@@ -338,6 +338,15 @@ pub struct Run {
     /// Follow-up tickets this run's reviews have raised.
     #[serde(default)]
     pub review_raised: u32,
+    /// Tab id of the live Proof agent, while the ticket is `proving`.
+    #[serde(default)]
+    pub proof_agent_id: Option<String>,
+    /// Times Proof sent this run back to its agent.
+    #[serde(default)]
+    pub proof_rounds: u32,
+    /// The commit that passed Proof: with Proof on, the only one a merge may land.
+    #[serde(default)]
+    pub proved_sha: Option<String>,
     /// Merge-conflict hand-offs to the lead in this run (epic sub-tasks).
     #[serde(default)]
     pub conflict_attempts: u32,

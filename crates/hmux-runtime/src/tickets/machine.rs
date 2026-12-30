@@ -63,6 +63,9 @@ impl ConflictWith {
     }
 }
 
+/// hmux is proving the ticket in Review (not busy: the owner may act).
+pub const SUB_PROVING: &str = "proving";
+
 /// A reviewer agent is reviewing the ticket in Review.
 pub const SUB_REVIEWING: &str = "reviewing";
 /// A sub-task passed review (or was approved) and waits for the lead's merge.
@@ -1523,6 +1526,9 @@ mod tests {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            proof_agent_id: None,
+            proof_rounds: 0,
+            proved_sha: None,
         }
     }
 

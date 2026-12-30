@@ -39,6 +39,16 @@ pub struct Criterion {
     pub looked_ms: Option<u64>,
 }
 
+impl Criterion {
+    /// Only a Mac or the owner can tell, and the owner hasn't looked yet.
+    pub fn waits_for_a_look(&self) -> bool {
+        matches!(
+            self.result,
+            CriterionResult::NeedsMac | CriterionResult::NeedsYou
+        ) && self.looked_ms.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleGroup {

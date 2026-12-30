@@ -677,6 +677,9 @@ impl TicketEngine {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            proof_agent_id: None,
+            proof_rounds: 0,
+            proved_sha: None,
         };
         // The ticket may have been reset (or otherwise moved) while we were
         // busy. Check and insert under one lock so a reset either sees the run

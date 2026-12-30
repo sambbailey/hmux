@@ -2251,6 +2251,9 @@ fn reconcile_skips_ticket_started_concurrently() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        proof_agent_id: None,
+        proof_rounds: 0,
+        proved_sha: None,
     };
     e.eng.with_db(|db| db.insert_run(&run)).unwrap();
     drop(guard);
