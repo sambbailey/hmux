@@ -108,6 +108,12 @@ describe('find in a transcript', () => {
     expect(painted('hmx-find')).toHaveLength(2);
   });
 
+  it('finds words after a mention chip', () => {
+    const t = setup([{ type: 'prompt', text: 'ask [@a.ts](file:///r/a.ts), now' }]);
+    t.find('now');
+    expect(painted('hmx-find-on')).toEqual(['now']);
+  });
+
   it("leaves another pane's highlights alone", () => {
     const a = setup([{ type: 'text', text: 'needle' }]);
     const b = setup([{ type: 'text', text: 'needle' }]);

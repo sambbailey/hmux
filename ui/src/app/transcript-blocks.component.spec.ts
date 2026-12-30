@@ -31,6 +31,18 @@ describe('TranscriptBlocksComponent markdown', () => {
     expect(block.querySelector('h2')!.textContent).toBe('Doing this');
   });
 
+  it('draws a mention as a chip at its place, and an old prompt as typed', () => {
+    const { el } = setup([
+      { type: 'prompt', text: 'ask [@Fix board](file:///d/chats/1760000000000000000/Fix%20board) now' },
+      { type: 'prompt', text: 'do as\n\n@Fix board' },
+    ]);
+    const [a, b] = [...el.querySelectorAll('.prompt-text')];
+    expect(a.querySelectorAll('.hmx-mention').length).toBe(1);
+    expect(a.textContent).toBe('ask Fix board now');
+    expect(b.querySelector('.hmx-mention')).toBeNull();
+    expect(b.textContent).toBe('do as\n\n@Fix board');
+  });
+
   it('renders thinking as markdown too, but keeps the prompt as typed', () => {
     const { el } = setup([
       { type: 'prompt', text: 'make it **bold**' },

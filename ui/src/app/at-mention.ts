@@ -19,18 +19,12 @@ export function atQuery(draft: string, caret: number, inside = ''): AtQuery | nu
     if (at > 0 && !/\s/.test(text[at - 1])) continue;
     const query = text.slice(at + 1);
     const typed = inside && query.startsWith(inside) ? query.slice(inside.length) : query;
-    if (/\s/.test(typed)) return null;
-    const rest = draft.slice(caret).search(/\s/);
+    // A link is a mention already made.
+    if (/\s|\[@/.test(typed)) return null;
+    const rest = draft.slice(caret).search(/\s|\[@/);
     return { start: at, end: rest < 0 ? draft.length : caret + rest, query };
   }
   return null;
-}
-
-/** The draft without the `@…`, and only one space where it was. */
-export function withoutAt(draft: string, at: AtQuery): string {
-  const before = draft.slice(0, at.start);
-  const after = draft.slice(at.end);
-  return before + (/(^|\s)$/.test(before) && after.startsWith(' ') ? after.slice(1) : after);
 }
 
 /** The last part of a path (or an agent chip's name); a folder picked with `@` ends in `/` and keeps it. */

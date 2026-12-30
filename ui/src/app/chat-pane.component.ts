@@ -35,10 +35,11 @@ import { BoardConfirmService } from './board/board-confirm.service';
 import { RuleSuggestionsComponent } from './rule-suggestions.component';
 import { AgentAskService } from './board/agent-ask.service';
 import { NeedsYouComponent } from './board/needs-you.component';
-import { chipAgent } from './at-agents';
 import { WorkspaceStore } from './workspace-store';
 import { limitWaitMs } from './status';
 import { baseName } from './at-mention';
+import { MentionTextComponent } from './mention.component';
+import { agentLinks, editableMentions, mentionedImages, plainMentions, restoreMentions, sendable, shownPrompt, unlinked } from './mentions';
 import { ClaudeActionId, lockAccountRows, lockSignIn, slashMenu } from './claude-actions';
 import { ChatDrafts } from './chat-drafts';
 import { BoxMessage, MessageBoxComponent } from './message-box.component';
@@ -85,7 +86,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[class.embedded]': 'embedded()', '[class.box-only]': 'boxOnly()', '(window:focus)': 'checkHarnessLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [RestartLineComponent, MessageBoxComponent, TranscriptBlocksComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, MateIconComponent, PartyComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent],
+  imports: [RestartLineComponent, MessageBoxComponent, TranscriptBlocksComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, SubagentNamesComponent, MateIconComponent, PartyComponent, SubagentCardsComponent, SubagentPeekComponent, BoardConfirmCardComponent, RuleSuggestionsComponent, NeedsYouComponent, MentionTextComponent],
   template: `
     @if (hasTeammates()) {
       <hmx-tasks-toggle [agentId]="agent().id" />
@@ -116,7 +117,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
         <hmx-transcript-blocks [items]="items()" [agents]="mates()" [running]="busy()" [bg]="bgList()" [now]="bgTasks.now()" (bgOpen)="openBg($event)" (bgStop)="stopBg($event)" />
       }
       @for (p of pending(); track $index) {
-        <div class="pending mono" aria-label="Sending">{{ p.shown }}</div>
+        <div class="pending mono" aria-label="Sending"><hmx-mention-text [text]="p.text" [among]="mates()" />{{ p.attached }}</div>
       }
       @if (permission(); as p) {
         <div class="permission" role="group" aria-label="Permission request">
@@ -820,7 +821,7 @@ export class ChatPaneComponent implements OnInit, Findable {
       this.api.onAcpQueue((e) => {
         if (e.agentId !== this.agent().id) return;
         this.queue.set(e.queue);
-        this.arrived(e.queue.map((m) => this.shownAs(m.text, m.files)));
+        this.arrived(e.queue.map((m) => shownPrompt(m.text, m.files)));
       }),
       this.api.onAcpNotice((e) => {
         if (e.agentId === this.agent().id) this.actionNote.set(e.message);
@@ -933,32 +934,29 @@ export class ChatPaneComponent implements OnInit, Findable {
       .catch(() => {});
   }
 
-  /** The files a message goes out with: each `@agent` becomes a copy of its chat as it is now. */
-  private async withCopies(files: string[]): Promise<string[]> {
+  /** The message with each agent it mentions copied as its chat is now, and linked where the mention was. */
+  private async withCopies(text: string, files: string[]): Promise<void> {
     const to = this.agent().id;
-    const out: string[] = [];
-    for (const f of files) {
-      const a = chipAgent(f);
-      if (!a) out.push(f);
-      else {
-        out.push(
-          await this.api.chatCopy({ agentId: to }, a.id, a.name).catch((e: unknown) => {
-            if (this.agent().id === to) this.actionNote.set(`Not sent. Couldn’t read ${a.name}’s chat: ${errText(e)}`);
-            throw e;
-          }),
-        );
-      }
-    }
-    return out;
+    const sent = await sendable(text, (id, name) =>
+      this.api.chatCopy({ agentId: to }, id, name).catch((e: unknown) => {
+        if (this.agent().id === to) this.actionNote.set(`Not sent. Couldn’t read ${name}’s chat: ${errText(e)}`);
+        throw e;
+      }),
+    );
+    await this.api.acpPrompt(to, sent.text, this.withImages(files, sent.images), sent.mentions);
+  }
+
+  /** A mentioned picture goes along with the attached files. */
+  private withImages(files: string[], images: string[]): string[] {
+    return [...files, ...images.filter((i) => !files.includes(i))];
   }
 
   /** Send, with no wait unless an agent's chat has to be copied first. */
   private prompt(text: string, files: string[]): Promise<void> {
     const id = this.agent().id;
     this.claudeHere.retry(id);
-    const mentions = files.flatMap((f) => chipAgent(f)?.id ?? []);
     this.localStop.set(null);
-    const sent = !mentions.length ? this.api.acpPrompt(id, text, files) : this.withCopies(files).then((real) => this.api.acpPrompt(id, text, real, mentions));
+    const sent = agentLinks(text) ? this.withCopies(text, files) : this.api.acpPrompt(id, text, this.withImages(files, mentionedImages(text)));
     if (this.harness()?.id !== 'local') return sent;
     return sent.catch((e: unknown) => {
       if (this.agent().id === id) this.explainLocal(errText(e));
@@ -1118,7 +1116,8 @@ export class ChatPaneComponent implements OnInit, Findable {
       void this.prompt(text, files).catch(() => this.giveBack(text, files));
       return;
     }
-    const sending: Sending = { text, files, shown: this.shownAs(text, files), back: false };
+    const names = files.map((f) => `@${this.baseName(f)}`).join(' ');
+    const sending: Sending = { text, files, shown: shownPrompt(text, files), attached: names && text ? `\n\n${names}` : names, back: false };
     this.pending.update((p) => [...p, sending]);
     void this.prompt(text, files).catch(() => {
       // Busy or failed: give the text and files back.
@@ -1143,14 +1142,12 @@ export class ChatPaneComponent implements OnInit, Findable {
     this.drafts.set(id, [this.drafts.get(id), text].filter(Boolean).join('\n\n'));
   }
 
-  /** A prompt as the chat shows it: its files by name under the text. */
-  private shownAs(text: string, files: string[]): string {
-    return files.length ? [text, files.map((f) => `@${this.baseName(f)}`).join(' ')].filter(Boolean).join('\n\n') : text;
-  }
-
   /** Prompts that are in the conversation or its queue are no longer "sending". */
   private arrived(texts: string[]): void {
-    if (this.pending().some((p) => texts.includes(p.shown))) this.pending.update((all) => all.filter((p) => !texts.includes(p.shown)));
+    // An older remote names a linked picture again, after the text.
+    const came = texts.map(plainMentions);
+    const here = (p: Sending) => came.some((t) => t === p.shown || t.startsWith(`${p.shown}\n\n@`));
+    if (this.pending().some(here)) this.pending.update((all) => all.filter((p) => !here(p)));
   }
 
   /** Follow the reply only while the user is at the bottom. */
@@ -1193,8 +1190,8 @@ export class ChatPaneComponent implements OnInit, Findable {
   }
 
   protected queuedText(m: AcpQueued): string {
-    const mentions = m.files.map((f) => `@${this.baseName(f)}`).join(' ');
-    const text = m.text.replace(/<\/?hmux-note>/g, '').trim();
+    const mentions = unlinked(m.text, m.files).map((f) => `@${this.baseName(f)}`).join(' ');
+    const text = plainMentions(m.text.replace(/<\/?hmux-note>/g, '').trim());
     const said = agentNote(text);
     return [said ? `${said.name}: ${said.text}` : text, mentions].filter(Boolean).join(' ');
   }
@@ -1216,6 +1213,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly editingId = signal<number | null>(null);
   protected readonly editText = signal('');
   protected readonly editHeight = signal(20);
+  private editOriginal = '';
   private readonly qField = viewChild<ElementRef<HTMLTextAreaElement>>('qField');
   private readonly editInjector = inject(Injector);
 
@@ -1224,7 +1222,9 @@ export class ChatPaneComponent implements OnInit, Findable {
     if (this.editingId() !== null) await this.saveEdit();
     const held = await this.api.acpBeginEdit(this.agent().id, m.id).catch(() => false);
     if (!held) return;
-    this.editText.set(m.text.replace(/<\/?hmux-note>/g, '').trim());
+    // The field shows `@name`s; saving puts the links back.
+    this.editOriginal = m.text.replace(/<\/?hmux-note>/g, '').trim();
+    this.editText.set(editableMentions(this.editOriginal));
     this.editingId.set(m.id);
     afterNextRender(() => {
       const el = this.qField()?.nativeElement;
@@ -1259,7 +1259,7 @@ export class ChatPaneComponent implements OnInit, Findable {
   }
 
   protected saveEdit(): Promise<void> {
-    return this.endEdit(this.editText());
+    return this.endEdit(restoreMentions(this.editText(), this.editOriginal));
   }
 
   private async endEdit(text: string | null): Promise<void> {
@@ -1478,6 +1478,8 @@ interface Sending {
   files: string[];
   /** As the chat shows it. */
   shown: string;
+  /** The names of its attached files, after the text. */
+  attached: string;
   /** It is in the message box again. */
   back: boolean;
 }
