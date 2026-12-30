@@ -18,6 +18,7 @@ pub mod job;
 pub mod look;
 pub mod migrate;
 pub mod models;
+pub mod must_ask;
 pub mod notes_model;
 pub mod paths;
 pub mod pty;
