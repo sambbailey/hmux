@@ -97,10 +97,15 @@ impl Usage {
     /// only move forward: a later reset time is a new window and is taken as
     /// is, an earlier one is a lagging reading and is dropped.
     ///
+    /// Anthropic can also reset usage inside a window (e.g. on a plan change),
+    /// keeping its reset time. Only a `get_usage` reading at least
+    /// [`RESET_DROP_PTS`] lower says so; a smaller drop is lag.
+    ///
     /// The exception is an account with no 5-hour limit
     /// ([`Usage::no_session`]): only a `get_usage` reading says whether that
     /// holds, and while it does no 5-hour window is carried over or taken.
     pub fn merged_onto(mut self, prev: Option<&Usage>) -> Usage {
+        let may_drop = self.source == UsageSource::ClaudeCode;
         if self.source != UsageSource::ClaudeCode {
             self.no_session = prev.is_some_and(|p| p.no_session);
         }
@@ -113,12 +118,14 @@ impl Usage {
                     self.five_hour.take(),
                     p.five_hour.as_ref(),
                     self.observed_ms,
+                    may_drop,
                 );
             }
             self.seven_day = merge_window(
                 self.seven_day.take(),
                 p.seven_day.as_ref(),
                 self.observed_ms,
+                may_drop,
             );
         }
         self
@@ -128,10 +135,15 @@ impl Usage {
 /// Reset times this close are the same window (sources round differently).
 pub const SAME_WINDOW_SECS: u64 = 60;
 
+/// A `get_usage` reading this many points lower in the same window is a reset
+/// of the usage, not a slightly older reading.
+const RESET_DROP_PTS: f64 = 5.0;
+
 fn merge_window(
     new: Option<UsageWindow>,
     prev: Option<&UsageWindow>,
     now_ms: u64,
+    may_drop: bool,
 ) -> Option<UsageWindow> {
     let (Some(mut n), Some(p)) = (new.clone(), prev) else {
         return new.or_else(|| prev.cloned());
@@ -145,6 +157,9 @@ fn merge_window(
         // Earlier than the known window: a lagging reading of the window
         // before it (windows only move forward), never a new window.
         (Some(a), Some(b)) if a + SAME_WINDOW_SECS < b => return Some(p.clone()),
+        // Same window, usage reset inside it.
+        (Some(a), Some(b))
+            if a <= b + SAME_WINDOW_SECS && may_drop && p.pct - n.pct >= RESET_DROP_PTS => {}
         // Same window: usage never goes down.
         (Some(a), Some(b)) if a <= b + SAME_WINDOW_SECS => n.pct = n.pct.max(p.pct),
         // Later, or no reset time to compare: taken as is.
@@ -300,6 +315,30 @@ mod tests {
         assert_eq!(m.seven_day.unwrap().pct, 76.0);
         assert_eq!(m.five_hour.unwrap().pct, 3.0);
         assert_eq!(m.observed_ms, 2);
+    }
+
+    #[test]
+    fn get_usage_reports_a_reset_inside_the_same_window() {
+        // A plan change put the week back to 0% but kept its reset time.
+        let week = 1_799_175_600;
+        let prev = at(1, None, w(14.0, week));
+        let read = |source, pct| {
+            let next = Usage {
+                source,
+                ..at(2, None, w(pct, week))
+            };
+            next.merged_onto(Some(&prev)).seven_day.unwrap().pct
+        };
+        assert_eq!(read(UsageSource::ClaudeCode, 0.0), 0.0);
+        // A small drop is a slightly older reading.
+        assert_eq!(read(UsageSource::ClaudeCode, 13.0), 14.0);
+        for other in [
+            UsageSource::Statusline,
+            UsageSource::ClaudeTab,
+            UsageSource::Desktop,
+        ] {
+            assert_eq!(read(other, 0.0), 14.0);
+        }
     }
 
     #[test]
