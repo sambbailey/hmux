@@ -27,6 +27,19 @@ struct Server {
     tmux: Tmux,
     dir: tempfile::TempDir,
 }
+impl Server {
+    /// End the server and wait for its process to go: `kill-server` returns first, and
+    /// a look in between finds one that lives but does not answer, not a death.
+    fn kill(&self) {
+        let pid = self.tmux.server_id().unwrap().map(|s| s.pid);
+        self.tmux.kill_server().unwrap();
+        let end = Instant::now() + Duration::from_secs(60);
+        while pid.is_some_and(is_tmux_process) {
+            assert!(Instant::now() < end, "the server did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.tmux.kill_server();
@@ -218,7 +231,7 @@ fn agents_come_back_after_their_server_is_killed_but_a_stopped_one_does_not() {
         .stop_agent(&stopped, &mut AppSink(h.clone()))
         .unwrap();
     let first = h.server.tmux.server_id().unwrap().unwrap();
-    h.server.tmux.kill_server().unwrap();
+    h.server.kill();
     // The dying agents' own exits get in first.
     h.set_status(&a, Status::Stopped);
     tick(&h);
@@ -258,7 +271,7 @@ fn one_stopped_by_the_owner_during_the_recovery_stays_stopped() {
     let h = host();
     let a = h.spawn();
     tick(&h);
-    h.server.tmux.kill_server().unwrap();
+    h.server.kill();
     tick(&h);
     h.state.stop_agent(&a, &mut AppSink(h.clone())).unwrap();
     h.recovered();
@@ -272,7 +285,7 @@ fn a_server_that_keeps_dying_is_left_dead() {
     let a = h.spawn();
     tick(&h);
     lock(&h.state.store).tmux_deaths = vec![now_ms() - 2_000, now_ms() - 1_000];
-    h.server.tmux.kill_server().unwrap();
+    h.server.kill();
     tick(&h);
     assert!(!h.state.recovering());
     assert_eq!(h.status(&a), Status::Stopped);
@@ -312,7 +325,7 @@ fn a_death_while_hmux_was_closed_is_recovered_at_startup() {
     h.set_status(&a, Status::Running);
     let (server, ws) = (h.server.clone(), h.ws.clone());
     drop(h);
-    server.tmux.kill_server().unwrap();
+    server.kill();
 
     let path = Paths::at(server.dir.path()).store;
     let mut store = Store::load(&path).unwrap();
@@ -344,7 +357,7 @@ fn a_plain_restart_of_hmux_revives_nothing() {
     let death = crate::boot::reconcile_store(&mut store, &h.server.tmux).unwrap();
     assert_eq!(death, BootDeath::None);
     // Nor does the first start of a version that records the server.
-    h.server.tmux.kill_server().unwrap();
+    h.server.kill();
     store.tmux_server = None;
     let death = crate::boot::reconcile_store(&mut store, &h.server.tmux).unwrap();
     assert_eq!(death, BootDeath::None);
@@ -497,7 +510,7 @@ fn agents_already_back_are_left_alone_when_hmux_ended_during_a_recovery() {
     let (a, b) = (h.spawn(), h.spawn());
     tick(&h);
     let first = lock(&h.state.store).tmux_server.clone();
-    h.server.tmux.kill_server().unwrap();
+    h.server.kill();
     // `a` is back on a new server; then hmux ended, with the old one still on record.
     let session = h.state.tmux_session_of(&a).unwrap();
     let spec = hmux_core::tmux::SessionSpec {
@@ -525,7 +538,7 @@ fn a_tab_the_owner_started_before_the_death_was_noticed_is_left_alone() {
     let h = host();
     let a = h.spawn();
     tick(&h);
-    h.server.tmux.kill_server().unwrap();
+    h.server.kill();
     let new = h.spawn();
     tick(&h);
     h.recovered();
