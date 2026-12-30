@@ -442,7 +442,33 @@ describe('BacklogPageComponent', () => {
     await show(ticket({ autoPlan: 'failed' }));
     expect(status()).toBe('Couldn’t plan');
     await show(ticket({ autoPlan: 'ready', proposed: false }));
-    expect(status()).toBe('Plan ready');
+    expect(status()).toBe('Needs your approval');
+    await show(ticket({ autoPlan: 'queued', proposed: false, startsAfter: 3, waiting: true }));
+    expect(status()).toBe('Waiting for T-3');
+  });
+
+  const why = 'hmux could not check this plan: the check failed twice. Read it before you approve.';
+  const waiting = () => ticket({ autoPlan: 'ready', autoPlanWhy: why, proposed: false, design: 'd', plan: [step(1)], planStage: 'approve' });
+
+  it('says why a plan waits for approval, with or without its planner', async () => {
+    for (const agents of [[agent()], []]) {
+      const { el, line, button } = await setup({ t: waiting(), agents });
+      expect(line()).toContain(why);
+      expect(line()).not.toContain('Plan ready');
+      expect(el.querySelector('.hmx-dockline')!.classList.contains('full')).toBe(true);
+      expect(el.querySelector('.hmx-dockline .dot')!.getAttribute('data-kind')).toBe('ask');
+      expect(button('Approve and start').disabled).toBe(false);
+      el.remove();
+      TestBed.resetTestingModule();
+    }
+  });
+
+  it('offers Open ticket beside why it waits while planning shows', async () => {
+    const b = await setup({ t: waiting(), agents: [agent()] });
+    await b.click('Back to planning');
+    expect(b.view()).toBe('planning');
+    expect(b.line()).toContain(why);
+    expect(b.button('Open ticket')).toBeTruthy();
   });
 
   it('leaves the planner’s question to its chat’s card, and says it only when the chat is gone', async () => {
