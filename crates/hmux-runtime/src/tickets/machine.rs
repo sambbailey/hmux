@@ -22,6 +22,10 @@ pub const NO_SUMMARY_NUDGE: &str = "Submit again with a summary: what changed an
 
 pub const SUB_RUNNING_CHECKS: &str = "running checks";
 pub const SUB_MERGING: &str = "merging";
+/// Sent back on a full board: in Review until a slot frees, then the agent gets
+/// what the `slot_wait` event kept for it.
+pub const SUB_WAITING_SLOT: &str = "waiting for slot";
+pub const SLOT_WAIT_EVENT: &str = "slot_wait";
 /// A top-level merge is blocked by uncommitted changes in the base checkout and
 /// retries. Not busy: the owner may still Approve, Send back or Reset.
 pub const SUB_MERGE_WAIT: &str = "waiting for main checkout";
@@ -189,6 +193,11 @@ pub enum Input {
     SendBack {
         notes: String,
     },
+    /// A waiting ticket takes its slot: the prompt it was held back from.
+    SlotFree {
+        prompt: String,
+        extra: String,
+    },
     /// The base branch moved past the ticket's branch. `conflicts` are the
     /// paths `git merge-tree` reports when merging the base in (empty: clean).
     BaseMoved {
@@ -267,6 +276,7 @@ impl Input {
             Input::MergerDone { .. } => "merger_done",
             Input::MergerHeld { .. } => "merger_held",
             Input::MergerFailed { .. } => "merger_failed",
+            Input::SlotFree { .. } => "slot_free",
             Input::SendBack { .. } => "send_back",
             Input::BaseMoved { .. } => "base_moved",
             Input::CaughtUp { .. } => "caught_up",
@@ -405,6 +415,11 @@ pub(super) fn busy(t: &Ticket) -> bool {
     )
 }
 
+/// Sent back, and waiting for a free slot.
+pub(super) fn waiting_for_slot(t: &Ticket) -> bool {
+    t.state == TicketState::Review && t.sub_status.as_deref() == Some(SUB_WAITING_SLOT)
+}
+
 /// A ticket a schedule created, which may end with nothing to do. Never an
 /// epic: its sub-tasks hold work of their own.
 pub(super) fn scheduled(t: &Ticket) -> bool {
@@ -519,6 +534,18 @@ impl Step {
         self.run_delta.check_failures = Some(0);
     }
 
+    /// `resume_agent` with its prompt, or, on a full board, a wait in Review
+    /// that keeps the prompt for later.
+    fn send_back_to_agent(&mut self, full: bool, key: &str, extra: &str) {
+        if full {
+            self.sub_status = Some(SUB_WAITING_SLOT.into());
+            self.event(SLOT_WAIT_EVENT, json!({"prompt": key, "extra": extra}));
+        } else {
+            self.resume_agent();
+            self.prompt(key, Some(extra));
+        }
+    }
+
     fn reset(&mut self) {
         if self.sub_status.as_deref() == Some(SUB_RESOLVING) {
             self.effects.push(Effect::StopMerger);
@@ -580,12 +607,26 @@ pub fn step(
     cfg: &BoardConfig,
     input: Input,
 ) -> Result<Step, MachineError> {
+    step_on(t, run, cfg, input, false)
+}
+
+/// `step` on a board whose running slots may all be taken (`full`): a ticket
+/// sent back from Review then waits instead of going back to its agent.
+pub(super) fn step_on(
+    t: &Ticket,
+    run: Option<&Run>,
+    cfg: &BoardConfig,
+    input: Input,
+    full: bool,
+) -> Result<Step, MachineError> {
+    // A lead takes no slot.
+    let full = full && t.kind == TicketKind::Task;
     let mut s = Step::stay(t);
     // A sub-task's question goes to the lead, not the owner.
     let asks_lead = matches!(&input, Input::Ask { level, .. } if sub_asks_lead(t, cfg, *level));
     // Ends quietly: there is nothing for the owner to look at.
     let quiet = matches!(input, Input::NothingToDo { .. });
-    let reason = apply(t, run, cfg, input, &mut s)?;
+    let reason = apply(t, run, cfg, input, full, &mut s)?;
     // `state` event and notification only when the state actually changes.
     if s.to != t.state {
         s.event(
@@ -677,6 +718,7 @@ fn apply(
     run: Option<&Run>,
     cfg: &BoardConfig,
     input: Input,
+    full: bool,
     s: &mut Step,
 ) -> Result<&'static str, MachineError> {
     use TicketState::*;
@@ -935,9 +977,8 @@ fn apply(
         Input::ChecksFailed { output_tail } => {
             if in_review && t.sub_status.as_deref() == Some(SUB_MERGING) {
                 // The pre-merge re-run failed: back to the agent with the output.
-                s.resume_agent();
                 s.event("checks_failed", json!({"output_tail": output_tail}));
-                s.prompt("checks_failed_prompt", Some(output_tail));
+                s.send_back_to_agent(full, "checks_failed_prompt", output_tail);
                 return Ok("pre-merge checks failed");
             }
             if !in_progress || t.sub_status.as_deref() != Some(SUB_RUNNING_CHECKS) {
@@ -1099,7 +1140,7 @@ fn apply(
                 unattended: false,
                 ..cfg.clone()
             };
-            apply(t, run, &attended, input, s)
+            apply(t, run, &attended, input, full, s)
         }
         Input::MergeFailed { error, conflict } => {
             if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
@@ -1169,13 +1210,12 @@ fn apply(
             }
         }
         Input::SendBack { notes } => {
-            if !in_review || busy(t) {
+            if !in_review || busy(t) || waiting_for_slot(t) {
                 return Err(not_allowed(t, &input));
             }
             s.taken_back(t);
-            s.resume_agent();
             s.event("send_back", json!({"notes": notes}));
-            s.prompt("send_back_prompt", Some(notes));
+            s.send_back_to_agent(full, "send_back_prompt", notes);
             Ok("sent back")
         }
         Input::ReviewPass { summary } => {
@@ -1228,14 +1268,13 @@ fn apply(
                 s.review_for_owner(cfg);
                 return Ok("");
             }
-            s.resume_agent();
             s.effects.push(Effect::StopReviewer);
             s.run_delta.review_rounds = Some(rounds + 1);
             s.event(
                 "review_send_back",
                 json!({"notes": notes, "round": rounds + 1, "max_rounds": cfg.reviewer_max_rounds}),
             );
-            s.prompt("send_back_prompt", Some(notes));
+            s.send_back_to_agent(full, "send_back_prompt", notes);
             Ok("sent back by reviewer")
         }
         Input::ReviewerFailed { error } => {
@@ -1276,6 +1315,7 @@ fn apply(
                 && !merger
                 && !busy(t)
                 && !waiting_on_lead(t)
+                && !waiting_for_slot(t)
             {
                 if in_review {
                     // The agent is idle with the ticket parked in Review: take it
@@ -1305,6 +1345,23 @@ fn apply(
             s.base_conflicts.clear();
             s.event("caught_up", json!({"base": base}));
             Ok("")
+        }
+        Input::SlotFree { prompt, extra } => {
+            if !waiting_for_slot(t) {
+                return Err(not_allowed(t, &input));
+            }
+            s.resume_agent();
+            s.event("slot_taken", json!({}));
+            s.prompt(prompt, Some(extra));
+            // A conflict that arrived during the wait is the agent's to settle now.
+            let merger = cfg.merger_for != MergerFor::Off && t.parent_id.is_none();
+            if !t.base_conflicts.is_empty() && cfg.auto_rebase_on_behind && !merger {
+                s.effects.push(Effect::DeliverRebase {
+                    reset: true,
+                    idle: false,
+                });
+            }
+            Ok("a slot freed")
         }
         Input::Resume { note } => {
             if t.state != Blocked {
@@ -1358,7 +1415,7 @@ fn apply(
 }
 
 fn approve_from(t: &Ticket, input: &Input, s: &mut Step) -> Result<&'static str, MachineError> {
-    if t.state != TicketState::Review || busy(t) {
+    if t.state != TicketState::Review || busy(t) || waiting_for_slot(t) {
         return Err(not_allowed(t, input));
     }
     if t.parent_id.is_some() {

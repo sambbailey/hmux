@@ -76,23 +76,9 @@ impl AcpRuntime {
                                 self.title_changed(agent_id, tab, title);
                             }
                         } else if u["sessionUpdate"] == "usage_update" {
-                            // The Claude adapter guesses 1M until Claude reports a window, and
-                            // may report the model's maximum rather than the plan's: the
-                            // window picked in Settings wins, then one a terminal tab saw
-                            // for this model. Other agents report their own window.
-                            let claude = self.is_claude(agent_id);
-                            let picked = self.0.core.settings().context_window;
-                            let learned = || {
-                                u.pointer("/_meta/_claude~1model")
-                                    .and_then(Value::as_str)
-                                    .and_then(|m| self.0.core.context_window(m))
-                            };
-                            let size = picked
-                                .or_else(learned)
-                                .filter(|_| claude)
-                                .map(|w| w as f64)
-                                .or_else(|| u["size"].as_f64());
-                            if let (Some(used), Some(size)) = (u["used"].as_f64(), size) {
+                            if let (Some(used), Some(size)) =
+                                (u["used"].as_f64(), self.context_size(agent_id, u))
+                            {
                                 self.context_used(agent_id, used, size);
                             }
                         } else {

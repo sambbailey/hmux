@@ -781,6 +781,11 @@ impl TicketEngine {
         let lbl = self.label_of(project, id);
         Ok(match action {
             ConfirmAction::Start => {
+                // Only the owner starts a sent-back ticket over the limit.
+                let t = self.with_db(|db| db.ticket(project, id))?;
+                if t.is_some_and(|t| super::machine::waiting_for_slot(&t)) {
+                    bail!("{lbl} starts by itself when a slot frees");
+                }
                 let mut out = match commands::ticket_start(self, project, id)? {
                     StartOutcome::Started => format!("Started {lbl}."),
                     StartOutcome::Queued(m) => format!("{lbl} queued: {m}."),

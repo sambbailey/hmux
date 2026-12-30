@@ -1,4 +1,4 @@
-# Builds hmux-daemon (with hmux-hook and the installer) for Linux and macOS and
+# Builds hmux-daemon (with hmux-hook, hmux-cli and the installer) for Linux and macOS and
 # attaches the tarballs to the release the dmg workflow just made.
 #
 #   * After "Release dmg" succeeds on master: if release v<version> exists and
@@ -107,7 +107,7 @@ jobs:
         run: |
           name="hmux-daemon-$VERSION-$TARGET"
           mkdir -p "dist/$name"
-          cp "target/$TARGET/release/hmux-daemon" "target/$TARGET/release/hmux-hook" "dist/$name/"
+          cp "target/$TARGET/release/hmux-daemon" "target/$TARGET/release/hmux-hook" "target/$TARGET/release/hmux-cli" "dist/$name/"
           mkdir -p "dist/$name/scripts" "dist/$name/crates/hmux-daemon/src"
           cp -R scripts/install-daemon.sh scripts/build-acp-adapters.sh scripts/acp "dist/$name/scripts/"
           cp -R crates/hmux-daemon/src/service "dist/$name/crates/hmux-daemon/src/"

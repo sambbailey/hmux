@@ -157,6 +157,10 @@ impl TicketEngine {
             self.reconcile_resolving(project, id);
             return;
         }
+        if super::machine::waiting_for_slot(t) {
+            // Not in flight: the scheduler takes it up.
+            return;
+        }
         if t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_APPLY) {
             // Waiting on the owner, not in flight.
             return;

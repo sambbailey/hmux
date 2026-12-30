@@ -4,7 +4,7 @@
 #
 #   scripts/install-daemon.sh [--bin-dir DIR] [--port N] [--no-start] [--print-unit]
 #
-# Expects hmux-daemon and hmux-hook next to this script's repo build
+# Expects hmux-daemon, hmux-hook and hmux-cli next to this script's repo build
 # (target/release) or in the current directory. Nothing is exposed to the
 # network: the daemon binds 127.0.0.1 only.
 set -euo pipefail
@@ -44,12 +44,12 @@ fi
 
 src=""
 for d in "$root/target/release" "$root" "$PWD"; do
-  if [ -x "$d/hmux-daemon" ] && [ -x "$d/hmux-hook" ]; then src="$d"; break; fi
+  if [ -x "$d/hmux-daemon" ] && [ -x "$d/hmux-hook" ] && [ -x "$d/hmux-cli" ]; then src="$d"; break; fi
 done
 [ -n "$src" ] || { echo "install-daemon: build first (cargo build --release -p hmux-daemon -p hmux-hook), or run it next to the binaries" >&2; exit 1; }
 command -v tmux >/dev/null || { echo "install-daemon: tmux is required (agents run in it)" >&2; exit 1; }
 
-# hmux-hook (and hmux-acp, the chat tabs' adapters) must sit next to hmux-daemon: the daemon looks for them there.
+# hmux-hook, hmux-cli (the agents' `hmux`) and hmux-acp (the chat tabs' adapters) must sit next to hmux-daemon: the daemon looks for them there.
 mkdir -p "$bin_dir"
 adapter=""
 case "$os-$(uname -m)" in
@@ -66,16 +66,16 @@ if [ -z "$adapter" ] && [ "$os" = Linux ] && command -v curl >/dev/null && [ -x 
   # Claude (chat) and Codex tabs need the adapters, built here from pinned downloads.
   if "$root/scripts/build-acp-adapters.sh" >&2; then adapter="$root/src-tauri/binaries/hmux-acp-$triple"; fi
 fi
-for b in hmux-daemon hmux-hook; do
+for b in hmux-daemon hmux-hook hmux-cli; do
   install -m 0755 "$src/$b" "$bin_dir/$b.new"
   mv -f "$bin_dir/$b.new" "$bin_dir/$b"   # swap in place: a running daemon keeps its old inode
 done
 if [ -n "$adapter" ]; then
   install -m 0755 "$adapter" "$bin_dir/hmux-acp.new"
   mv -f "$bin_dir/hmux-acp.new" "$bin_dir/hmux-acp"
-  echo "installed $bin_dir/hmux-daemon, hmux-hook and hmux-acp"
+  echo "installed $bin_dir/hmux-daemon, hmux-hook, hmux-cli and hmux-acp"
 else
-  echo "installed $bin_dir/hmux-daemon and hmux-hook"
+  echo "installed $bin_dir/hmux-daemon, hmux-hook and hmux-cli"
   echo "note: no hmux-acp next to them, so Claude (chat) and Codex tabs cannot start on this server;" >&2
   echo "      terminal agents and Claude Code in a terminal tab work. See docs/remote-daemon.md." >&2
 fi

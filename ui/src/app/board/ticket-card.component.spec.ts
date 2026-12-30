@@ -227,6 +227,12 @@ describe('TicketCardComponent', () => {
     expect(ready.querySelector('.line')?.textContent?.trim()).toBe('Ready to merge · lead');
   });
 
+  it('says a sent-back ticket waits for a slot, with nothing to review', () => {
+    const el = render({ state: 'review', subStatus: 'waiting for slot', reviewVerdict: 'pass' });
+    expect(el.querySelector('.line')?.textContent?.trim()).toBe('Sent back, waiting for a slot');
+    expect(ticketDot({ state: 'review', subStatus: 'waiting for slot' })).toBe('idle');
+  });
+
   it('shows conflict line', () => {
     const el = render({ parentId: 90, subtaskIndex: 2, state: 'review', subStatus: 'conflict' });
     expect(el.querySelector('.line')?.textContent?.trim()).toBe('Conflict · lead resolving');

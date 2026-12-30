@@ -333,8 +333,8 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 <div class="text">
                   <div class="label">Auto-compact long conversations</div>
                   <div class="note">
-                    When a Claude tab's context reaches the threshold after a turn, hmux sends <code>/compact</code>
-                    for you. Never twice in a row.
+                    Claude can compact during a turn. If a turn ends at the threshold, hmux sends <code>/compact</code>,
+                    never twice in a row. A chat picks up changes when it next starts or reconnects to a new process.
                   </div>
                 </div>
                 <button type="button" role="switch" class="switch" aria-label="Auto-compact long conversations"
@@ -716,7 +716,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly compactMax = COMPACT_MAX;
   protected readonly compactStep = COMPACT_STEP;
   protected readonly compactAt = computed(() => this.local().autoCompactThreshold ?? 90);
-  /** Settings › Context window: Auto (what Claude Code reports), or a size. */
+  /** Settings › Context window: Auto (Claude Code's own window), or a size. */
   protected readonly windowOptions: { value: number | null; label: string }[] = [
     { value: null, label: 'Auto' },
     ...CONTEXT_WINDOWS.map((w) => ({ value: w, label: formatTokens(w) })),
@@ -727,7 +727,8 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     const seen = Object.entries(this.seenWindows())
       .map(([id, w]) => `${listedModel(id)?.label ?? id}: ${formatTokens(w)}`)
       .join(', ');
-    return seen ? `Auto: what Claude Code reports (${seen}).` : 'Auto: what Claude Code reports.';
+    const auto = 'Auto: Claude Code’s own window, or the one you saved in it.';
+    return seen ? `${auto} Models report ${seen}.` : auto;
   });
   protected readonly fontMax = FONT_MAX;
   protected readonly maxArgs = MAX_ARGS;

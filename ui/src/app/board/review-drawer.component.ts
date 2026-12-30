@@ -9,7 +9,7 @@ import { TicketBarComponent } from './ticket-bar.component';
 import { MergeResultComponent } from './merge-result.component';
 import { CopyReportComponent } from './copy-report.component';
 import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
-import { ticketLabel } from './ticket-card.component';
+import { SENT_BACK_LINE, ticketLabel, waitsForSlot } from './ticket-card.component';
 
 const REVIEW_EVENTS = ['review_pass', 'review_send_back', 'review_gave_up', 'reviewer_failed', 'review_raised'];
 
@@ -35,8 +35,12 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
       @if (!isBusy(ticket())) {
         <button type="button" class="hmx-gbtn" (click)="confirmingDelete.set(true)">Delete</button>
       }
-      <button type="button" class="hmx-gbtn" [disabled]="!notes().trim() || busy() || isBusy(ticket())" (click)="sendBack()">Send back</button>
-      @if (conflicts().length) {
+      @if (!waiting()) {
+        <button type="button" class="hmx-gbtn" [disabled]="!notes().trim() || busy() || isBusy(ticket())" (click)="sendBack()">Send back</button>
+      }
+      @if (waiting()) {
+        <button type="button" class="hmx-gbtn primary" [disabled]="busy()" (click)="startNow()">Start now</button>
+      } @else if (conflicts().length) {
         <button type="button" class="hmx-gbtn primary" [disabled]="busy() || isBusy(ticket())" (click)="rebase()">Rebase first</button>
       } @else {
         <button type="button" class="hmx-gbtn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">{{ ticket().parentId != null ? 'Approve' : 'Approve &amp; merge' }}</button>
@@ -57,6 +61,9 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
         </section>
       }
       <hmx-merge-result [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" />
+      @if (waiting()) {
+        <div class="muted waiting">{{ sentBackLine }}</div>
+      }
       @if (ticket().subStatus === 'reviewing') {
         <section>
           <h3 class="sec-title">Reviewer</h3>
@@ -94,11 +101,13 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
           </details>
         </section>
       }
-      <section>
-        <h3 class="sec-title">Send back</h3>
-        <textarea class="notes" rows="2" placeholder="What should change?" aria-label="Notes for the agent" spellcheck="false"
-          [value]="notes()" (input)="notes.set($any($event.target).value)"></textarea>
-      </section>
+      @if (!waiting()) {
+        <section>
+          <h3 class="sec-title">Send back</h3>
+          <textarea class="notes" rows="2" placeholder="What should change?" aria-label="Notes for the agent" spellcheck="false"
+            [value]="notes()" (input)="notes.set($any($event.target).value)"></textarea>
+        </section>
+      }
       <section>
         <div class="changes-head">
           <h3 class="sec-title">Changes</h3>
@@ -204,6 +213,8 @@ export class ReviewDrawerComponent {
   protected readonly busy = signal(false);
   protected readonly confirmingDelete = signal(false);
   protected readonly isBusy = isBusy;
+  protected readonly sentBackLine = SENT_BACK_LINE;
+  protected readonly waiting = computed(() => waitsForSlot(this.ticket()));
   protected readonly loadError = signal('');
   protected readonly actionError = signal('');
   protected readonly checkText = checkSummary;
@@ -286,6 +297,11 @@ export class ReviewDrawerComponent {
     const notes = this.notes().trim();
     if (!notes) return Promise.resolve();
     return this.act(() => this.api.ticketSendBack(this.workspaceId(), this.ticket().id, notes));
+  }
+
+  /** Go on now, over the running limit. */
+  protected startNow(): Promise<void> {
+    return this.act(() => this.api.ticketStart(this.workspaceId(), this.ticket().id));
   }
 
   protected remove(): Promise<void> {

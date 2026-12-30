@@ -612,7 +612,7 @@ export interface SettingsDto {
   autoCompact?: boolean;
   /** Percent of the context window, 50–95. */
   autoCompactThreshold?: number;
-  /** Tokens Claude tabs measure context against: 200k, 400k or 1M; absent or null = Auto (what Claude Code reports). */
+  /** Tokens Claude tabs measure context against: 200k, 400k or 1M; absent or null = Auto (the window Claude Code compacts in). */
   contextWindow?: number | null;
   /** Claude tabs load your Claude Code settings, plugins, skills, hooks and CLAUDE.md, and start with its model, effort and mode. */
   useDefaultSettings?: boolean;

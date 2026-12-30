@@ -86,6 +86,8 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 echo "== testing commit $(git rev-parse --short HEAD) on Linux via $engine"
 
+# tar -m: files are stamped now, not with the commit's time, or cargo could
+# take a newer build of another branch in the cached target dir for this one.
 # The archive goes in on stdin and is unpacked inside the container, so no
 # host folder is mounted and nothing is written back to your checkout.
 git archive HEAD | "$engine" run --rm -i \
@@ -94,6 +96,6 @@ git archive HEAD | "$engine" run --rm -i \
   -v hmux-ci-cargo-git:/home/ci/.cargo/git \
   -e CARGO_BUILD_JOBS="${HMUX_CI_JOBS:-3}" \
   -e CARGO_PROFILE_DEV_DEBUG=0 \
-  "$image" bash -c "set -euo pipefail; mkdir /home/ci/work && tar -x -C /home/ci/work && cd /home/ci/work && $steps"
+  "$image" bash -c "set -euo pipefail; mkdir /home/ci/work && tar -x -m -C /home/ci/work && cd /home/ci/work && $steps"
 echo
 echo "ci-local: all green ($job) on $(git rev-parse --short HEAD)"
