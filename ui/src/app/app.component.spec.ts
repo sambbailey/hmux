@@ -7990,6 +7990,24 @@ describe('AppComponent with a linked workspace', () => {
     expect(el.querySelector('.status-line hmx-machine-name')?.textContent?.trim()).toBe('');
   });
 
+  it('collapsed, the remote is a tray below the scrolling list, its name beside the icon', async () => {
+    localStorage.setItem('hmux.sideRail', '1');
+    const { el, f } = await open();
+    expect(f.componentInstance.sideRail()).toBe(true);
+    const tray = el.querySelector('.side-remote')!;
+    expect(tray.closest('.tabs')).toBeNull();
+    expect(tray.previousElementSibling!.classList.contains('tabs')).toBe(true);
+    expect(tabs(el)).toEqual(['m1', 'mt', 'd1', 'dt']);
+    expect(tray.querySelector('hmx-machine-head .name')).toBeNull();
+    const head = tray.querySelector('hmx-machine-head .head')!;
+    head.dispatchEvent(new Event('pointerenter'));
+    await settle(f);
+    expect(tray.querySelector('hmx-rail-label')?.textContent).toContain('devbox');
+    head.dispatchEvent(new Event('pointerleave'));
+    await settle(f);
+    expect(tray.querySelector('hmx-rail-label')).toBeNull();
+  });
+
   it('folds the section, and remembers it', async () => {
     const { el, f } = await open();
     el.querySelector<HTMLButtonElement>('.side-remote hmx-machine-head .head')!.click();

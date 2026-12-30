@@ -803,7 +803,7 @@ export class AppComponent implements OnInit, OnDestroy {
     afterRenderEffect(() => {
       this.selectedId();
       this.ticketTabOpen();
-      const tab = this.stripRef()?.nativeElement.querySelector<HTMLElement>('.tab.selected');
+      const tab = this.stripRef()?.nativeElement.parentElement?.querySelector<HTMLElement>('.tab.selected');
       this.workspace();
       tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     });
