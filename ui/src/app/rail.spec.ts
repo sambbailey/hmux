@@ -1,5 +1,5 @@
 import type { AgentDto } from './api.service';
-import { initials, isBusy, railState, tileColour, TILE_COLOURS } from './rail';
+import { initials, isBusy, railState, tileColour, TILE_COLOURS, isRunning } from './rail';
 
 const a = (status: string) => ({ id: status, name: status, status });
 
@@ -13,6 +13,16 @@ describe('railState', () => {
     expect(railState([a('idle'), a('running')]).state).toBe('working');
     expect(railState([a('idle'), a('stopped')]).state).toBe('quiet');
     expect(railState([])).toEqual({ state: 'quiet', needsCount: 0 });
+  });
+});
+
+describe('a ticket at its checks', () => {
+  it('a done or idle agent is working, never done', () => {
+    for (const status of ['done', 'idle']) {
+      const agent = { ...a(status), checks: { state: 'running' as const, sinceMs: 0 } };
+      expect(railState([agent]).state).toBe('working');
+      expect(isRunning(agent)).toBe(true);
+    }
   });
 });
 

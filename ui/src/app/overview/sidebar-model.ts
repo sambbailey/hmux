@@ -1,7 +1,8 @@
 import { reviewsOf, subsOf, topLevel } from '../acp-subagents';
 import { AgentDto, isSim, SimTabDto, WorkspaceDto } from '../api.service';
+import type { MachineCounts } from '../machine-head.component';
 import { isRunning } from '../rail';
-import { limitWaitMs, tabStatusLabel } from '../status';
+import { limitWaitMs, tabStatusLabel, checksOf, checksTab } from '../status';
 import { Section, sectionOf, stripItems } from '../strip';
 import { LOCAL } from '../transport-routing';
 import { formatWhen } from '../usage';
@@ -52,12 +53,6 @@ export interface NeedCard {
     | { kind: 'open'; line: string };
 }
 
-export interface Counts {
-  quiet: number;
-  working: number;
-  done: number;
-}
-
 /** A linked workspace's tabs on the remote, listed under the Mac's. */
 export interface TwinGroup {
   ws: WorkspaceDto;
@@ -65,16 +60,14 @@ export interface TwinGroup {
   name: string;
   offline: boolean;
   rows: WorkRow[];
-  /** Asking the owner there. */
-  needs: number;
-  counts: Counts;
+  counts: MachineCounts;
 }
 
 export interface Group {
   ws: WorkspaceDto;
   rows: WorkRow[];
   /** Of a linked pair: both machines'. */
-  counts: Counts;
+  counts: MachineCounts;
   twin?: TwinGroup;
 }
 
@@ -120,14 +113,14 @@ export function buildSidebar(workspaces: WorkspaceDto[], tickets: TicketAt[], as
     // Away, nothing of it is known to go on or to ask.
     const rows = twin.offline ? far.group.rows.map((r) => ({ ...r, state: 'idle' as const, time: '' })) : far.group.rows;
     const needs = twin.offline ? [] : far.needs.map((c) => ({ ...c, machine: twin.name }));
-    const counts = twin.offline ? { quiet: 0, working: 0, done: 0 } : far.group.counts;
-    const sum = (k: keyof Counts) => own.group.counts[k] + counts[k];
+    const counts = twin.offline ? { needs: 0, quiet: 0, working: 0, done: 0 } : far.group.counts;
+    const sum = (k: keyof MachineCounts) => own.group.counts[k] + counts[k];
     return {
       needs: [...own.needs, ...needs],
       group: {
         ...own.group,
-        counts: { quiet: sum('quiet'), working: sum('working'), done: sum('done') },
-        twin: { ...twin, rows, needs: needs.length, counts },
+        counts: { needs: sum('needs'), quiet: sum('quiet'), working: sum('working'), done: sum('done') },
+        twin: { ...twin, rows, counts },
       },
     };
   });
@@ -178,7 +171,7 @@ function buildGroup(ws: WorkspaceDto, tickets: TicketAt[], asked: Asked[], ctx: 
     if (agent.status === 'needs_you' && !heldAgents.has(agent.id)) need(`open:${agent.id}`, agent, ticketOf(agent), agent.name, agent.statusChangedMs ?? null, { kind: 'open', line: ctx.reason(agent) ?? tabStatusLabel(agent) });
 
   const n = (s: RowState) => rows.filter((r) => r.state === s).length;
-  return { needs, group: { ws, rows, counts: { quiet: n('quiet'), working: n('working'), done: n('done') } } };
+  return { needs, group: { ws, rows, counts: { needs: needs.length, quiet: n('quiet'), working: n('working'), done: n('done') } } };
 }
 
 /** Exactly the workspace's tabs, in their order there: chats, ticket agents, each with its team, then ticket tabs, then terminals and simulators. */
@@ -187,10 +180,11 @@ function rowsOf(ws: WorkspaceDto, ticketOf: (a: AgentDto) => TicketAt | null, ti
   const agentRow = (agent: AgentDto, under: string | null = null): WorkRow => {
     const quiet = ctx.quiet(agent);
     const limit = limitWaitMs(agent);
+    const checks = checksOf(agent);
     return {
       ...blank, key: `a:${agent.id}`, agent, ticket: ticketOf(agent), title: agent.name, under,
       state: quiet ? 'quiet' : isRunning(agent) ? 'working' : agent.status === 'done' ? 'done' : 'idle',
-      time: limit !== null ? formatWhen(limit, ctx.now) : quiet ? `quiet ${quiet}` : (ctx.elapsed(agent) ?? ''),
+      time: checks ? checksTab(checks, ctx.now) : limit !== null ? formatWhen(limit, ctx.now) : quiet ? `quiet ${quiet}` : (ctx.elapsed(agent) ?? ''),
     };
   };
   const items = stripItems([...topLevel(ws.agents), ...ctx.sims(ws)], ws.groups ?? []);
@@ -219,16 +213,17 @@ export interface Cluster {
   /** How many tabs the split has here; 0 for a row by itself. */
   size: number;
   rows: WorkRow[];
-  /** A line above it: the tickets start here, after the chats. */
+  /** A line above it: the tickets or the terminals start here. */
   line: boolean;
 }
 
-export function clusters(rows: WorkRow[]): Cluster[] {
+/** `lines` is off for a linked remote's tabs: they are one list, as in the workspace. */
+export function clusters(rows: WorkRow[], lines = true): Cluster[] {
   const out: Cluster[] = [];
   for (const r of rows) {
     const last = out.at(-1);
     if (r.split && last?.key === r.split) last.rows.push(r);
-    else out.push({ key: r.split ?? r.key, size: 0, rows: [r], line: r.section === 'tickets' && last?.rows[0].section === 'chats' });
+    else out.push({ key: r.split ?? r.key, size: 0, rows: [r], line: lines && !!last && r.section !== last.rows[0].section });
   }
   for (const c of out) if (c.rows[0].split) c.size = numbered(c.rows).length;
   return out;

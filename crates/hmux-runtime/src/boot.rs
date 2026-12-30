@@ -275,6 +275,9 @@ pub fn finish_acp<H: Host>(
     }
     if let Some(engine) = start_ticket_board(host, rt) {
         on_engine(engine);
+        // An app that loaded before the board was up has no state of the
+        // checks reconcile started again.
+        host.emit("workspaces-changed", serde_json::json!({}));
     }
     // A check worktree a quit left part way through a Bring in.
     crate::link::bring::clean_up(host);

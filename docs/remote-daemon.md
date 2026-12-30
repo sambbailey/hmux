@@ -220,15 +220,18 @@ once. It only works with the iPhone app signed by your own Apple account.
 
 1. On developer.apple.com, as Account Holder or Admin: **Certificates,
    Identifiers & Profiles → Keys → +**. Name it, tick **Apple Push Notification
-   service**, **Continue**, **Configure**. Environment **Sandbox** for an app
-   installed from your Mac, **Production** for one from TestFlight (a key is for
-   one of them); type **Team Scoped**. **Confirm**, then **Download**: Apple gives
-   the file only once.
+   service**, **Continue**, **Configure**. The environment must cover how the app
+   was installed: **Sandbox** from your Mac, **Production** from TestFlight. One
+   key can do for both if it covers both. Type **Team Scoped**. **Confirm**, then
+   **Download**: Apple gives the file only once.
 2. On the Mac and on each server, as the user hmux runs as:
    `hmux-daemon push-key AuthKey_XXXXXXXXXX.p8 --team <your team id>`
-   (add `--testflight` for a Production key). On the Mac the command is in the
+   (add `--testflight` for the app from TestFlight; a key used for both is stored
+   twice, with and without it). On the Mac the command is in the
    app: `/Applications/hmux.app/Contents/MacOS/hmux-daemon`.
 3. **Settings → Notifications → iPhone → Send test**.
+
+To put the app on TestFlight: [testflight.md](testflight.md).
 
 The key is kept in hmux's data folder in a file only your account can read.
 Whoever has it can send alerts to your apps: keep the download safe, and revoke

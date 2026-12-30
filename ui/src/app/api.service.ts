@@ -44,7 +44,17 @@ export interface RunOn {
   appId: string;
   name: string;
 }
+/** A ticket's checks while they wait for a turn or run. An older remote sends none. */
+export interface ChecksDto {
+  state: 'waiting' | 'running';
+  /** Who has the turn a waiting check waits for, when known. */
+  holder?: string;
+  /** When the wait, or the run, began (Unix ms). */
+  sinceMs: number;
+}
+
 export interface AgentDto {
+  checks?: ChecksDto;
   id: string;
   name: string;
   status: string;
@@ -995,6 +1005,7 @@ export interface TicketDto {
   checksFailing: boolean;
   /** Its checks wait for another ticket's to finish. */
   checksQueued?: boolean;
+  checks?: ChecksDto;
   retries: number;
   /** Review only: why the last approve's merge failed. */
   lastError?: string | null;
@@ -1008,6 +1019,10 @@ export interface TicketDto {
   reviewMaxRounds?: number;
   /** Review only: how the reviewer ended its last review. Absent while reviewing or when none ran. */
   reviewVerdict?: 'pass' | 'gave_up' | 'failed' | null;
+  /** Where Proof stands; while Review or Done, how its last run ended. */
+  proof?: ProofState | null;
+  /** While proving: criteria shown so far, of how many the ticket lists. */
+  proofProgress?: [number, number] | null;
   /** Review only: 1-based place in the reviewer queue while waiting for a free reviewer. */
   reviewQueuePosition?: number | null;
   /** Backlog only: held by the plan's usage limit until then (Unix seconds). */
@@ -1108,9 +1123,68 @@ export type StopKind =
   | 'checks'
   | 'review_rounds'
   | 'reviewer_failed'
+  | 'proof_rounds'
+  | 'proof_failed'
+  | 'proof_held'
   | 'merge_waiting'
   | 'merge_failed'
   | 'merger_result';
+/** How a Proof run ended. */
+export type ProofOutcome = 'proved' | 'partly' | 'nothing_to_run' | 'held' | 'failed';
+/** Where Proof stands on a ticket. */
+export type ProofState = 'queued' | 'proving' | 'gave_up' | ProofOutcome;
+export type ProofResult = 'proved' | 'failed' | 'needs_mac' | 'needs_you';
+export interface ProofCriterionDto {
+  text: string;
+  /** Read from the description: the ticket lists no criteria. */
+  ownReading: boolean;
+  result: ProofResult;
+  saw: string;
+  expected: string | null;
+  /** The script's text. */
+  script: string | null;
+  keeps: boolean;
+  shots: string[];
+  output: string;
+  lookedMs: number | null;
+}
+export interface ProofFindingDto {
+  rule: 'layout' | 'styles' | 'tests' | 'functions';
+  what: string;
+  screen: string | null;
+  shot: string | null;
+  /** The base version has it too. */
+  old: boolean;
+}
+export interface ProofViewDto {
+  proofId: number;
+  sha: string;
+  startedMs: number;
+  endedMs: number;
+  round: number;
+  maxRounds: number;
+  outcome: ProofOutcome;
+  reason: string | null;
+  criteria: ProofCriterionDto[];
+  findings: ProofFindingDto[];
+  notes: string[];
+}
+/** Something only the owner or a Mac can tell, not yet looked at. */
+export interface ProofCheckDto {
+  proofId: number;
+  index: number;
+  ticketId: number;
+  title: string;
+  text: string;
+  result: ProofResult;
+  saw: string;
+  endedMs: number;
+  /** The ticket was deleted; what to check stays. */
+  deleted: boolean;
+}
+export type BrowserStateDto =
+  | { state: 'missing' | 'installing' | 'ready' }
+  | { state: 'failed'; detail: string; command: string | null };
 /** A merger agent's result on a ticket's conflict. */
 export interface MergeViewDto {
   id: number;
@@ -2157,6 +2231,27 @@ export class HmuxApi {
   /** The workspace's stops, open first. */
   ticketStops(workspaceId: string): Promise<StopDto[]> {
     return this.t.call<StopDto[]>('ticket_stops', { workspaceId });
+  }
+  /** The ticket's last Proof run. */
+  ticketProofGet(workspaceId: string, id: number): Promise<ProofViewDto | null> {
+    return this.t.call<ProofViewDto | null>('ticket_proof_get', { workspaceId, id });
+  }
+  ticketProofPicture(workspaceId: string, id: number, file: string): Promise<string> {
+    return this.t.call<string>('ticket_proof_picture', { workspaceId, id, file });
+  }
+  ticketProofChecks(workspaceId: string): Promise<ProofCheckDto[]> {
+    return this.t.call<ProofCheckDto[]>('ticket_proof_checks', { workspaceId });
+  }
+  /** The owner says the criterion looks right. */
+  ticketProofLooked(workspaceId: string, proofId: number, index: number): Promise<void> {
+    return this.t.call<void>('ticket_proof_looked', { workspaceId, proofId, index });
+  }
+  proofBrowserState(workspaceId: string): Promise<BrowserStateDto> {
+    return this.t.call<BrowserStateDto>('proof_browser_state', { workspaceId });
+  }
+  /** Starts the download and returns. */
+  proofBrowserInstall(workspaceId: string): Promise<void> {
+    return this.t.call<void>('proof_browser_install', { workspaceId });
   }
   /** One ticket's whole history as text. */
   ticketDebugReport(workspaceId: string, id: number): Promise<string> {

@@ -16,7 +16,7 @@ const row = (id: string, over: Partial<WorkRow> = {}): WorkRow => ({
 });
 const group = (w: WorkspaceDto, rows: WorkRow[] = []): Group => {
   const n = (s: WorkRow['state']) => rows.filter((r) => r.state === s).length;
-  return { ws: w, rows: rows.map((r) => ({ ...r, ws: w })), counts: { quiet: n('quiet'), working: n('working'), done: n('done') } };
+  return { ws: w, rows: rows.map((r) => ({ ...r, ws: w })), counts: { needs: 0, quiet: n('quiet'), working: n('working'), done: n('done') } };
 };
 const host: OverviewHost = {
   ...tabHost, reason: () => null, tabOpen: () => false, machine: (w) => (w.connectionId ? 'studio' : null), leadName: () => null, hasTeammates: () => false,
@@ -281,7 +281,7 @@ describe('OverviewSidebarComponent', () => {
     const linked = (offline = false): SidebarModel => {
       const g = group(HMUX, [row('Panes')]);
       const rows = group(far, [row('Parser')]).rows;
-      return { needs: [], groups: [{ ...g, twin: { ws: far, name: 'devbox', offline, rows, needs: 0, counts: { quiet: 0, working: offline ? 0 : 1, done: 0 } } }] };
+      return { needs: [], groups: [{ ...g, twin: { ws: far, name: 'devbox', offline, rows, counts: { needs: 0, quiet: 0, working: offline ? 0 : 1, done: 0 } } }] };
     };
 
     it('lists the remote’s tabs under the workspace’s own, and folds them by themselves', () => {
@@ -292,6 +292,39 @@ describe('OverviewSidebarComponent', () => {
       expect(titles('hmux')).toEqual(['Panes']);
       // The same fold the workspace's sidebar uses.
       expect(TestBed.inject(OverviewViewService).folds()).toEqual({ far: true });
+    });
+
+    it('is the foot of its workspace’s box, its tabs in one list; folded, the workspace has no box', () => {
+      const m = linked();
+      const rows = [...m.groups[0].twin!.rows, row('Ticket', { section: 'tickets' }), row('zsh', { section: 'terminals' })];
+      const { el, fold, section, click } = render({ needs: [], groups: [{ ...m.groups[0], twin: { ...m.groups[0].twin!, rows } }] });
+      expect(section('hmux').classList.contains('ws-box')).toBe(true);
+      expect([...el.querySelectorAll('.ws-box > .ws-foot .tab .name')].map((x) => x.textContent!.trim())).toEqual(['Parser', 'Ticket', 'zsh']);
+      expect(el.querySelector('.ws-foot .sect')).toBeNull();
+      click(fold('hmux'));
+      expect(section('hmux').classList.contains('ws-box')).toBe(false);
+      expect(el.querySelector('.ws-foot')).toBeNull();
+    });
+
+    it('stands under the heading when only the remote has tabs', () => {
+      const [g] = linked().groups;
+      const { el } = render({ needs: [], groups: [{ ...g, rows: [] }] });
+      expect(el.querySelectorAll('.ws-box .rows').length).toBe(1);
+      expect(el.querySelector('.ws-box > .ws-foot')).toBeTruthy();
+    });
+
+    it('its folded tabs show while searching', () => {
+      TestBed.inject(OverviewViewService).setFold('far', true);
+      const { titles, type } = render(linked());
+      expect(titles('hmux')).toEqual(['Panes']);
+      type('Parser');
+      expect(titles('hmux')).toEqual(['Parser']);
+    });
+
+    it('the workspace’s heading counts who needs you first', () => {
+      const [g] = linked().groups;
+      const { section } = render({ needs: [], groups: [{ ...g, counts: { ...g.counts, needs: 1 } }] });
+      expect([...section('hmux').querySelectorAll('.fold .count')].map((c) => c.getAttribute('aria-label'))).toEqual(['1 needs you', '1 running']);
     });
 
     it('says offline, dims its tabs and offers no new one', () => {

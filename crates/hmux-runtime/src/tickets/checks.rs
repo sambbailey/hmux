@@ -31,7 +31,7 @@ pub fn slot(what: &str, wanted: impl Fn() -> bool) -> Option<Slot> {
 }
 
 #[cfg(not(test))]
-fn lock_path() -> PathBuf {
+pub(crate) fn lock_path() -> PathBuf {
     full_run::default_path()
 }
 
@@ -40,6 +40,10 @@ fn lock_path() -> PathBuf {
 pub(crate) fn lock_path() -> PathBuf {
     std::env::temp_dir().join(format!("hmux-test-full-run-{}.lock", std::process::id()))
 }
+
+/// Tells a check command the branch its work is compared against, so it can
+/// check only what changed.
+pub const BASE_ENV: &str = "HMUX_BASE_BRANCH";
 
 const POLL: Duration = Duration::from_millis(20);
 /// How long to wait for the output pipe to reach EOF after the child is gone.
@@ -50,17 +54,21 @@ const DRAIN_GRACE: Duration = Duration::from_millis(500);
 /// child runs in its own process group, which is SIGKILLed on timeout and
 /// again after a normal exit so background jobs cannot hold the pipe open.
 pub fn run(cmd: &str, cwd: &Path, timeout: Duration, tail_bytes: usize) -> CheckOutcome {
-    run_in(None, cmd, cwd, timeout, tail_bytes)
+    run_in(None, None, cmd, cwd, timeout, tail_bytes, &[])
 }
 
 /// [`run`] in a turn taken with [`slot`]: a full run the command starts
-/// itself does not wait for this one.
+/// itself does not wait for this one. `base` goes to the command as
+/// [`BASE_ENV`]; without one the command inherits none. `envs` are added to
+/// the command's own.
 pub fn run_in(
     turn: Option<&Slot>,
+    base: Option<&str>,
     cmd: &str,
     cwd: &Path,
     timeout: Duration,
     tail_bytes: usize,
+    envs: &[(&str, &str)],
 ) -> CheckOutcome {
     let started = Instant::now();
     // `exec 2>&1` merges stderr into the stdout pipe for the whole command
@@ -70,11 +78,16 @@ pub fn run_in(
     if let Some(pid) = turn.and_then(Slot::holder_pid) {
         shell.env(full_run::HELD_ENV, pid);
     }
+    match base {
+        Some(base) => shell.env(BASE_ENV, base),
+        None => shell.env_remove(BASE_ENV),
+    };
     let spawned = shell
         .arg("-lc")
         .arg(&script)
         .current_dir(cwd)
         .env("PATH", hmux_core::paths::login_path())
+        .envs(envs.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -202,12 +215,30 @@ mod tests {
         let turn = slot("a check", || true).unwrap();
         let out = run_in(
             Some(&turn),
+            None,
             "echo $HMUX_FULL_RUN_HELD",
             &dir(),
             Duration::from_secs(10),
             16_384,
+            &[],
         );
         assert!(out.output_tail.ends_with(turn.holder_pid().unwrap()));
+    }
+
+    #[test]
+    fn a_check_knows_its_base_branch() {
+        for (base, says) in [(Some("trunk"), "[trunk]"), (None, "[]")] {
+            let out = run_in(
+                None,
+                base,
+                r#"echo "[$HMUX_BASE_BRANCH]""#,
+                &dir(),
+                Duration::from_secs(10),
+                16_384,
+                &[],
+            );
+            assert!(out.output_tail.ends_with(says), "{}", out.output_tail);
+        }
     }
 
     #[test]

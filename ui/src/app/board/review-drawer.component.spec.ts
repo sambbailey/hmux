@@ -285,4 +285,41 @@ describe('ReviewDrawerComponent', () => {
     expect(btn(el.querySelector('hmx-ticket-bar .acts') as HTMLElement, 'Approve & merge')).toBeTruthy();
     expect(el.querySelector('.rail-actions, .hero .title')).toBeNull();
   });
+
+  it('a ticket being proved can be approved without proof', async () => {
+    const { el } = await setup(ticket({ subStatus: 'proving', proof: 'proving' }));
+    expect((btn(el, 'Approve without proof') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('shows what Proof found, after the reviewer', async () => {
+    const ticketProofGet = vi.fn(async () => ({ proofId: 1, sha: 'abcdef012', startedMs: 0, endedMs: 1000, round: 0, maxRounds: 2, outcome: 'nothing_to_run', reason: 'Only documents changed.', criteria: [], findings: [], notes: [] }));
+    const { el, f } = await setup(ticket(), { ticketProofGet });
+    await flush(f);
+    expect(el.querySelector('hmx-proof-section')!.textContent).toContain('Only documents changed.');
+  });
+
+  it('keeps Send back and Approve & merge out of the more group', async () => {
+    const texts = (el: HTMLElement, sel: string) => [...el.querySelectorAll(sel)].map((b) => b.textContent!.trim());
+    const { el } = await setup(ticket());
+    expect(texts(el, 'hmx-ticket-bar .items button')).toEqual(['Copy debug report', 'Open tab', 'Delete']);
+    for (const name of ['Send back', 'Approve & merge']) {
+      expect(btn(el, name)!.closest('.acts')).not.toBeNull();
+      expect(btn(el, name)!.closest('.items')).toBeNull();
+    }
+    TestBed.resetTestingModule();
+    const waiting = await setup(ticket({ subStatus: 'waiting for slot' }));
+    expect(btn(waiting.el, 'Start now')!.closest('.acts')).not.toBeNull();
+    expect(btn(waiting.el, 'Start now')!.closest('.items')).toBeNull();
+  });
+
+  it('leads the details with the title for a narrow page', async () => {
+    const { el, f } = await setup(ticket());
+    const title = el.querySelector('.page .rail > .rtitle')!;
+    expect(title.textContent).toBe('Fix it');
+    expect(el.querySelector('.rail')!.firstElementChild).toBe(title);
+    btn(el, 'Delete')!.click();
+    f.detectChanges();
+    expect(el.querySelector('hmx-confirm-dialog')).not.toBeNull();
+    expect(el.querySelector('.page hmx-confirm-dialog')).toBeNull();
+  });
 });

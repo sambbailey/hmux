@@ -240,10 +240,12 @@ fn column_of(state: &str) -> usize {
     }
 }
 
-fn state_tag(t: &TicketDto) -> String {
+fn state_tag(t: &TicketDto, now_ms: u64) -> String {
     let mut s = t.state.clone();
     if let Some(k) = &t.blocked_kind {
         s.push_str(&format!(": {k}"));
+    } else if let Some(c) = &t.checks {
+        s.push_str(&format!(": {}", c.words(now_ms)));
     } else if let Some(sub) = &t.sub_status {
         s.push_str(&format!(": {sub}"));
     }
@@ -275,8 +277,9 @@ pub(super) fn ticket_label(t: &TicketDto) -> String {
     }
 }
 
-fn ticket_line(t: &TicketDto) -> String {
-    let mut line = format!("{} [{}] {}", ticket_label(t), state_tag(t), t.title);
+fn ticket_line(t: &TicketDto, now_ms: u64) -> String {
+    let tag = state_tag(t, now_ms);
+    let mut line = format!("{} [{tag}] {}", ticket_label(t), t.title);
     if let Some(p) = t.progress.as_deref().filter(|p| !p.trim().is_empty()) {
         line.push_str(&format!(" ({})", p.trim()));
     }
@@ -470,13 +473,13 @@ impl TicketEngine {
                 out.push_str("  (empty)\n");
             }
             for t in col {
-                out.push_str(&format!("  {}\n", ticket_line(t)));
+                out.push_str(&format!("  {}\n", ticket_line(t, self.host().now_ms())));
                 for k in t
                     .subtask_ids
                     .iter()
                     .filter_map(|id| b.tickets.iter().find(|k| k.id == *id))
                 {
-                    out.push_str(&format!("    {}\n", ticket_line(k)));
+                    out.push_str(&format!("    {}\n", ticket_line(k, self.host().now_ms())));
                 }
             }
             if hidden > 0 {
@@ -493,7 +496,7 @@ impl TicketEngine {
             "{}: {}\nState: {}\n",
             ticket_label(t),
             t.title,
-            state_tag(t)
+            state_tag(t, self.host().now_ms())
         );
         let f = flags(t);
         if !f.is_empty() {
@@ -918,7 +921,9 @@ impl TicketEngine {
                 }
                 let mut out = match commands::ticket_start(self, project, id)? {
                     StartOutcome::Started => format!("Started {lbl}."),
-                    StartOutcome::Queued(m) => format!("{lbl} queued: {m}."),
+                    StartOutcome::Queued(m) | StartOutcome::Held(m) => {
+                        format!("{lbl} queued: {m}.")
+                    }
                 };
                 let no_check = self.with_db(|db| {
                     let epic = db
@@ -947,7 +952,8 @@ impl TicketEngine {
                     .state;
                 match (to, state) {
                     (TicketState::InProgress, TicketState::Backlog) => {
-                        if let StartOutcome::Queued(m) = commands::ticket_start(self, project, id)?
+                        if let StartOutcome::Queued(m) | StartOutcome::Held(m) =
+                            commands::ticket_start(self, project, id)?
                         {
                             return Ok(format!("{lbl} queued: {m}."));
                         }

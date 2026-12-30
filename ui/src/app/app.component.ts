@@ -51,7 +51,7 @@ import { AgentCellComponent } from './agent-cell.component';
 import { GroupViewComponent } from './group-view.component';
 import { groupOf, leaves, neighbour, removeFromGroups, setRatio } from './group-layout';
 import { DragTarget, TabDrag } from './tab-drag';
-import { claudeLike, commandState, limitWaitMs, statusLabel, tabStatusLabel } from './status';
+import { claudeLike, commandState, limitWaitMs, statusLabel, tabStatusLabel, checksOf, checksTab } from './status';
 import { formatWhen } from './usage';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService, CloseAvail } from './agent-menu.service';
@@ -71,7 +71,7 @@ import { BurnerPopup } from './burner-popup';
 import { labelledTab, MAX_NAME, SideTabComponent, type TabHost } from './side-tab.component';
 import { Burner, burnersOf } from './burners';
 import { atWork } from './subagent-chips';
-import { chipsFor, isTeammateTab, landing, reviewsOf, subsOf, topLevel } from './acp-subagents';
+import { chipsFor, isTeammateTab, landing, reviewMark, reviewsOf, subsOf, topLevel } from './acp-subagents';
 import { HeatService } from './heat.service';
 import { SubagentNames } from './subagent-names.service';
 import { BgTasks } from './bg-tasks';
@@ -827,7 +827,7 @@ export class AppComponent implements OnInit, OnDestroy {
       const live = this.overview.visible() || this.bothSides().flatMap((w) => w.agents).some(
         (a) =>
           this.isClaude(a) &&
-          ((a.status === 'running' && a.statusChangedMs != null) || this.waitingOnBg(a) || a.subagents?.some((s) => s.running)),
+          ((a.status === 'running' && a.statusChangedMs != null) || checksOf(a) !== null || this.waitingOnBg(a) || a.subagents?.some((s) => s.running)),
       );
       if (!live) return;
       this.now.set(Date.now());
@@ -1072,6 +1072,8 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Palette status: a running Claude agent also shows how long it has been running, like its tab. */
   /** A finished one says how long ago it finished ("Done · 2m ago"). */
   private paletteStatus(a: AgentDto): string {
+    const checks = checksOf(a);
+    if (checks) return `${this.statusText(a)} · ${formatElapsed(this.now() - checks.sinceMs)}`;
     if (a.status === 'done' && a.statusChangedMs != null) {
       const t = ago(a.statusChangedMs, this.now());
       return `${this.statusText(a)} · ${t === 'now' ? 'just now' : `${t} ago`}`;
@@ -2288,19 +2290,33 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly paneKeyFn = (id: string) => this.paneKey(id);
   protected readonly leadNameFn = (a: AgentDto) => this.leadNameOf(a);
   protected readonly hasTeammatesFn = (a: AgentDto) => this.hasTeammates(a);
+  private agentsBeside(a: AgentDto): AgentDto[] {
+    return this.workspaces().find((w) => w.agents.some((x) => x.id === a.id))?.agents ?? [];
+  }
+
+  private reviewWords(a: AgentDto): string {
+    const mark = reviewMark(this.agentsBeside(a), a.id);
+    return mark ? { needs_you: 'reviewer needs you', working: 'reviewer running', done: 'reviewer done' }[mark] : '';
+  }
+
   /** What a tab shows, wherever it is listed. */
   protected readonly tabHost: TabHost = {
     statusText: (a) => this.tabStatusText(a),
     elapsed: (a) => (this.isClaude(a) && (a.status === 'running' || this.waitingOnBg(a)) ? this.elapsed(a) : null),
+    checks: (a) => {
+      const c = checksOf(a);
+      return c ? checksTab(c, this.now()) : null;
+    },
     quiet: (a) => this.heats.tabQuiet(a, this.now()),
     limitResets: (a) => this.limitResets(a),
     burners: (a) => this.workingSubs(a),
     finished: (a) => this.finishedList(a).length,
+    review: (a) => reviewMark(this.agentsBeside(a), a.id),
     renaming: (a) => this.editingId() === a.id,
     rename: (a, name) => (name === null ? this.cancelRename() : void this.commitRename(a, name)),
     simState: (s) => this.simState(s),
     simTablet: (s) => this.simTablet(s),
-    railState: (t) => (isSim(t) ? { state: this.simUse(t) || this.simState(t), stopped: false } : { state: this.statusText(t), stopped: t.status === 'stopped' && commandState(t) !== 'done' }),
+    railState: (t) => (isSim(t) ? { state: this.simUse(t) || this.simState(t), stopped: false } : { state: [this.statusText(t), this.reviewWords(t)].filter(Boolean).join(' · '), stopped: t.status === 'stopped' && commandState(t) !== 'done' }),
   };
 
   protected readonly overviewHost: OverviewHost = {

@@ -21,7 +21,9 @@ use super::config::{self, AgentTicketMode, BoardConfig, PermissionMode};
 use super::confirm::Confirms;
 use super::db::Db;
 use super::host::TicketHost;
+use super::live_checks::{self, ChecksDto, ChecksState};
 use super::machine::{self, block_kind, Input, BLOCK_ASK, BLOCK_ERROR};
+use super::machine::{SUB_MERGING, SUB_RUNNING_CHECKS};
 use super::stops::{self, EndedBy, StopKind};
 use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
 use crate::eventlog;
@@ -96,8 +98,8 @@ pub(super) struct Inner {
     pub(super) trigger_zone: Mutex<Option<TimeZone>>,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
-    /// Tickets (project, id) waiting their turn to run checks.
-    pub(super) queued: Mutex<HashSet<(String, u32)>>,
+    /// The checks now waiting for their turn or running.
+    pub(super) live_checks: Mutex<live_checks::Registry>,
     /// What each ticket's planner last read of its text, so it never writes
     /// over words of the owner's it has not seen. Lost on restart: the planner
     /// is then shown the text again before its next edit.
@@ -105,6 +107,8 @@ pub(super) struct Inner {
     /// Epics whose reset cascade is running. Their sub-tasks do not start
     /// meanwhile, so the cascade needs no lock held across host calls.
     pub(super) resetting: Mutex<HashSet<(String, u32)>>,
+    /// Live Proof agents by (project, ticket).
+    pub(super) proofs: Mutex<HashMap<(String, u32), Arc<super::proof_agent::Session>>>,
     /// Same for reviewer slots (`schedule_reviewers`).
     pub(super) rsched: Mutex<()>,
     /// Chat tabs' asking board tools waiting for the owner (see `board_tools`).
@@ -138,6 +142,9 @@ pub enum StartOutcome {
     Started,
     /// Board full: the ticket waits in Backlog; the message says why.
     Queued(String),
+    /// A sub-task whose epic is not running: the start was refused and the
+    /// ticket is unchanged.
+    Held(String),
 }
 
 #[derive(Clone)]
@@ -152,6 +159,14 @@ pub(super) fn parent_ready(db: &Db, project: &str, parent: u32) -> Result<bool> 
         .ticket(project, parent)?
         .is_some_and(|p| matches!(p.state, TicketState::InProgress | TicketState::Blocked));
     Ok(open && db.active_run(project, parent)?.is_some())
+}
+
+/// Whether run `id` is the ticket's live one and the ticket is at its checks.
+pub(super) fn is_at_checks(t: &Ticket, live: Option<&Run>, id: i64) -> bool {
+    matches!(
+        t.sub_status.as_deref(),
+        Some(SUB_RUNNING_CHECKS | SUB_MERGING)
+    ) && live.is_some_and(|r| r.id == id)
 }
 
 /// Clears an epic's resetting mark on every exit path.
@@ -231,9 +246,10 @@ impl TicketEngine {
                 limit_seen: AtomicBool::new(false),
                 trigger_zone: Mutex::new(None),
                 plan_open: Mutex::new(()),
-                queued: Default::default(),
+                live_checks: Default::default(),
                 plan_seen: Mutex::new(HashMap::new()),
                 resetting: Mutex::new(HashSet::new()),
+                proofs: Mutex::default(),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),
                 #[cfg(test)]
@@ -330,7 +346,7 @@ impl TicketEngine {
 
     /// Why a Backlog epic or sub-task cannot start now, if it cannot: an epic
     /// needs sub-tasks and a free epic slot; a sub-task needs its epic's run.
-    fn epic_hold(&self, project: &str, t: &Ticket) -> Result<Option<String>> {
+    fn epic_hold(&self, project: &str, t: &Ticket) -> Result<Option<StartOutcome>> {
         self.with_db(|db| {
             if t.kind == TicketKind::Epic {
                 if db.children(project, t.id)?.is_empty() {
@@ -343,13 +359,15 @@ impl TicketEngine {
                     .filter(|x| super::is_open_epic(x))
                     .count();
                 if open >= max {
-                    return Ok(Some(format!(
+                    return Ok(Some(StartOutcome::Queued(format!(
                         "Waiting for a free epic slot ({open} of {max} running)"
-                    )));
+                    ))));
                 }
             } else if let Some(pid) = t.parent_id {
                 if self.is_resetting(project, pid) || !parent_ready(db, project, pid)? {
-                    return Ok(Some("Waiting for the epic to start".to_string()));
+                    return Ok(Some(StartOutcome::Held(
+                        "Waiting for the epic to start".to_string(),
+                    )));
                 }
             }
             Ok(None)
@@ -358,7 +376,8 @@ impl TicketEngine {
 
     /// Start a Backlog ticket if a slot is free. A full board leaves it in
     /// Backlog and returns `Queued` with the message to show; the scheduler
-    /// starts it when a slot frees. The check and the start share the
+    /// starts it when a slot frees. A sub-task whose epic is not running
+    /// returns `Held`. The check and the start share the
     /// scheduler lock so concurrent starts cannot overshoot the limit.
     pub fn start_if_free(&self, project: &str, id: u32) -> Result<StartOutcome> {
         let outcome = {
@@ -374,8 +393,8 @@ impl TicketEngine {
                 _ => None,
             };
             let counts = ticket.as_ref().is_some_and(|t| t.kind == TicketKind::Task);
-            if let Some(msg) = hold {
-                StartOutcome::Queued(msg)
+            if let Some(refused) = hold {
+                refused
             } else if is_backlog && counts && running >= max {
                 StartOutcome::Queued(format!(
                     "Waiting for a free slot ({running} of {max} running)"
@@ -615,7 +634,22 @@ impl TicketEngine {
 
     /// Step + persist + effects, without the board_changed/schedule epilogue.
     pub(super) fn apply(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
-        let t = self.apply_step(project, id, input);
+        let t = self.apply_step(project, id, input, None);
+        self.wake_waiters();
+        t
+    }
+
+    /// [`Self::apply`] for the result of `run`'s checks, or what follows from a
+    /// pre-merge check: dropped when the run is no longer the ticket's live one
+    /// at its checks (stopped, or reset and started again while the command ran).
+    pub(super) fn apply_checked(
+        &self,
+        project: &str,
+        id: u32,
+        run: i64,
+        input: Input,
+    ) -> Result<Ticket> {
+        let t = self.apply_step(project, id, input, Some(run));
         self.wake_waiters();
         t
     }
@@ -627,7 +661,13 @@ impl TicketEngine {
         cv.notify_all();
     }
 
-    fn apply_step(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
+    fn apply_step(
+        &self,
+        project: &str,
+        id: u32,
+        input: Input,
+        checked_run: Option<i64>,
+    ) -> Result<Ticket> {
         // The three ways a ticket comes back from Review by taking a slot. The
         // count and the move share the scheduler lock, let go before effects.
         let takes_slot = matches!(
@@ -663,6 +703,10 @@ impl TicketEngine {
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             let run = db.active_run(project, id)?;
+            // Looked at under the same lock as the change.
+            if checked_run.is_some_and(|r| !is_at_checks(&prev, run.as_ref(), r)) {
+                return Ok(prev);
+            }
             let mut cfg = match run.as_ref().and_then(snapshot) {
                 Some(c) => c,
                 None => config::load(&db, project)?,
@@ -749,6 +793,12 @@ impl TicketEngine {
                 let d = &step.run_delta;
                 if let Some(n) = d.review_rounds {
                     r2.review_rounds = n;
+                }
+                if let Some(n) = d.proof_rounds {
+                    r2.proof_rounds = n;
+                }
+                if d.unprove {
+                    r2.proved_sha = None;
                 }
                 if let Some(n) = d.conflict_attempts {
                     r2.conflict_attempts = n;
@@ -960,6 +1010,7 @@ impl TicketEngine {
 
     pub(super) fn after(&self, project: &str) {
         self.schedule_reviewers(project);
+        self.schedule_proofs(project);
         self.schedule_inner(project);
         self.autoplan_next(project);
         self.host().board_changed(project);
@@ -1203,7 +1254,10 @@ impl TicketEngine {
             Ok(None) => {
                 return match self.with_db(|db| db.merge_of_agent(agent_id)) {
                     Ok(Some(_)) => self.on_merger_event(agent_id, ev),
-                    _ => self.on_reviewer_event(agent_id, ev),
+                    _ => match self.with_db(|db| db.run_by_proof_agent(agent_id)) {
+                        Ok(Some(run)) => self.on_proof_event(&run, agent_id, ev),
+                        _ => self.on_reviewer_event(agent_id, ev),
+                    },
                 };
             }
             Err(e) => {
@@ -1476,7 +1530,27 @@ impl TicketEngine {
 
     /// The ticket's checks are waiting for another ticket's to finish.
     pub fn checks_queued(&self, project: &str, id: u32) -> bool {
-        lock(&self.inner.queued).contains(&(project.to_string(), id))
+        self.checks_of(project, id)
+            .is_some_and(|c| c.state == ChecksState::Waiting)
+    }
+
+    /// Where the ticket's checks stand, while it is at them.
+    pub fn checks_of(&self, project: &str, id: u32) -> Option<ChecksDto> {
+        self.check_entries(Some((project, id)))
+            .into_iter()
+            .rev()
+            .find(|e| self.at_checks(&e.project, e.ticket, e.run))
+            .map(|e| e.checks)
+    }
+
+    /// The same for every ticket's agent, by agent id.
+    pub fn agent_checks(&self) -> HashMap<String, ChecksDto> {
+        // Oldest first, so the newest check of an agent wins.
+        self.check_entries(None)
+            .into_iter()
+            .filter(|e| self.at_checks(&e.project, e.ticket, e.run))
+            .map(|e| (e.agent, e.checks))
+            .collect()
     }
 
     /// Block until no worker thread is running (test hook).

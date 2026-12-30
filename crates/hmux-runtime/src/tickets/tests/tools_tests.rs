@@ -737,6 +737,11 @@ fn submit_wait_is_bounded() {
         started.elapsed() < Duration::from_millis(1500),
         "returned at the bound"
     );
+    // The agent's call is over; its checks are not.
+    assert_eq!(
+        e.eng.agent_checks().get(AGENT).map(|c| c.state),
+        Some(crate::tickets::live_checks::ChecksState::Running)
+    );
     e.eng.idle();
     assert_eq!(
         ticket(&e, 1).state,

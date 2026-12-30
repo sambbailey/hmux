@@ -897,6 +897,43 @@ fn board_get_accepts_dotted_label() {
 }
 
 #[test]
+fn board_tools_name_the_check_state() {
+    let Some(e) = env(json!({"check_command": "sleep 1"})) else {
+        return;
+    };
+    user_ticket(&e, "one");
+    e.eng.idle();
+    let slot = crate::tickets::checks::slot(&format!("hmux checks for T-7 of {P}"), || true);
+    let submit = Input::Submit {
+        summary: "done".into(),
+        has_commits: true,
+        dirty: false,
+    };
+    e.eng.input(P, 1, submit).unwrap();
+    let until = |what: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !call(&e, "board_list", json!({})).unwrap().contains(what) {
+            assert!(Instant::now() < end, "never read {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    until("T-1 [in_progress: waiting to run checks, after T-7]");
+    let got = call(&e, "board_get", json!({"id": 1})).unwrap();
+    assert!(
+        got.contains("State: in_progress: waiting to run checks, after T-7"),
+        "{got}"
+    );
+    drop(slot);
+    until("T-1 [in_progress: running checks for ");
+    let got = call(&e, "board_get", json!({"id": 1})).unwrap();
+    assert!(
+        got.contains("State: in_progress: running checks for "),
+        "{got}"
+    );
+    e.eng.idle();
+}
+
+#[test]
 fn board_list_nests_children() {
     let Some(e) = env(json!({"auto_start": false})) else {
         return;

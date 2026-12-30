@@ -1,3 +1,4 @@
+import { checksLabel } from '../status';
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto, AskOptionDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
@@ -7,6 +8,7 @@ import { TicketCommitsComponent } from './ticket-commits.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
 import { MergeResultComponent } from './merge-result.component';
+import { ProofSectionComponent } from './proof-section.component';
 import { CopyReportComponent } from './copy-report.component';
 import { PlanStepsComponent } from './plan-steps.component';
 import { NeedsYouComponent } from './needs-you.component';
@@ -59,7 +61,19 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'checks_passed': return { label: 'Checks passed', detail: '' };
     case 'checks_failed': return { label: 'Checks failed', detail: str(p, 'output_tail') };
     case 'checks_skipped': return { label: 'Checks skipped', detail: '' };
-    case 'approve': return { label: 'Approved', detail: '' };
+    case 'approve': return { label: (p as Record<string, unknown> | null)?.['without_proof'] ? 'Approved without proof' : 'Approved', detail: '' };
+    case 'proof_pass': {
+      const outcome = str(p, 'outcome');
+      const label = outcome === 'partly' ? 'Proof: not fully proved' : outcome === 'nothing_to_run' ? 'Proof: nothing to run' : 'Proof passed';
+      return { label, detail: str(p, 'reason') };
+    }
+    case 'proof_held': return { label: 'Proof: waits for you', detail: str(p, 'why') };
+    case 'proof_send_back': {
+      const round = (p as Record<string, unknown> | null)?.['round'];
+      return { label: round ? `Proof sent back (round ${num(p, 'round')}/${num(p, 'max_rounds')})` : 'Proof sent back', detail: str(p, 'notes') };
+    }
+    case 'proof_gave_up': return { label: 'Proof gave up: round limit reached', detail: str(p, 'notes') };
+    case 'proof_failed': return { label: 'Proof couldn’t run', detail: str(p, 'error') };
     case 'merge_error': return { label: 'Merge failed', detail: str(p, 'error') };
     case 'branch_changed': return { label: 'Branch changed after review: reviewing again', detail: str(p, 'error') };
     case 'merge_waiting': return { label: 'Waiting for main checkout', detail: str(p, 'error') };
@@ -97,6 +111,10 @@ export const DRAWER_STYLES = `
   .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 10px 14px 0 32px; box-sizing: border-box; }
   .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
   .dot[data-status='needs_you'] { background: var(--st-needs-you); }
+  .dot[data-status='limited'] { box-sizing: border-box; width: 7px; height: 7px; background: transparent; border: 1.5px solid var(--text-3); }
+  .dot[data-status='checks'] { animation: pulse 1.8s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.3; } }
+  @media (prefers-reduced-motion: reduce) { .dot[data-status='checks'] { animation: none; } }
   .id { color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
   .hints { flex: none; display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 32px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
   .kbd { font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 6px; padding: 2px 6px; }
@@ -113,6 +131,8 @@ export const DRAWER_STYLES = `
   .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .fk { color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
   .fv { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The checks' words and time are longer than the rail is wide. */
+  .fv.wrap { white-space: normal; }
   .fv.bad, .del { color: var(--danger); }
   .add { color: var(--st-done); }
   :host([data-layout='page']) .hero, :host([data-layout='page']) .cols { width: 100%; max-width: 1040px; margin: 0 auto; box-sizing: border-box; }
@@ -148,6 +168,17 @@ export const DRAWER_STYLES = `
   }
   textarea:focus { border-color: var(--focus-border); outline: none; box-shadow: 0 0 0 3px var(--focus-ring); }
   button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .page { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container: ticketpage / inline-size; }
+  .rtitle { display: none; margin: 0; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
+  @container ticketpage (max-width: 720px) {
+    .hero { padding-left: 16px; padding-right: 16px; }
+    .cols { flex-direction: column; overflow-y: auto; }
+    .body { flex: none; overflow: visible; padding: 20px 16px 24px; }
+    .rail { order: -1; width: 100%; flex-direction: row; flex-wrap: wrap; gap: 10px 24px; padding: 16px; overflow: visible; border-left: 0; border-bottom: 1px solid var(--hairline); }
+    .rtitle, .rail > .muted { flex: 1 0 100%; }
+    .rtitle { display: block; }
+    .field { max-width: 100%; }
+  }
 `;
 
 const STATE_LABEL: Record<string, string> = { backlog: 'Backlog', in_progress: 'In progress', blocked: 'Needs you', review: 'Review', done: 'Done' };
@@ -165,30 +196,31 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [NeedsYouComponent, CopyReportComponent, MergeResultComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
+  imports: [NeedsYouComponent, CopyReportComponent, MergeResultComponent, ProofSectionComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': '"page"' },
   template: `
     <hmx-ticket-bar [label]="labelOf(ticket())" [title]="ticket().title" [state]="label()" [dot]="dot()" (closed)="closed.emit()">
       @if (ticket().state !== 'backlog') {
-        <hmx-copy-report [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
+        <hmx-copy-report barMore data-keep-open [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
+      }
+      @if (isBacklog() && !editing() && ticket().proposed) {
+        <button barMore type="button" class="hmx-gbtn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
       }
       @if (isBacklog() && !editing()) {
-        @if (ticket().proposed) {
-          <button type="button" class="hmx-gbtn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
-        }
-        <button type="button" class="hmx-gbtn" [disabled]="busy()" (click)="startEdit()">Edit</button>
+        <button barMore type="button" class="hmx-gbtn" [disabled]="busy()" (click)="startEdit()">Edit</button>
       }
       @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
-        <button type="button" class="hmx-gbtn" (click)="confirming.set('reset')">Reset</button>
+        <button barMore type="button" class="hmx-gbtn" (click)="confirming.set('reset')">Reset</button>
       }
       @if (canDelete()) {
-        <button type="button" class="hmx-gbtn" (click)="confirming.set('delete')">Delete</button>
+        <button barMore type="button" class="hmx-gbtn bar-danger" (click)="confirming.set('delete')">Delete</button>
       }
       @if (isBacklog() && !editing()) {
         <button type="button" class="hmx-gbtn primary" [disabled]="busy() || noSubtasks()" [attr.title]="noSubtasks() ? 'Add sub-tasks first' : null" (click)="start()">Start</button>
       }
     </hmx-ticket-bar>
+    <div class="page">
     @if (ticket().branch) {
       <div class="hero">
         <div class="tabs" role="tablist" aria-label="Ticket sections">
@@ -234,6 +266,7 @@ export function stateLabel(state: string): string {
       }
       @if (ticket().state !== 'backlog') {
         <hmx-merge-result [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" />
+        <hmx-proof-section [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" (openTicket)="openTicket.emit($event)" />
       }
       @if (ticket().state === 'in_progress' && ticket().progress; as p) {
         <div class="now"><span class="dot" aria-hidden="true"></span>{{ p }}</div>
@@ -353,7 +386,8 @@ export function stateLabel(state: string): string {
       }
     </div>
     <aside class="rail" aria-label="Details">
-      <div class="field"><span class="fk">Status</span><span class="fv">@if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }{{ label() }}</span></div>
+      <h2 class="rtitle">{{ ticket().title }}</h2>
+      <div class="field"><span class="fk">Status</span><span class="fv" [class.wrap]="ticket().checks">@if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }{{ label() }}</span></div>
       @if (ticket().agentId; as a) {
         <div class="field"><span class="fk">Agent</span><span class="fv"><button type="button" class="link" (click)="openTab.emit(a)">Open tab</button></span></div>
       }
@@ -370,6 +404,7 @@ export function stateLabel(state: string): string {
         <div class="muted no-check">No check command: tests won't run automatically. Set one in board settings.</div>
       }
     </aside>
+    </div>
     </div>
     @if (confirming(); as c) {
       <hmx-confirm-dialog [title]="(c === 'delete' ? 'Delete ' : 'Reset ') + labelOf(ticket()) + '?'" [body]="confirmBody(c)"
@@ -449,15 +484,25 @@ export class TicketDrawerComponent {
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
   protected readonly tab = signal<'overview' | 'commits'>('overview');
+  /** Wall clock for the checks' time; ticks only while the ticket has checks. */
+  private readonly now = signal(Date.now());
+  private readonly atChecks = computed(() => !!this.ticket().checks);
+  private readonly clock = effect((onCleanup) => {
+    if (!this.atChecks()) return;
+    this.now.set(Date.now());
+    const tick = setInterval(() => this.now.set(Date.now()), 1000);
+    onCleanup(() => clearInterval(tick));
+  });
   protected readonly label = computed(() => {
     const t = this.ticket();
+    if (t.checks && t.state !== 'blocked') return `${checksLabel(t.checks)} · ${formatElapsed(this.now() - t.checks.sinceMs)}`;
     if (t.checksQueued) return 'Waiting to run checks';
     // A merge blocked by the main checkout says so instead of just "In review".
     return t.state === 'review' && t.subStatus === 'waiting for main checkout' ? 'Waiting for main checkout' : stateLabel(t.state);
   });
   protected readonly dot = computed(() => {
     const d = ticketDot(this.ticket());
-    return d === 'running' || d === 'needs_you' ? d : null;
+    return d === 'running' || d === 'needs_you' || d === 'limited' || d === 'checks' ? d : null;
   });
   protected readonly permission = signal<Extract<AcpTabState, { type: 'permission' }> | null>(null);
   /** Set once Start now succeeded, so the waiting line goes before the board refreshes. */

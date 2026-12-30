@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Layout rules fixture</title>
+    <style>
+      body { margin: 0; font: 14px sans-serif; }
+      section { padding: 16px; display: none; }
+      section.on { display: block; }
+      button { font: inherit; height: 28px; padding: 0 12px; }
+      .frame { width: 160px; height: 40px; overflow: hidden; border: 1px solid; position: relative; }
+      .wide { width: 260px; height: 20px; background: #ddd; }
+      .fits { width: 100px; height: 20px; }
+      .page-wide { width: 120vw; height: 20px; }
+      .pull { position: relative; top: -8px; display: block; }
+      .row { display: flex; gap: 8px; }
+      .shade { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.3); }
+      .tiny { width: 14px; height: 14px; padding: 0; }
+      .clip { width: 80px; overflow: hidden; white-space: nowrap; }
+      .dots { text-overflow: ellipsis; }
+      .list { height: 60px; overflow: auto; }
+      .menu { position: absolute; top: 4px; left: 4px; width: 200px; height: 80px; background: #fff; border: 1px solid; }
+      .anchor { position: relative; }
+    </style>
+  </head>
+  <body>
+    <section id="bad-overflow"><div class="frame"><div class="wide"></div></div></section>
+    <section id="good-overflow"><div class="frame"><div class="fits"></div></div></section>
+
+    <section id="bad-sideways"><div class="page-wide">wide</div></section>
+    <section id="good-sideways"><div class="fits">narrow</div></section>
+
+    <section id="bad-overlap"><button>One</button><span class="pull">Text over the button</span></section>
+    <section id="good-overlap"><div class="row"><button>One</button><button>Two</button></div></section>
+
+    <section id="bad-covered"><div class="frame"><button>Under</button><div class="shade"></div></div></section>
+    <section id="good-covered"><label><input type="checkbox" style="width: 20px; height: 20px" /> Named</label></section>
+
+    <section id="bad-small"><button class="tiny" aria-label="Close">x</button></section>
+    <section id="good-small"><label style="display: inline-block; padding: 8px"><input type="checkbox" /> Pick</label></section>
+
+    <section id="bad-cut"><div class="clip">A very long line of text that is cut off</div></section>
+    <section id="good-cut"><div class="clip dots">A very long line of text that ends in dots</div></section>
+
+    <section id="good-list">
+      <div class="list"><button>a</button><br /><button>b</button><br /><button>c</button><br /><button>d</button></div>
+      <button>After the list</button>
+    </section>
+    <section id="good-menu">
+      <div class="anchor">
+        <div class="row"><button>Behind</button><button>Also behind</button></div>
+        <div class="menu" role="menu"><button role="menuitem">Rename</button></div>
+      </div>
+    </section>
+
+    <script>
+      const only = new URLSearchParams(location.search).get('only');
+      for (const s of document.querySelectorAll('section')) s.classList.toggle('on', s.id === only);
+    </script>
+  </body>
+</html>

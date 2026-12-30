@@ -128,6 +128,34 @@ fn get_state_carries_heats() {
 }
 
 #[test]
+fn fill_checks_marks_the_agent() {
+    use crate::tickets::live_checks::{ChecksDto, ChecksState};
+    let h = host();
+    let id = dispatch(&h, "get_state", json!({})).unwrap()["workspaces"][0]["id"].clone();
+    let ws = hmux_core::ids::WorkspaceId(id.as_str().unwrap().to_string());
+    for name in ["one", "two"] {
+        crate::app_state::lock(&h.state.store)
+            .add_agent(&ws, Some(name), hmux_core::store::AgentKind::Claude)
+            .unwrap();
+    }
+    let mut dto = get_state(&h, NoArgs {}).unwrap();
+    let marked = dto.workspaces[0].agents[0].id.clone();
+    let checks = ChecksDto {
+        state: ChecksState::Waiting,
+        holder: Some("T-7".into()),
+        since_ms: 5,
+    };
+    crate::dto::fill_checks(&mut dto, &[(marked, checks)].into());
+    let json = serde_json::to_value(&dto).unwrap();
+    let agents = &json["workspaces"][0]["agents"];
+    assert_eq!(
+        agents[0]["checks"],
+        json!({"state": "waiting", "holder": "T-7", "sinceMs": 5})
+    );
+    assert_eq!(agents[1].get("checks"), None);
+}
+
+#[test]
 fn last_actions_is_dispatchable() {
     let h = host();
     assert_eq!(dispatch(&h, "last_actions", json!({})).unwrap(), json!([]));

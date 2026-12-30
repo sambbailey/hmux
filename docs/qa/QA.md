@@ -44,7 +44,11 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 ## Open bugs
 | ID | Sev | Title | Status |
 |---|---|---|---|
-| B-12 | Major (QA tooling) | QA driver `eval`/`text`/`click` refused by the CSP (`unsafe-eval`); workaround: CSP overlay for the QA build (3/3; still open at ff4baed) | open |
+| B-15 | Major | Ticket page actions (Approve & merge, Send back, Start now, close) are off-screen at 700px; rail keeps 240px (2026-12-30) | open, ticket T-50 |
+| B-16 | Major | A refused Start on a waiting sub-task still clears its "starts after" (2/2, 2026-12-30) | open, ticket T-51 |
+| B-17 | Minor | `board_create` says the ticket auto-starts when auto-start is off | open |
+| B-18 | Minor | `tab_exited` stop shows an internal adapter log line as its reason (2/2) | open |
+| B-19 | Minor | Git side pane squeezes the chat to 75px in a 700px window (2/2) | open |
 | B-13 | Critical | All agents (6 Claude tabs + 6 Claude Code tabs) died in the same ms on 2026-12-06 18:01:52Z: the shared `tmux -L hmux` server went away; cause unknown. See `docs/qa/2026-12-08-tmux-server-death-investigation.md` | recovery built 2026-12-23 (feat/tmux-recovery): agents are brought back after a server death, the death is logged (`tmux server gone`), and `kill-server` from an agent is refused. Seen again 2026-12-16 15:03:11Z and 2026-12-27 18:58:12Z. Cause of the last one found: Force Quit in the Dock on a Chrome an agent had opened made macOS SIGTERM the tmux server too. Not fixed |
 | B-14 | Minor (tests) | `hmux-test-api-*` tmux servers from cargo tests leak (10 alive on 2026-12-08); same doc | fixed 2026-12-23: one test ended with its pane attached, which kept its server alive; it now detaches. Fixtures also name their socket after the test pid, and each test run ends servers whose test process is gone |
 | B-6 | Major | Subagent panel "Message via lead" fails: `pane not attached`, nothing typed (2/2) | open |
@@ -76,6 +80,7 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 - O-23 Global agent-teams env makes named background agents teammates (no Subagent hooks); O-24 panel shows injected system-reminder prompt row; O-25 one "Finished" banner per lead wake-up while subagents run [FIXED in c52e1b3, re-verify]; O-26 synthetic task-notification prompt clears done chips; O-27 lead shows Done not Idle while subagents run [FIXED in c52e1b3, re-verify]; O-28 SubagentStop has no last_assistant_message.
 
 - O-29 `hmux qa new-agent --kind acp` rejected by the CLI though the app accepts it. O-30 A subagent in its finish grace when a new lead run starts lingers as a chip through that run (sets off B-10). O-31 Each subagent finish gets a toast + Glass sound; a 4-subagent burst gave 6 overlapping sounds in 3 s. O-32 Settings "Play sound: With each banner" also covers toasts now. O-33 Lead ran "4 agents in parallel" serially (model choice). O-34 Relay logs `exit 0` for a signalled adapter (tab still marked crashed). O-35 Context meter 10% → 4% across a mid-turn reconnect (single). O-30 still present at ff4baed (stale chips id1/id2 lingered through the next run) but no longer sets off B-10. O-31/O-32 fixed in 3df3633 (verified). O-36 (single) after `stop_agent`, viewing an old Claude tab restarted its adapter (`start gen 4`) while state stayed `stopped`; a live `hmc-` session was left at quit. O-37 (unconfirmed) right after `hmux qa add-project`, `button.new` created the tab in the previously shown project. Test note: Claude Code refuses `sleep N` in Bash; use long text output for long turns. System Events scoped to `com.hmux.app.qa` can answer the native Remove sheet.
+- O-38 A question an Unattended agent decides itself is not listed under Stops. O-39 A waiting ticket with no plan says "Queued" on its page without naming what it waits for. O-40 Ticket checks queue behind other full runs even when the command is `true`; Reset is refused meanwhile.
 
 ## Cursor tab (T-75), 2026-12-05
 Protocol checked by hand against the real `cursor-agent acp` (2026.11.22): `docs/acp-cursor-spike.md`. Automated: fake-adapter runtime tests (launch dispatch, not installed, logged out, no subagents for Cursor leads, queue instead of steering, Claude account reload skips Cursor tabs) and UI specs (+ menu row, palette entry, notices, hidden Claude-only controls). Full `npm test` green.
@@ -159,6 +164,8 @@ Covered by cargo and UI tests only; not run in the app (ticket agents must not l
 
 Spends a little of each account's usage. From a Claude tab, in one workspace with a Codex, a Grok and a second Claude tab. 1 passed on 2026-12-29 through the daemon (all three replied); the rest is not run.
 
+Run 2026-12-30 (T-45): 8, 9, 10, 11 PASS (10 in dark and light, at 1200 and 700px).
+
 1. `@` the Codex tab, "ask it to reply with the word ready": the Claude tab shows "Messaged Codex", the Codex tab "Message from" the Claude tab, and the reply wakes Claude once under "Message from Codex". A click on a line opens its text. Same for Grok and the other Claude tab.
 2. No `@`: Claude says it can't message the agent and why.
 3. A fourth question after one `@` is refused; a new `@` allows three more.
@@ -167,9 +174,9 @@ Spends a little of each account's usage. From a Claude tab, in one workspace wit
 6. Quit and reopen hmux while the target works: Claude hears the reply once.
 7. The target's account is at 90% or more of a limit: refused, nothing reaches the target.
 8. Both chats at desktop width and in a narrow window: the lines stay on one line, long names cut.
-9. T-25, not run. Give a second Claude tab a long job (for example "run `sleep 20` six times, one call each, then say done"), then `@` it from another and ask a question. It takes the question at its next step, calls `reply_agent`, carries on and finishes its job; the asker gets only the reply, not "done".
-10. T-25, not run. Ask a busy Codex tab: the queue row reads "Sends when <name> finishes this turn", cut with an ellipsis in a narrow window, the question text still visible. Check dark and light.
-11. T-25, not run. Ask a busy Claude tab, then quit and reopen hmux before it replies: it replies once, and the asker hears it once.
+9. T-25. Give a second Claude tab a long job (for example "run `sleep 20` six times, one call each, then say done"), then `@` it from another and ask a question. It takes the question at its next step, calls `reply_agent`, carries on and finishes its job; the asker gets only the reply, not "done".
+10. T-25. Ask a busy Codex tab: the queue row reads "Sends when <name> finishes this turn", cut with an ellipsis in a narrow window, the question text still visible. Check dark and light.
+11. T-25. Ask a busy Claude tab, then quit and reopen hmux before it replies: it replies once, and the asker hears it once.
 
 ## Fixed (re-verify on the next run)
 | ID | Fix |
@@ -184,6 +191,7 @@ Spends a little of each account's usage. From a Claude tab, in one workspace wit
 | B-4 | `5219163` accept thread stops waiting inline after 3 idle clients in a row. Re-verified 2026-12-02 (5 idle clients) |
 | B-7 | `1f2dc24` chip timer ticks while any chip runs, whatever the lead's status (QA ran on `5bbf7eb`, before it; spec 'chip timers keep ticking while the lead is idle') |
 | O-26 | task-notification wake-up prompts no longer clear done chips (`TaskNotification` hook event; real owner prompt still does) |
+| B-12 | driver `eval` / `text` / `click` worked with no CSP overlay on master `7cd012b2`, 2026-12-30 |
 | O-14 | `98257bf` `kill_server` removes the socket file; tests no longer leak |
 
 ## Git view in a narrow window (T-12), 2026-12-29
@@ -203,7 +211,7 @@ Claude Code 2.1.358, `claude -p /autocompact`: saved setting alone "1m (from set
 "200k (from CLAUDE_CODE_AUTO_COMPACT_WINDOW)"; with a settings file's `env` naming 300000 as well, "300k",
 so a value in a settings file's `env` wins over hmux's.
 
-Not run (needs the running app). Steps:
+Run 2026-12-30 (T-45): 2, 3 PASS; 4 PARTIAL (variable set, `/autocompact` not typed); 1 not run. Steps:
 1. Settings › Context window 200k, Compact at 90. Start a new Claude tab and give it a long task in one turn.
    Expect "Compact conversation" mid-turn before the ring reaches 100%, and the work going on after.
 2. Window Auto, a model with no saved window: the ring is a share of 400k.
@@ -216,7 +224,7 @@ The app sends Auto-compact, Compact at and Context window to each remote on conn
 Mac. A headless `hmux-daemon` also saves them as its own, so its other tabs follow (two apps: the last
 to send wins for those). Another Mac running hmux keeps its own Settings and its tabs.
 
-Not run (needs the running app). Headless remote with the new `hmux-daemon`:
+Not run (needs a remote and a second Mac; owner's list in the T-45 report). Headless remote with the new `hmux-daemon`:
 1. Settings › Context window 200k, then connect. Its `settings.json` has `"contextWindow": 200000`.
 2. New Claude Code terminal tab on it: `/autocompact` says "200k (from CLAUDE_CODE_AUTO_COMPACT_WINDOW)".
 3. With "Run Claude on: This Mac", a new Claude chat on it: the ring is a share of 200k.
@@ -228,6 +236,15 @@ Another Mac (B) as the remote, both with this build:
    tab opened on B itself has no `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
 7. A chat from A on B with "Run Claude on: This Mac": the ring is a share of 200k and compacts at 75%.
 
+## Open checks of T-14 to T-32 (T-45), 2026-12-30
+| Case | Result |
+|---|---|
+| 25.1 Unattended: merger Apply/Send back/Undo, lock, re-review, level 7/10, tab restart, stale permission, Stops, Copy report (T-14) | PARTIAL: actions PASS; level 7 not under Stops (O-38), macOS alert not observed, merger drawer narrow fails (B-15), remote UNTESTED |
+| 25.2 Designs in questions: ticket view, tab, Overview, typed and picked answers (T-15, T-16) | PARTIAL: those PASS; "Open file" not clicked (opens another app); plan change, remote, iPhone UNTESTED |
+| 25.3 Sub-task chain and labels, wide and narrow (T-18, T-20, T-26) | PARTIAL: chain, card and labels PASS; drawer wait line UNTESTED (O-39); B-16, B-17 |
+| 25.4 Locked merge, nudge status, full-run queue, queue after restart (T-19, T-21, T-22, T-24) | PASS (two-chat queue run used a private lock file) |
+| 25.5 Send-back by owner and reviewer waits for a slot (T-27) | PARTIAL: behaviour PASS; narrow Start now cut with sidebar open (B-15) |
+
 ## Run history
 | Date | Target | Scope | Result | Report |
 |---|---|---|---|---|
@@ -236,3 +253,4 @@ Another Mac (B) as the remote, both with this build:
 | 2026-11-30 | hmux QA (master 5bbf7eb) | Subagent chips with a real 2-background-subagent run | 0 Blocker, 0 Critical, 1 Major (B-6), 1 Minor (B-7), 6 observations | `docs/qa/2026-11-30-subagent-chips-qa-report.md` |
 | 2026-12-02 | hmux QA (test/all 7dfefa3, 0.3.14; QA build plus a CSP overlay so the driver works) | Combined build: Claude tabs in tmux (14.x), subagent auto-close, toasts, terminal Stopped fix, no Workflow for leads; CLI/protocol regression | 0 Blocker, 1 Critical (B-8), 3 Major (B-9, B-10, B-12 tooling), 1 Minor unconfirmed (B-11), 7 observations; B-1 to B-4 re-verified fixed | `docs/qa/2026-12-02-combined-build-qa-report.md` |
 | 2026-12-02 | hmux QA (test/all ff4baed, CSP overlay again) | Re-run of B-8 to B-11, sound burst, identical-text reports, 14.x and auto-close smoke | B-8, B-9, B-10, B-11, O-31, O-32 verified fixed; B-12 still open; 2 new observations (O-36, O-37) | same report, re-run section |
+| 2026-12-30 | hmux QA (master 7cd012b2, reused build; follow-up built from 336d4021; throwaway data) | Real-app checks left open by T-14 to T-32 | 0 Blocker, 0 Critical, 2 Major (B-15, B-16), 3 Minor, 3 observations; B-12 fixed | `docs/qa/2026-12-30-t45-open-checks-qa-report.md` |

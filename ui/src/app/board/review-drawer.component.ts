@@ -7,6 +7,7 @@ import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
 import { MergeResultComponent } from './merge-result.component';
+import { ProofSectionComponent } from './proof-section.component';
 import { CopyReportComponent } from './copy-report.component';
 import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
 import { SENT_BACK_LINE, ticketLabel, waitsForSlot } from './ticket-card.component';
@@ -23,17 +24,17 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
  */
 @Component({
   selector: 'hmx-review-drawer',
-  imports: [CopyReportComponent, MergeResultComponent, TicketBarComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
+  imports: [CopyReportComponent, MergeResultComponent, ProofSectionComponent, TicketBarComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review " + label()', '(keydown.escape)': 'onEscape($event)', '[attr.data-layout]': '"page"' },
   template: `
     <hmx-ticket-bar [label]="label()" [title]="ticket().title" state="Review" dot="done" (closed)="closed.emit()">
-      <hmx-copy-report [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
+      <hmx-copy-report barMore data-keep-open [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
       @if (ticket().agentId) {
-        <button type="button" class="hmx-gbtn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
+        <button barMore type="button" class="hmx-gbtn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
       }
       @if (!isBusy(ticket())) {
-        <button type="button" class="hmx-gbtn" (click)="confirmingDelete.set(true)">Delete</button>
+        <button barMore type="button" class="hmx-gbtn bar-danger" (click)="confirmingDelete.set(true)">Delete</button>
       }
       @if (!waiting()) {
         <button type="button" class="hmx-gbtn" [disabled]="!notes().trim() || busy() || isBusy(ticket())" (click)="sendBack()">Send back</button>
@@ -43,9 +44,10 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
       } @else if (conflicts().length) {
         <button type="button" class="hmx-gbtn primary" [disabled]="busy() || isBusy(ticket())" (click)="rebase()">Rebase first</button>
       } @else {
-        <button type="button" class="hmx-gbtn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">{{ ticket().parentId != null ? 'Approve' : 'Approve &amp; merge' }}</button>
+        <button type="button" class="hmx-gbtn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">{{ ticket().subStatus === 'proving' ? 'Approve without proof' : ticket().parentId != null ? 'Approve' : 'Approve &amp; merge' }}</button>
       }
     </hmx-ticket-bar>
+    <div class="page">
     <div class="cols">
     <div class="body main">
       @if (parent(); as p) {
@@ -85,6 +87,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
           </section>
         }
       }
+      <hmx-proof-section [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" (openTicket)="openTicket.emit($event)" />
       <section>
         <h3 class="sec-title">Agent summary</h3>
         @if (summary(); as s) {
@@ -144,6 +147,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
       }
     </div>
     <aside class="rail" aria-label="Details">
+      <h2 class="rtitle">{{ ticket().title }}</h2>
       <div class="field"><span class="fk">Status</span><span class="fv">Review</span></div>
       @if (ticket().branch; as b) {
         <div class="field"><span class="fk">Branch</span><span class="fv mono" [title]="b">{{ b }}</span></div>
@@ -161,6 +165,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
       }
     </aside>
     </div>
+    </div>
     @if (confirmingDelete()) {
       <hmx-confirm-dialog [title]="'Delete T-' + ticket().id + '?'" body="Stops its agent and deletes its worktree and branch, including any commits."
         confirmLabel="Delete" [danger]="true" (confirmed)="confirmingDelete.set(false); remove()" (cancelled)="confirmingDelete.set(false)" />
@@ -176,7 +181,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
     .vdetail { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }
     .reviewing { color: var(--st-running); }
     .summary { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .changes-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .changes-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
     .changes-head button { white-space: nowrap; }
     .changes-head .sec-title { margin: 0; }
     .commits-btn { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }

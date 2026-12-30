@@ -118,6 +118,10 @@ import type {
   TriggerInput,
   TriggerLastDto,
   TriggersDto,
+  BrowserStateDto,
+  ProofCheckDto,
+  ProofCriterionDto,
+  ProofViewDto,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
@@ -255,7 +259,7 @@ export function mockShell(cwd: string): string[] {
 }
 
 /** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) `terminals` (agents and terminals mixed) `simulators`, `team` (a lead with four teammates), or `overview` (the scene of its mock), `overview-many` (20 workspaces, 30 agents) and `overview-idle`. */
-export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators' | 'team' | 'overview' | 'overview-many' | 'overview-idle';
+export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators' | 'team' | 'overview' | 'overview-many' | 'overview-idle' | 'checks';
 
 /** The `limit` scenario: the Claude tab waits, and the limit lifts in 40 minutes. */
 const MOCK_LIMIT_S = Math.floor(Date.now() / 1000) + 2_400;
@@ -418,6 +422,38 @@ function overviewState(scenario: MockScenario): StateDto {
   return { selectedWorkspaceId: 'w1', heats, workspaces };
 }
 
+const PROOF_TITLE = 'Keep Push reachable in a narrow Git view';
+
+/** The two Proof results of docs' approved mock: merged, or sent back with Push cut off. */
+function mockProof(sentBack: boolean): ProofViewDto {
+  const now = Date.now();
+  const criterion = (text: string, saw: string, shots: string[], over: Partial<ProofCriterionDto> = {}): ProofCriterionDto => ({
+    text, ownReading: false, result: 'proved', saw, expected: null, script: "expect(await page.getByText('Push').isVisible(), 'Push is in view');",
+    keeps: false, shots, output: 'ok  Push is in view', lookedMs: null, ...over,
+  });
+  const first = sentBack
+    ? criterion('Push and Pull stay in view at 700 px', 'it is cut off by the toolbar, 26 px past its right edge.', ['a-1440.png', 'a-1000.png', 'a-700.png'], { result: 'failed', expected: 'Push can be clicked at 700 px.', output: 'FAIL Push is in view' })
+    : criterion('Push and Pull stay in view at 700 px', 'Clicked Push at 700 px. The commit reached the test remote, and the count was still 0 after a reload.', ['a-1440.png', 'a-1000.png', 'a-700.png']);
+  return {
+    proofId: sentBack ? 2 : 1,
+    sha: '94b0d74c1f2e8a9b3d5c6e7f8091a2b3c4d5e6f7',
+    startedMs: now - 11 * 60_000,
+    endedMs: now,
+    round: sentBack ? 1 : 0,
+    maxRounds: 2,
+    outcome: sentBack ? 'failed' : 'partly',
+    reason: null,
+    criteria: [
+      first,
+      criterion('A long branch name shortens first', 'A 60-character branch name ends in an ellipsis. No button moved.', ['b-700.png']),
+      criterion('Push with nothing to push says so', 'Clicked Push on an even branch. “Nothing to push” showed, and no request was sent.', ['c-1000.png']),
+      criterion('Resizing the window feels smooth', 'A judgement. Nothing errored while the window was resized 20 times.', [], { result: 'needs_you', script: null, output: '' }),
+    ],
+    findings: sentBack ? [{ rule: 'layout', what: 'overflow at 700 px: button “Push”', screen: 'Git view', shot: 'a-700.png', old: false }] : [],
+    notes: [],
+  };
+}
+
 function mockTickets(): OpenTicket[] {
   const now = Date.now();
   const t = (id: number, title: string, min: number, over: Partial<OpenTicket>): OpenTicket => ({
@@ -472,7 +508,25 @@ function crowdState(): StateDto {
   return { selectedWorkspaceId: 'w1', heats, workspaces: [{ id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', lastAgentId: 'c1', groups: [], agents }] };
 }
 
+/** T-55 waits for its turn while T-54 runs its checks, both agents' turns over; T-56 is at work (docs/design/checks-state-mock.html). */
+function checksScene() {
+  const now = Date.now();
+  return [
+    { id: 'k55', ticket: 55, title: 'Say when checks wait', status: 'done', checks: { state: 'waiting' as const, holder: 'T-54', sinceMs: now - 130_000 } },
+    { id: 'k54', ticket: 54, title: 'Remote files', status: 'idle', checks: { state: 'running' as const, sinceMs: now - 185_000 } },
+    { id: 'k56', ticket: 56, title: 'Schedules', status: 'running', checks: undefined },
+  ];
+}
+
+function checksState(): StateDto {
+  const agents = checksScene().map(({ id, ticket, title, status, checks }): AgentDto => ({
+    id, name: `T-${ticket} ${title}`, status, kind: 'acp', ticketOf: `T-${ticket}`, statusChangedMs: Date.now() - 761_000, ...(checks ? { checks } : {}),
+  }));
+  return { selectedWorkspaceId: 'w1', workspaces: [MOCK_HOME(), { id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', agents, lastAgentId: 'k55', groups: [], isRepo: true }] };
+}
+
 function initialState(scenario: MockScenario): StateDto {
+  if (scenario === 'checks') return checksState();
   if (scenario === 'crowd') return crowdState();
   if (scenario.startsWith('overview')) return overviewState(scenario);
   if (scenario === 'terminals') return terminalsState();
@@ -775,6 +829,7 @@ export class MockHmuxApi implements Api {
   private settings: SettingsDto = { ...DEFAULT_SETTINGS };
 
   private readonly limited: boolean;
+  private readonly atChecks: boolean;
   /** `still`: no status cycling (stable screenshots). */
   constructor(
     scenario: MockScenario = 'full',
@@ -784,6 +839,7 @@ export class MockHmuxApi implements Api {
   ) {
     this.state = stamp(initialState(scenario));
     this.limited = scenario === 'limit';
+    this.atChecks = scenario === 'checks';
     this.simsOn = scenario === 'simulators';
     if (this.limited) {
       const a = this.state.workspaces.flatMap((w) => w.agents).find((x) => x.id === 'a13');
@@ -1740,12 +1796,20 @@ export class MockHmuxApi implements Api {
       diffStat: null, checksFailing: false, retries: 0, screenshots: [],
       design: '', plan: [] as PlanStepDto[], planApprovedMs: null, planChange: null, planStage: 'talk' as const,
     };
+    if (this.atChecks) {
+      return checksScene().map(({ id, ticket, title, checks }): TicketDto => ({
+        ...base, id: ticket, title, state: 'in_progress', position: ticket, agentId: id, branch: `hmux/t-${ticket}`,
+        subStatus: checks ? 'running checks' : null, ...(checks ? { checks, checksQueued: checks.state === 'waiting' } : {}),
+      }));
+    }
     const parent: TicketDto = { ...base, id: this.nextTicket++, title: 'Add the export button', state: 'in_progress', position: 0, agentId: null };
     const child: TicketDto = {
       ...base, id: this.nextTicket++, title: 'Document the export button', state: 'backlog', position: 0, agentId: null,
       createdByLabel: `T-${parent.id}`, startsAfter: parent.id, waiting: true,
     };
-    const tickets = [parent, child, ...this.seedPlanTickets(base)];
+    const proved: TicketDto = { ...base, id: 41, title: PROOF_TITLE, state: 'done', position: 0, agentId: null, proof: 'partly' };
+    const sentBack: TicketDto = { ...base, id: 42, title: PROOF_TITLE, state: 'in_progress', position: 1, agentId: null };
+    const tickets = [parent, child, ...this.seedPlanTickets(base), proved, sentBack];
     if (this.limited) {
       parent.agentId = 'a13';
       for (const t of tickets) if (t.state === 'backlog' && t.kind !== 'epic' && !t.waiting) t.limitedUntil = MOCK_LIMIT_S;
@@ -1958,6 +2022,37 @@ export class MockHmuxApi implements Api {
       stop(3, 13, 'Find bar', 'stopped', 'agent stopped without finishing', { endedBy: 'hmux', outcome: 'resumed' }),
       stop(4, 4, 'Old spike', 'tab_exited', 'agent tab exited', { deleted: true, agentId: null, outcome: 'deleted' }),
     ];
+  }
+  /** What the owner has marked "Looks right", as `proofId:index`. */
+  private looked = new Set<string>();
+  async ticketProofGet(_workspaceId: string, id: number): Promise<ProofViewDto | null> {
+    if (id !== 41 && id !== 42) return null;
+    const proof = mockProof(id === 42);
+    proof.criteria.forEach((c, i) => (c.lookedMs = this.looked.has(`${proof.proofId}:${i}`) ? Date.now() : null));
+    return proof;
+  }
+  async ticketProofPicture(_w: string, _id: number, file: string): Promise<string> {
+    const width = Number(/(\d+)\.png$/.exec(file)?.[1] ?? 1000);
+    return `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="${width / 5}" height="120"><rect width="100%" height="100%" fill="gray" opacity="0.2"/></svg>`;
+  }
+  async ticketProofChecks(_workspaceId: string): Promise<ProofCheckDto[]> {
+    const proof = mockProof(false);
+    return proof.criteria.flatMap((c, index) =>
+      c.result === 'needs_you' && !this.looked.has(`${proof.proofId}:${index}`)
+        ? [{ proofId: proof.proofId, index, ticketId: 41, title: PROOF_TITLE, text: c.text, result: c.result, saw: c.saw, endedMs: proof.endedMs, deleted: false }]
+        : [],
+    );
+  }
+  async ticketProofLooked(workspaceId: string, proofId: number, index: number): Promise<void> {
+    this.looked.add(`${proofId}:${index}`);
+    this.boardChanged(workspaceId);
+  }
+  async proofBrowserState(_workspaceId: string): Promise<BrowserStateDto> {
+    return this.browser;
+  }
+  private browser: BrowserStateDto = { state: 'missing' };
+  async proofBrowserInstall(_workspaceId: string): Promise<void> {
+    this.browser = { state: 'ready' };
   }
   async ticketDebugReport(_workspaceId: string, id: number): Promise<string> {
     return `T-${id} debug report (mock)`;

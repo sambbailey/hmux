@@ -42,6 +42,35 @@ pub trait TicketHost: Send + Sync {
     fn screenshots_root(&self) -> PathBuf;
     /// Where planners' UI mocks are stored (see `plan::mock_path`).
     fn mocks_root(&self) -> PathBuf;
+    /// Proof's browser, scripts and run folders (see `proof_browser`).
+    fn proofs_root(&self) -> PathBuf;
+    /// The lock one proof at a time holds on this machine.
+    fn proof_lock(&self) -> PathBuf {
+        super::proof_agent::default_lock()
+    }
+    /// How long a Proof agent may work, not counting builds and replays.
+    fn proof_limit(&self) -> std::time::Duration {
+        super::proof_agent::PROOF_LIMIT
+    }
+    /// What Proof needs on this machine, or why it can't run.
+    fn proof_preflight(&self, cfg: &BoardConfig) -> Result<(), String> {
+        super::proof_browser::preflight(&self.proofs_root(), cfg)
+    }
+    /// What runs Proof's scripts.
+    fn proof_runner(&self) -> Result<Box<dyn super::proof_replay::Runner>, String> {
+        let runner = super::proof_replay::NodeRunner::at(&self.proofs_root())?;
+        Ok(Box::new(runner))
+    }
+    /// Create the Proof agent's tab in the ticket's worktree `cwd`, on
+    /// `cfg.proof_model` and `cfg.proof_effort`; `parent` is the ticket agent's tab.
+    fn create_proof_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        cfg: &BoardConfig,
+        parent: &str,
+    ) -> anyhow::Result<String>;
     /// Create an ACP tab in `cwd` and apply the model, effort and permission
     /// mode from `cfg`. `label` is the ticket it works on (`ticket_of`).
     /// Returns the agent (tab) id.
@@ -199,6 +228,8 @@ pub trait TicketHost: Send + Sync {
     /// The pending chat confirms changed; `pending` is the full list.
     fn confirms_changed(&self, pending: &[ConfirmRequest]);
     fn board_changed(&self, project: &str);
+    /// Something shown on agents' tabs changed beside their status.
+    fn agents_changed(&self) {}
     /// Mark the tab as needing the user (on) or not (off).
     fn set_needs_you(&self, agent_id: &str, on: bool);
     fn now_ms(&self) -> u64;
@@ -330,6 +361,10 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         self.state().core.paths.data_dir.join("ticket-mocks")
     }
 
+    fn proofs_root(&self) -> PathBuf {
+        self.state().core.paths.data_dir.join("ticket-proofs")
+    }
+
     /// Creates the tab without starting its adapter: that happens on the first
     /// prompt, which the engine sends only after the run record exists, so the
     /// adapter's `session/new` sees an active run and offers the `tickets` MCP
@@ -375,6 +410,39 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 mode: Some(cfg.reviewer_permission_mode.acp_id().to_string()),
                 model: cfg.reviewer_model.clone(),
                 effort: cfg.reviewer_effort.clone(),
+            },
+        )?;
+        {
+            let state = self.state();
+            let mut store = lock(&state.store);
+            if let Some(info) = store
+                .agent_mut(&AgentId(id.clone()))
+                .and_then(|a| a.acp.as_mut())
+            {
+                info.review_of = Some(parent.to_string());
+            }
+            store.save()?;
+        }
+        AppSink(self.app.clone()).workspaces_changed();
+        Ok(id)
+    }
+
+    fn create_proof_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        cfg: &BoardConfig,
+        parent: &str,
+    ) -> anyhow::Result<String> {
+        let id = self.create_tab(
+            project,
+            name,
+            cwd,
+            StartPicks {
+                mode: Some(cfg.reviewer_permission_mode.acp_id().to_string()),
+                model: cfg.proof_model.clone(),
+                effort: cfg.proof_effort.clone(),
             },
         )?;
         {
@@ -810,6 +878,10 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
     fn board_changed(&self, project: &str) {
         self.app
             .emit("board-changed", json!({ "workspaceId": project }));
+    }
+
+    fn agents_changed(&self) {
+        self.app.emit("workspaces-changed", json!({}));
     }
 
     fn set_needs_you(&self, agent_id: &str, on: bool) {

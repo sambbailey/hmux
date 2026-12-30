@@ -3,7 +3,8 @@ import { Component, Injector, afterNextRender, computed, effect, inject, input, 
 import { AgentDto, HmuxApi, SubagentDto } from './api.service';
 import { BgTasks } from './bg-tasks';
 import { isVoiceEligible } from './voice';
-import { claudeLike, commandState, limitWaitMs, tabStatusLabel } from './status';
+import { formatElapsed } from './elapsed';
+import { checksOf, claudeLike, commandState, limitWaitMs, shownStatus, tabStatusLabel } from './status';
 import { CommandEndComponent } from './command-end.component';
 import { HeatService } from './heat.service';
 import { OverviewViewService } from './overview/overview-view.service';
@@ -61,7 +62,9 @@ import { MachineNameComponent } from './machine-name.component';
     <div class="status-line">
       <hmx-machine-name [tabId]="agent().id" />
       <span class="st" [attr.data-status]="statusTone()">{{ statusText() }}</span>
-      @if (limitResets(); as t) {
+      @if (checksFor(); as t) {
+        <span class="st-time mono">· {{ t }}</span>
+      } @else if (limitResets(); as t) {
         <span class="st-time mono">· resets {{ t }}</span>
       } @else if (quiet(); as t) {
         <span class="st-time quiet mono">· quiet {{ t }}</span>
@@ -219,7 +222,13 @@ export class AgentCellComponent {
   protected readonly statusTone = computed(() => {
     const c = commandState(this.agent());
     if (c) return c === 'failed' ? 'stopped' : c;
-    return this.dot() ? this.agent().status : 'shell';
+    return this.dot() ? shownStatus(this.agent()) : 'shell';
+  });
+  /** How long its ticket's checks have waited or run ("3:05"). */
+  protected readonly checksFor = computed(() => {
+    this.elapsed(); // changes every second: count along with it
+    const c = checksOf(this.agent());
+    return c ? formatElapsed(Date.now() - c.sinceMs) : null;
   });
   /** When the usage limit this tab waits for lifts ("16:10"), or null when it isn't waiting. */
   protected readonly limitResets = computed(() => {

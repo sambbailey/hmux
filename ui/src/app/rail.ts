@@ -1,4 +1,4 @@
-import { commandState } from './status';
+import { commandState, shownStatus } from './status';
 import { AgentDto } from './api.service';
 
 export type RailState = 'needs_you' | 'done' | 'working' | 'quiet';
@@ -8,7 +8,7 @@ export const DONE_FRESH_MS = 60 * 60_000;
 
 /** A working agent, or a command tab whose command hasn't ended (its status stays idle). */
 export function isRunning(a: AgentDto): boolean {
-  return a.status === 'running' || commandState(a) === 'running';
+  return shownStatus(a) === 'running' || commandState(a) === 'running';
 }
 
 /** Whether an agent has recent activity: needs you, running, or finished within DONE_FRESH_MS (unknown time counts as fresh). */
@@ -21,7 +21,7 @@ export function isBusy(a: AgentDto, now: number): boolean {
 export function railState(agents: AgentDto[]): { state: RailState; needsCount: number } {
   const needsCount = agents.filter((a) => a.status === 'needs_you').length;
   if (needsCount > 0) return { state: 'needs_you', needsCount };
-  if (agents.some((a) => a.status === 'done')) return { state: 'done', needsCount };
+  if (agents.some((a) => shownStatus(a) === 'done')) return { state: 'done', needsCount };
   if (agents.some(isRunning)) return { state: 'working', needsCount };
   return { state: 'quiet', needsCount };
 }

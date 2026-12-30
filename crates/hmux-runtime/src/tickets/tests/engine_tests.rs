@@ -1,3 +1,4 @@
+use crate::tickets::live_checks::{ChecksDto, ChecksState};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -536,7 +537,9 @@ fn failing_checks_prompt_with_output_and_count() {
     let d = e.eng.detail(P, 1).unwrap();
     assert_eq!(d.ticket.state, TicketState::InProgress);
     assert_eq!(d.run.unwrap().check_failures, 1);
-    assert!(prompts(&e).iter().any(|p| p.contains("nope-output")));
+    assert!(prompts(&e)
+        .iter()
+        .any(|p| p.contains("nope-output") && p.contains("rerun what failed")));
 }
 
 #[test]
@@ -2218,18 +2221,29 @@ fn reconcile_interrupted_checks() {
         .blocked_reason
         .unwrap()
         .contains("hmux restarted during checks"));
+    assert_eq!(e.eng.checks_of(P, 1), None);
 }
 
 #[test]
 fn reconcile_interrupted_checks_auto_resume_resubmits() {
-    let Some(e) = started(json!({"check_command": "true", "on_restart": "auto_resume"})) else {
-        return;
-    };
-    work(&e, 1, "w.txt", "w\n");
-    leave_sub_status(&e, 1, "running checks");
-    e.eng.reconcile_all();
-    e.eng.idle();
-    assert_eq!(state(&e, 1).state, TicketState::Review);
+    // The turn is free, and then held by another run.
+    for held in [false, true] {
+        let Some(e) = started(json!({"check_command": "sleep 1", "on_restart": "auto_resume"}))
+        else {
+            return;
+        };
+        work(&e, 1, "w.txt", "w\n");
+        leave_sub_status(&e, 1, "running checks");
+        let slot = held.then(|| crate::tickets::checks::slot("a test", || true));
+        e.eng.reconcile_all();
+        if held {
+            wait_until("waiting again", || is(&e, 1, ChecksState::Waiting));
+        }
+        drop(slot);
+        wait_until("running again", || is(&e, 1, ChecksState::Running));
+        e.eng.idle();
+        assert_eq!(state(&e, 1).state, TicketState::Review);
+    }
 }
 
 #[test]
@@ -2378,6 +2392,9 @@ fn reconcile_skips_ticket_started_concurrently() {
         submitted_sha: None,
         recoveries: Default::default(),
         level_scale: hmux_core::must_ask::LEVEL_SCALE,
+        proof_agent_id: None,
+        proof_rounds: 0,
+        proved_sha: None,
     };
     e.eng.with_db(|db| db.insert_run(&run)).unwrap();
     drop(guard);
@@ -3286,6 +3303,55 @@ fn subtasks_wait_for_epic_in_progress() {
 }
 
 #[test]
+fn refused_start_on_a_waiting_subtask_changes_nothing() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("A", 1)).unwrap();
+    let mut b = nsub("B", 1);
+    b.starts_after = Some(2);
+    e.eng.create(P, b).unwrap();
+    e.eng.idle();
+    let before = state(&e, 3);
+    let events = e.eng.detail(P, 3).unwrap().events;
+
+    let out = crate::tickets::commands::ticket_start(&e.eng, P, 3).unwrap();
+    e.eng.idle();
+    assert_eq!(
+        out,
+        StartOutcome::Held("Waiting for the epic to start".into())
+    );
+    let after = state(&e, 3);
+    assert_eq!(after.starts_after, before.starts_after);
+    assert_eq!(after.proposed, before.proposed);
+    assert_eq!(after.updated_ms, before.updated_ms);
+    assert_eq!(after.state, before.state);
+    assert_eq!(e.eng.detail(P, 3).unwrap().events, events);
+
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    assert_eq!(state(&e, 3).state, TicketState::Backlog);
+    assert_eq!(state(&e, 3).starts_after, Some(2));
+}
+
+#[test]
+fn refused_start_keeps_a_parked_subtask_parked() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    let mut a = nsub("A", 1);
+    a.proposed = true;
+    e.eng.create(P, a).unwrap();
+    e.eng.idle();
+    crate::tickets::commands::ticket_start(&e.eng, P, 2).unwrap();
+    e.eng.idle();
+    assert!(state(&e, 2).proposed);
+}
+
+#[test]
 fn subtask_worktree_cut_from_epic_branch() {
     let Some(e) = env(json!({"max_concurrent": 3})) else {
         return;
@@ -3866,7 +3932,7 @@ fn integrate_prompt_names_the_check_command() {
         .find(|p| p.contains("You own integration"))
         .unwrap();
     assert!(
-        p.contains("(`true` or the project's usual test command)"),
+        p.contains("(only those for what you touched: submitting runs `true` in full)"),
         "{p}"
     );
 }
@@ -4435,6 +4501,8 @@ fn limit_tick_is_quiet_when_nothing_changed() {
     assert_eq!(e.host.calls().len(), before);
 }
 
+#[path = "proof_agent_tests.rs"]
+mod proof_agent_tests;
 #[path = "trigger_tests.rs"]
 mod trigger_tests;
 
@@ -5399,6 +5467,256 @@ fn a_queued_check_says_so() {
     assert_eq!(state(&e, 1).state, TicketState::Review);
 }
 
+fn checks(e: &Env, id: u32) -> Option<ChecksDto> {
+    e.eng.checks_of(P, id)
+}
+
+fn is(e: &Env, id: u32, state: ChecksState) -> bool {
+    checks(e, id).is_some_and(|c| c.state == state)
+}
+
+#[test]
+fn a_waiting_check_names_the_holder() {
+    for (what, holder) in [
+        (format!("hmux checks for T-7 of {P}"), Some("T-7")),
+        ("a test".to_string(), None),
+    ] {
+        let Some(e) = running(json!({"check_command": "true"}), 1) else {
+            return;
+        };
+        let slot = crate::tickets::checks::slot(&what, || true);
+        e.eng.input(P, 1, submit()).unwrap();
+        // The lock is shared by the tests of this process: another may hold it.
+        wait_until("waiting", || is(&e, 1, ChecksState::Waiting));
+        if slot.is_some() {
+            wait_until("holder", || {
+                checks(&e, 1).is_some_and(|c| c.holder.as_deref() == holder)
+            });
+        }
+        drop(slot);
+        e.eng.idle();
+        assert_eq!(checks(&e, 1), None);
+    }
+}
+
+#[test]
+fn two_submitted_tickets_one_runs_one_waits() {
+    let Some(e) = running(json!({"check_command": "sleep 1", "max_concurrent": 2}), 2) else {
+        return;
+    };
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("running", || is(&e, 1, ChecksState::Running));
+    e.eng.input(P, 2, submit()).unwrap();
+    wait_until("second waits", || {
+        checks(&e, 2).is_some_and(|c| c.holder.as_deref() == Some("T-1"))
+    });
+    assert!(is(&e, 1, ChecksState::Running));
+    assert!(e.eng.checks_queued(P, 2));
+    assert!(!e.eng.checks_queued(P, 1));
+    e.eng.idle();
+    assert!(e.eng.agent_checks().is_empty());
+}
+
+#[test]
+fn a_reset_ticket_shows_no_checks() {
+    // While it waits for its turn.
+    let Some(e) = running(json!({"check_command": "true"}), 1) else {
+        return;
+    };
+    let slot = crate::tickets::checks::slot("a test", || true);
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("waiting", || is(&e, 1, ChecksState::Waiting));
+    // Checks in flight refuse a reset: the owner stops the ticket first.
+    e.eng.block_all_stopped();
+    assert_eq!(checks(&e, 1), None);
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    assert_eq!(checks(&e, 1), None);
+    assert!(e.eng.agent_checks().is_empty());
+    drop(slot);
+    e.eng.idle();
+    // While the command runs.
+    let Some(e) = running(json!({"check_command": "sleep 1"}), 1) else {
+        return;
+    };
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("running", || is(&e, 1, ChecksState::Running));
+    e.eng.block_all_stopped();
+    assert_eq!(checks(&e, 1), None);
+    assert!(e.eng.agent_checks().is_empty());
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    assert_eq!(checks(&e, 1), None);
+    assert!(e.eng.agent_checks().is_empty());
+    e.eng.idle();
+}
+
+/// A check command that waits for the gate: each release lets one command
+/// through, with the exit code written.
+fn gated_check(dir: &Path) -> (String, impl Fn(&str)) {
+    let gate = dir.join("gate");
+    let tmp = dir.join("tmp");
+    let command = format!(
+        "until [ -e '{g}' ]; do sleep 0.02; done; r=$(cat '{g}'); rm '{g}'; exit $r",
+        g = gate.display()
+    );
+    let release = move |code: &str| {
+        std::fs::write(&tmp, code).unwrap();
+        std::fs::rename(&tmp, &gate).unwrap();
+    };
+    (command, release)
+}
+
+#[test]
+fn an_old_check_does_not_clear_a_new_one() {
+    // The old command passes, then fails: neither result is the new run's.
+    for old_exit in ["0", "1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (command, release) = gated_check(dir.path());
+        let Some(e) = running(json!({"check_command": command}), 1) else {
+            return;
+        };
+        e.eng.input(P, 1, submit()).unwrap();
+        wait_until("running", || is(&e, 1, ChecksState::Running));
+        e.eng.block_all_stopped();
+        e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+        // Auto-start picks it up again, as a new run.
+        wait_until("started again", || {
+            state(&e, 1).state == TicketState::InProgress
+                && e.eng.with_db(|db| db.active_run(P, 1)).unwrap().is_some()
+        });
+        e.eng.input(P, 1, submit()).unwrap();
+        wait_until("waits behind itself", || is(&e, 1, ChecksState::Waiting));
+        assert_eq!(checks(&e, 1).unwrap().holder, None);
+        release(old_exit);
+        // The old check leaves the registry only once it is done with its result.
+        wait_until("old check gone", || {
+            e.eng.check_entries(Some((P, 1))).len() == 1
+        });
+        wait_until("new run runs", || is(&e, 1, ChecksState::Running));
+        let t = state(&e, 1);
+        assert_eq!(t.state, TicketState::InProgress, "old exit {old_exit}");
+        assert_eq!(t.sub_status.as_deref(), Some("running checks"));
+        release("0");
+        e.eng.idle();
+        assert_eq!(state(&e, 1).state, TicketState::Review);
+    }
+}
+
+/// T-1 approved and running its gated check before the merge, with the
+/// base's commit and the run from before. `late` commits after the submit, so
+/// the check is the one before a changed branch is refused.
+fn pre_merge_check(e: &Env, release: &impl Fn(&str), late: bool) -> (String, crate::tickets::Run) {
+    release("0");
+    to_review(e, 1, "b.txt", "b\n");
+    if late {
+        work(e, 1, "late.txt", "late\n");
+    }
+    let base = base_sha(e);
+    let run = e.eng.with_db(|db| db.active_run(P, 1)).unwrap().unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_until("running", || is(e, 1, ChecksState::Running));
+    (base, run)
+}
+
+#[test]
+fn a_stale_pre_merge_check_leaves_the_new_run_alone() {
+    for late_commit in [false, true] {
+        for old_exit in ["0", "1"] {
+            let case = format!("late_commit={late_commit}, old_exit={old_exit}");
+            let dir = tempfile::tempdir().unwrap();
+            let (command, release) = gated_check(dir.path());
+            let cfg = json!({"check_command": command, "rerun_checks_before_merge": "always"});
+            let Some(e) = running(cfg, 1) else {
+                return;
+            };
+            let (base, old) = pre_merge_check(&e, &release, late_commit);
+            e.eng.block_stopped(P, 1, TicketState::Review);
+            assert_eq!(state(&e, 1).state, TicketState::Blocked, "{case}");
+            // A new title gives the new run's branch another name.
+            e.eng
+                .with_db(|db| {
+                    db.transition(P, 1, |t| {
+                        t.title = "renamed".to_string();
+                        Ok(vec![])
+                    })
+                })
+                .unwrap();
+            e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+            wait_until("started again", || {
+                state(&e, 1).state == TicketState::InProgress
+                    && e.eng
+                        .with_db(|db| db.active_run(P, 1))
+                        .unwrap()
+                        .is_some_and(|r| r.id != old.id)
+            });
+            force(&e, 1, TicketState::Review, Some("merging"));
+            let new = e.eng.with_db(|db| db.active_run(P, 1)).unwrap().unwrap();
+            release(old_exit);
+            e.eng.idle();
+            let t = state(&e, 1);
+            assert_eq!(t.state, TicketState::Review, "{case}");
+            assert_eq!(t.sub_status.as_deref(), Some("merging"), "{case}");
+            let after = e.eng.with_db(|db| db.active_run(P, 1)).unwrap().unwrap();
+            assert_eq!(format!("{after:?}"), format!("{new:?}"), "{case}");
+            let events = e.eng.with_db(|db| db.events(P, 1)).unwrap();
+            for kind in ["checks_failed", "merge_error", "branch_changed"] {
+                assert!(events.iter().all(|x| x.kind != kind), "{kind}, {case}");
+            }
+            assert_eq!(base_sha(&e), base, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_ticket_blocked_during_its_pre_merge_check_is_not_merged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (command, release) = gated_check(dir.path());
+    let cfg = json!({"check_command": command, "rerun_checks_before_merge": "always"});
+    let Some(e) = running(cfg, 1) else {
+        return;
+    };
+    let (base, run) = pre_merge_check(&e, &release, false);
+    e.eng.block_stopped(P, 1, TicketState::Review);
+    release("0");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    assert_eq!(base_sha(&e), base);
+    assert!(e.eng.with_db(|db| db.active_run(P, 1)).unwrap().is_some());
+    assert!(branch_exists(&e, &run.branch));
+}
+
+#[test]
+fn checks_end_without_a_gap() {
+    for (command, passes) in [("true", true), ("false", false)] {
+        let Some(e) = running(json!({"check_command": command}), 1) else {
+            return;
+        };
+        e.eng.input(P, 1, submit()).unwrap();
+        e.eng.idle();
+        let t = state(&e, 1);
+        if passes {
+            assert_eq!(t.state, TicketState::Review);
+        } else {
+            assert_eq!(t.state, TicketState::InProgress);
+            assert_eq!(t.sub_status, None);
+        }
+        assert_eq!(checks(&e, 1), None);
+        let calls = e.host.calls();
+        let applied = calls
+            .iter()
+            .rposition(|c| match c {
+                HostCall::Notify { .. } => passes,
+                HostCall::Prompt { text, .. } => !passes && text.contains("checks"),
+                _ => false,
+            })
+            .expect("the result was applied");
+        let last = calls
+            .iter()
+            .rposition(|c| *c == HostCall::AgentsChanged)
+            .expect("the app was told");
+        assert!(last > applied, "{calls:?}");
+    }
+}
+
 #[test]
 fn the_timeout_starts_when_the_check_does() {
     let Some(e) = running(json!({"check_command": "true", "check_timeout_secs": 1}), 1) else {
@@ -5856,4 +6174,75 @@ mod unplanned_gate {
         e.eng.idle();
         assert_eq!(state(&e, t), TicketState::InProgress);
     }
+}
+
+/// The first prompt of a fresh ticket on a board with this config.
+fn first_prompt(cfg: Value) -> Option<String> {
+    let e = env(cfg)?;
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    Some(prompts(&e).remove(0))
+}
+
+#[test]
+fn the_agent_leaves_the_full_run_to_the_submit() {
+    let Some(text) = first_prompt(json!({"check_command": "true"})) else {
+        return;
+    };
+    assert!(
+        text.contains("Submitting runs the full checks (`true`)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn without_a_check_command_the_agent_runs_the_suite_once() {
+    let Some(text) = first_prompt(json!({})) else {
+        return;
+    };
+    assert!(
+        text.contains("the full suite once before you submit"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_reviewer_knows_the_checks_passed() {
+    let mut cfg = reviewer_cfg();
+    cfg["check_command"] = json!("true");
+    let Some((e, reviewer)) = reviewing(cfg) else {
+        return;
+    };
+    let text = prompts_to(&e, &reviewer).remove(0);
+    assert!(text.contains("already passed on this commit"), "{text}");
+}
+
+#[test]
+fn the_merger_is_told_what_is_checked_after_it() {
+    let told = |base_clash: bool| {
+        let e = merger_board(json!({"check_command": "true"}))?;
+        if base_clash {
+            commit_on_base(&e, "BASE\n2\n3\n4\n5\nsix\n");
+        } else {
+            owner_edits(&e);
+        }
+        let (agent, _) = approve_and_wait_for_merger(&e, 1);
+        Some(prompts_to(&e, &agent).remove(0))
+    };
+    let Some(base) = told(true) else { return };
+    assert!(
+        base.contains("the board runs the full checks (`true`) on the merged branch"),
+        "{base}"
+    );
+    let Some(local) = told(false) else { return };
+    assert!(local.contains("don't cover the combined files"), "{local}");
+}
+
+#[test]
+fn checks_get_the_boards_base_branch() {
+    let cfg = json!({"check_command": "test \"$HMUX_BASE_BRANCH\" = main"});
+    let Some(e) = env(cfg) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
 }

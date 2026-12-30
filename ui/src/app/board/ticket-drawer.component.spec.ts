@@ -619,8 +619,53 @@ describe('TicketDrawerComponent', () => {
 });
 
 describe('TicketDrawerComponent checks queue', () => {
+  it('says where the checks stand and for how long', async () => {
+    for (const [state, holder, words, dot] of [['waiting', 'T-54', 'Waiting to run checks · after T-54 · 2:10', 'limited'], ['waiting', undefined, 'Waiting to run checks · 2:10', 'limited'], ['running', undefined, 'Running checks · 2:10', 'checks']] as const) {
+      const { el } = await setup(ticket({ subStatus: 'running checks', checks: { state, holder, sinceMs: Date.now() - 130_000 } }));
+      const bar = el.querySelector('hmx-ticket-bar')!;
+      expect(bar.querySelector('.st')!.textContent).toContain(words);
+      expect(bar.querySelector('.dot')!.getAttribute('data-status')).toBe(dot);
+      el.remove();
+      TestBed.resetTestingModule();
+    }
+  });
+
   it('says it waits to run checks', async () => {
     const { el } = await setup(ticket({ subStatus: 'running checks', checksQueued: true }));
     expect(el.querySelector('hmx-ticket-bar')!.textContent).toContain('Waiting to run checks');
+  });
+});
+
+describe('eventLine for Proof', () => {
+  const line = (kind: string, payload: unknown) => eventLine({ id: 1, ms: 0, kind, payload });
+  it('names each Proof event', () => {
+    expect(line('proof_pass', { outcome: 'partly' }).label).toBe('Proof: not fully proved');
+    expect(line('proof_held', { why: 'w' })).toEqual({ label: 'Proof: waits for you', detail: 'w' });
+    expect(line('proof_send_back', { notes: 'n', round: 1, max_rounds: 2 }).label).toBe('Proof sent back (round 1/2)');
+    expect(line('proof_gave_up', { notes: 'n' }).label).toBe('Proof gave up: round limit reached');
+    expect(line('proof_failed', { error: 'e' })).toEqual({ label: 'Proof couldn’t run', detail: 'e' });
+    expect(line('approve', { without_proof: true }).label).toBe('Approved without proof');
+  });
+
+  it('puts all but Start in the more group', async () => {
+    const texts = (el: HTMLElement) => [...el.querySelectorAll('hmx-ticket-bar .items button')].map((b) => b.textContent!.trim());
+    const running = await setup(ticket());
+    expect(texts(running.el)).toEqual(['Copy debug report', 'Reset', 'Delete']);
+    TestBed.resetTestingModule();
+    const { el } = await setup(ticket({ state: 'backlog', proposed: true, agentId: null, branch: null }));
+    expect(texts(el)).toEqual(['Mark ready', 'Edit', 'Delete']);
+    expect(btn(el, 'Start')!.closest('.acts')).not.toBeNull();
+    expect(btn(el, 'Start')!.closest('.items')).toBeNull();
+  });
+
+  it('leads the details with the title for a narrow page', async () => {
+    const { el, f } = await setup(ticket());
+    const title = el.querySelector('.page .rail > .rtitle')!;
+    expect(title.textContent).toBe('Fix it');
+    expect(el.querySelector('.rail')!.firstElementChild).toBe(title);
+    btn(el, 'Delete')!.click();
+    f.detectChanges();
+    expect(el.querySelector('hmx-confirm-dialog')).not.toBeNull();
+    expect(el.querySelector('.page hmx-confirm-dialog')).toBeNull();
   });
 });

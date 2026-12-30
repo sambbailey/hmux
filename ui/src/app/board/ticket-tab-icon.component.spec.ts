@@ -44,6 +44,16 @@ describe('TicketTabIconComponent', () => {
     expect(dot()).toBe('running');
   });
 
+  it('a ticket at its checks wears their dot, on the board and in Overview', () => {
+    for (const [state, want] of [['waiting', 'limited'], ['running', 'checks']] as const) {
+      const checks = { state, sinceMs: 0 };
+      expect(render([], { board: [t({ state: 'in_progress', checks })] }).dot()).toBe(want);
+      TestBed.resetTestingModule();
+      expect(render([], { open: [{ connection: LOCAL, t: openTicket({ id: 3, workspaceId: 'w', state: 'review', checks }) }] }).dot()).toBe(want);
+      TestBed.resetTestingModule();
+    }
+  });
+
   it('a blocked ticket needs you, also where the board is not loaded', () => {
     const { el, dot } = render([planner], { open: [{ connection: LOCAL, t: openTicket({ id: 3, workspaceId: 'w', state: 'blocked' }) }] });
     expect(el.querySelector('.glyph')).not.toBeNull();

@@ -20,12 +20,26 @@ describe('SideTabComponent', () => {
   afterEach(() => document.body.querySelectorAll('[ng-version]').forEach((e) => e.remove()));
   const burners: TabHost['burners'] = () => [{ id: 's', name: 's', state: 'active' }];
 
+  it('a ticket at its checks says which and for how long, in place of its timer', () => {
+    const at = render({ agent: agent({ status: 'done' }) }, { checks: () => 'queued 2:10', elapsed: () => '9:00' });
+    expect(at.time()).toBe('queued 2:10');
+    expect(render({ agent: agent({ status: 'done' }) }).time()).toBeNull();
+  });
+
   it('shows a lead’s working subagents open and collapsed', () => {
     for (const rail of [false, true]) {
       const { el } = render({ agent: agent(), rail }, { burners });
       expect(el.querySelectorAll('hmx-burner-row .hmx-heat').length).toBe(1);
       expect(el.classList).toContain('with-burners');
     }
+  });
+
+  it('collapsed, an agent wears its reviewer’s dot; expanded, the reviewer has its own row', () => {
+    const review: TabHost['review'] = () => 'working';
+    const dot = (inputs: Record<string, unknown>) => render({ agent: agent(), ...inputs }, { review }).el.querySelector('.review')?.getAttribute('data-mark') ?? null;
+    expect(dot({ rail: true })).toBe('working');
+    expect(dot({ rail: false })).toBeNull();
+    expect(dot({ rail: true, under: true })).toBeNull();
   });
 
   it('a ticket agent’s number stands apart from its title, also once it is renamed', () => {

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Style values fixture</title>
+    <style>
+      :root { --ink: #112233; --gap: 12px; --face: 'Courier New', monospace; }
+      @media (prefers-color-scheme: dark) { :root { --ink: #ddeeff; } }
+      body { font-size: 14px; }
+      .token { color: var(--ink); }
+      .literal { color: #ff0000; font-size: 13px; }
+      .mixed { background: color-mix(in srgb, #ff0000 50%, #0000ff); }
+      .tile { color: color-mix(in srgb, var(--tint) 50%, black); background: color-mix(in srgb, var(--tint) 13%, white); }
+      .hidden { display: none; color: #00ff00; }
+      .unseen { opacity: 0; color: #00ffff; }
+    </style>
+  </head>
+  <body>
+    <p class="token">token</p>
+    <p class="literal">literal</p>
+    <p class="mixed">mixed</p>
+    <p class="tile" style="--tint: var(--ink)">picked token</p>
+    <p class="tile" style="--tint: #7aa2f7">picked colour</p>
+    <p class="hidden">hidden</p>
+    <p class="unseen">unseen</p>
+  </body>
+</html>

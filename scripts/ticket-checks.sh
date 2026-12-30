@@ -1,7 +1,22 @@
 #!/bin/sh
 # The ticket board's check command: what CI runs for Rust and the UI, at low
 # priority, stopping at the first failure. Runs in any worktree of the repo.
+#
+# Runs only the side that changed since the base branch: ui/ the UI steps,
+# crates/ and src-tauri/ the Rust steps, docs/ neither. Everything when unsure,
+# or on the base branch itself (see scripts/check-sides.sh); `--all` forces
+# everything. Do a full run (`scripts/ticket-checks.sh --all`) before a push.
+#
+# Usage: scripts/ticket-checks.sh [--all]
 set -eu
+
+case "$#:${1:-}" in
+  0: | 1:--all) ;;
+  *)
+    printf 'usage: %s [--all]\n' "$0" >&2
+    exit 2
+    ;;
+esac
 
 # One full run on the machine at a time.
 if [ -z "${HMUX_CHECKS_QUEUED:-}" ]; then
@@ -26,23 +41,70 @@ if [ "$files" != unlimited ] && [ "$files" -lt 10240 ]; then
 fi
 
 cd "$(dirname "$0")/.."
+
+# What to run, said first so a reader of the output sees what did not.
+choice=$(scripts/check-sides.sh "$@")
+printf '%s\n' "$choice" | sed 1d
+side=$(printf '%s\n' "$choice" | sed -n 1p)
+case $side in
+  both | rust | ui | none) ;;
+  *) side=both ;;
+esac
+
 export CARGO_BUILD_JOBS=3
 # One build cache for every worktree, outside them all.
 export CARGO_TARGET_DIR="${HMUX_CHECKS_TARGET:-$HOME/Library/Caches/hmux-checks/target}"
 
+# Tests that passed only on their second run (scripts/test-retry.sh): all of the
+# machine's in one log, and this run's again at the end of the output.
+export HMUX_FLAKY_LOG="${CARGO_TARGET_DIR%/*}/flaky.log"
+mkdir -p "${CARGO_TARGET_DIR%/*}"
+flaky_before=$(cat "$HMUX_FLAKY_LOG" 2>/dev/null | wc -l)
+
 step() { printf '\n== %s\n' "$*"; "$@"; }
 
-# The cache may hold another worktree's build, which cargo would reuse.
-step scripts/touch-sources.sh
-step cargo fmt --all -- --check
-step cargo clippy --workspace --all-targets -- -D warnings
+run_rust() {
+  # The cache may hold another worktree's build, which cargo would reuse.
+  step scripts/touch-sources.sh
+  step cargo fmt --all -- --check
+  step cargo clippy --workspace --all-targets -- -D warnings
 
-step cargo test --workspace
-step cargo test -p hmux-daemon --features dev
-step cargo test -p hmux-daemon --features qa
+  # Every test runs; the few that failed get one more run, alone.
+  step scripts/test-retry.sh cargo test --workspace
+  step scripts/test-retry.sh cargo test -p hmux-daemon --features dev
+  step scripts/test-retry.sh cargo test -p hmux-daemon --features qa
+}
 
-cd ui
-[ -d node_modules ] || step npm ci
-step npx tsc --noEmit -p tsconfig.app.json
-step npm test -- --watch=false
-printf '\n== all checks passed\n'
+run_ui() {
+  cd ui
+  [ -d node_modules ] || step npm ci
+  step npx tsc --noEmit -p tsconfig.app.json
+  step npm test -- --watch=false
+  cd ..
+}
+
+rust_time='Rust skipped'
+ui_time='UI skipped'
+if [ "$side" = rust ] || [ "$side" = both ]; then
+  start=$(date +%s)
+  run_rust
+  rust_time="Rust $(($(date +%s) - start))s"
+fi
+if [ "$side" = ui ] || [ "$side" = both ]; then
+  start=$(date +%s)
+  run_ui
+  ui_time="UI $(($(date +%s) - start))s"
+fi
+
+flaky=$(tail -n +$((flaky_before + 1)) "$HMUX_FLAKY_LOG" 2>/dev/null | cut -f3)
+if [ -n "$flaky" ]; then
+  printf '\n== FLAKY: these failed once, then passed alone. Is one of them new or touched here?\n'
+  printf '%s\n' "$flaky" | sed 's/^/   /'
+fi
+
+# The last line says it too: hmux keeps only the end of the output.
+if [ "$side" = none ]; then
+  printf '\n== nothing to check: only docs/ changed\n'
+else
+  printf '\n== all checks passed: %s, %s\n' "$rust_time" "$ui_time"
+fi

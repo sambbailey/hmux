@@ -230,10 +230,12 @@ fn combine<H: Host>(
             .flatten();
         let out = checks::run_in(
             turn.as_ref(),
+            cfg.base_branch.as_deref(),
             command,
             &cwd,
             Duration::from_secs(cfg.check_timeout_secs),
             TAIL_BYTES,
+            &[],
         );
         if out.timed_out || out.exit_code != Some(0) {
             let output_tail = out.output_tail;
