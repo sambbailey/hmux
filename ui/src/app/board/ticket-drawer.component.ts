@@ -191,19 +191,19 @@ export function stateLabel(state: string): string {
   template: `
     <hmx-ticket-bar [label]="labelOf(ticket())" [title]="ticket().title" [state]="label()" [dot]="dot()" (closed)="closed.emit()">
       @if (ticket().state !== 'backlog') {
-        <hmx-copy-report [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
+        <hmx-copy-report barMore data-keep-open [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
+      }
+      @if (isBacklog() && !editing() && ticket().proposed) {
+        <button barMore type="button" class="hmx-gbtn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
       }
       @if (isBacklog() && !editing()) {
-        @if (ticket().proposed) {
-          <button type="button" class="hmx-gbtn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
-        }
-        <button type="button" class="hmx-gbtn" [disabled]="busy()" (click)="startEdit()">Edit</button>
+        <button barMore type="button" class="hmx-gbtn" [disabled]="busy()" (click)="startEdit()">Edit</button>
       }
       @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
-        <button type="button" class="hmx-gbtn" (click)="confirming.set('reset')">Reset</button>
+        <button barMore type="button" class="hmx-gbtn" (click)="confirming.set('reset')">Reset</button>
       }
       @if (canDelete()) {
-        <button type="button" class="hmx-gbtn" (click)="confirming.set('delete')">Delete</button>
+        <button barMore type="button" class="hmx-gbtn bar-danger" (click)="confirming.set('delete')">Delete</button>
       }
       @if (isBacklog() && !editing()) {
         <button type="button" class="hmx-gbtn primary" [disabled]="busy() || noSubtasks()" [attr.title]="noSubtasks() ? 'Add sub-tasks first' : null" (click)="start()">Start</button>

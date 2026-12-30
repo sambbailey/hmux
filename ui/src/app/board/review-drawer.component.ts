@@ -29,12 +29,12 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review " + label()', '(keydown.escape)': 'onEscape($event)', '[attr.data-layout]': '"page"' },
   template: `
     <hmx-ticket-bar [label]="label()" [title]="ticket().title" state="Review" dot="done" (closed)="closed.emit()">
-      <hmx-copy-report [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
+      <hmx-copy-report barMore data-keep-open [workspaceId]="workspaceId()" [ticketId]="ticket().id" />
       @if (ticket().agentId) {
-        <button type="button" class="hmx-gbtn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
+        <button barMore type="button" class="hmx-gbtn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
       }
       @if (!isBusy(ticket())) {
-        <button type="button" class="hmx-gbtn" (click)="confirmingDelete.set(true)">Delete</button>
+        <button barMore type="button" class="hmx-gbtn bar-danger" (click)="confirmingDelete.set(true)">Delete</button>
       }
       @if (!waiting()) {
         <button type="button" class="hmx-gbtn" [disabled]="!notes().trim() || busy() || isBusy(ticket())" (click)="sendBack()">Send back</button>

@@ -297,4 +297,18 @@ describe('ReviewDrawerComponent', () => {
     await flush(f);
     expect(el.querySelector('hmx-proof-section')!.textContent).toContain('Only documents changed.');
   });
+
+  it('keeps Send back and Approve & merge out of the more group', async () => {
+    const texts = (el: HTMLElement, sel: string) => [...el.querySelectorAll(sel)].map((b) => b.textContent!.trim());
+    const { el } = await setup(ticket());
+    expect(texts(el, 'hmx-ticket-bar .items button')).toEqual(['Copy debug report', 'Open tab', 'Delete']);
+    for (const name of ['Send back', 'Approve & merge']) {
+      expect(btn(el, name)!.closest('.acts')).not.toBeNull();
+      expect(btn(el, name)!.closest('.items')).toBeNull();
+    }
+    TestBed.resetTestingModule();
+    const waiting = await setup(ticket({ subStatus: 'waiting for slot' }));
+    expect(btn(waiting.el, 'Start now')!.closest('.acts')).not.toBeNull();
+    expect(btn(waiting.el, 'Start now')!.closest('.items')).toBeNull();
+  });
 });
