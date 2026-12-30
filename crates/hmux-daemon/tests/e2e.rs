@@ -607,7 +607,7 @@ fn only_a_local_daemon_has_about_you() {
 }
 
 #[test]
-fn a_local_daemon_sets_up_the_command() {
+fn every_daemon_links_the_command_and_a_local_one_does_the_apps_setup() {
     let env = Env::new();
     let bin_dir = copy_with_sidecars(&env, "MacOS");
     let bin = bin_dir.join("hmux-daemon");
@@ -621,10 +621,12 @@ fn a_local_daemon_sets_up_the_command() {
     let skill = env.home().join(".claude/skills/hmux-terminals/SKILL.md");
     let log = || std::fs::read_to_string(env.data().join("events.log")).unwrap();
 
-    // As on a remote server: none of the app's work.
+    // As on a remote server: agents there get `hmux` too, and nothing else of
+    // the app's work.
     let mut d = env.start_as(env.command_of(&bin));
     d.kill();
-    assert!(link.symlink_metadata().is_err());
+    assert_eq!(std::fs::read_link(&link).unwrap(), bin_dir.join("hmux-cli"));
+    std::fs::remove_file(&link).unwrap();
     assert!(!skill.exists());
     for line in ["tmux ok", "settings loaded", "statusline", "terminal skill"] {
         assert!(!log().contains(line), "{line}:\n{}", log());
