@@ -648,11 +648,17 @@ pub async fn files_list(
 #[tauri::command]
 pub async fn files_search(
     app: AppHandle,
-    agent_id: String,
+    agent_id: Option<String>,
+    workspace_id: Option<String>,
     query: String,
 ) -> CmdResult<Vec<api::FoundFile>> {
     git_blocking(move || {
-        api::files_search(&TauriHost(app), api::FilesSearchArgs { agent_id, query })
+        let args = api::FilesSearchArgs {
+            agent_id,
+            workspace_id,
+            query,
+        };
+        api::files_search(&TauriHost(app), args)
     })
     .await
 }

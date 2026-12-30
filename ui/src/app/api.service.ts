@@ -1846,9 +1846,9 @@ export class HmuxApi {
   filesList(workspaceId: string, dir: string): Promise<FileEntryDto[]> {
     return this.t.call<FileEntryDto[]>('files_list', { workspaceId, dir });
   }
-  /** Folders and files under the folder the agent works in, best match first (what follows an `@`). */
-  filesSearch(agentId: string, query: string): Promise<FoundFileDto[]> {
-    return this.t.call<FoundFileDto[]>('files_search', { agentId, query });
+  /** Folders and files under the folder the agent works in, or the workspace's, best match first (what follows an `@`). */
+  filesSearch(from: { agentId: string } | { workspaceId: string }, query: string): Promise<FoundFileDto[]> {
+    return this.t.call<FoundFileDto[]>('files_search', { ...from, query });
   }
   /** Save a copy of agent `of`'s chat as a file called `name`, for a message to `agentId`; its path. */
   chatCopy(agentId: string, of: string, name: string): Promise<string> {
@@ -2055,9 +2055,9 @@ export class HmuxApi {
   ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string; screenshots?: string[] }): Promise<void> {
     return this.t.call<void>('ticket_update', { workspaceId, id, ...fields });
   }
-  /** Open (or reuse) a Backlog ticket's planning chat; resolves to its agent id. */
-  ticketPlanOpen(workspaceId: string, id: number): Promise<string> {
-    return this.t.call<string>('ticket_plan_open', { workspaceId, id });
+  /** Open (or reuse) a Backlog ticket's planning chat; resolves to its agent id. `picks` are for a planner this opens. */
+  ticketPlanOpen(workspaceId: string, id: number, picks: { model?: string; effort?: string } = {}): Promise<string> {
+    return this.t.call<string>('ticket_plan_open', { workspaceId, id, ...picks });
   }
   /** Undo one change the planning chat made (a `plan_edit` or `plan_subtask` event). */
   ticketPlanUndo(workspaceId: string, id: number, event: number): Promise<void> {

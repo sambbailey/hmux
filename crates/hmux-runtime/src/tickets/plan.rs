@@ -756,7 +756,15 @@ pub fn planning_notes(lines: &[(bool, String)], cap: usize) -> String {
 }
 
 /// Open (or reuse) a Backlog ticket's planning chat. Returns its agent id.
-pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<String> {
+///
+/// `model` and `effort` are for a new planner, instead of the board's.
+pub fn ticket_plan_open(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<String> {
     // One at a time: a second caller finds the first one's planner and reuses it.
     let _open = super::engine::lock(&eng.inner.plan_open);
     let t = eng
@@ -781,8 +789,8 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
         &cwd,
         &format!("T-{id}"),
         StartPicks {
-            model: cfg.planner_model.clone(),
-            effort: cfg.planner_effort.clone(),
+            model: model.or_else(|| cfg.planner_model.clone()),
+            effort: effort.or_else(|| cfg.planner_effort.clone()),
             mode: None,
         },
     )?;

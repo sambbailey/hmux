@@ -1025,7 +1025,7 @@ export class MockHmuxApi implements Api {
       .map(([name, isDir]) => ({ name, dir: isDir, ignored: false }))
       .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
   }
-  async filesSearch(_agentId: string, query: string): Promise<FoundFileDto[]> {
+  async filesSearch(_from: { agentId: string } | { workspaceId: string }, query: string): Promise<FoundFileDto[]> {
     const found = (path: string): FoundFileDto => {
       const parts = path.split('/').filter(Boolean);
       const dir = path.endsWith('/');

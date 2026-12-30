@@ -140,9 +140,20 @@ pub fn ticket_update<H: Host>(host: &H, a: TicketUpdateArgs) -> Result<(), Strin
     .map_err(msg)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketPlanOpenArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    /// For a planner this opens; the board's own settings when missing.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 /// Open (or reuse) a Backlog ticket's planning chat; returns its agent id.
-pub fn ticket_plan_open<H: Host>(host: &H, a: TicketArgs) -> Result<String, String> {
-    crate::tickets::plan::ticket_plan_open(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+pub fn ticket_plan_open<H: Host>(host: &H, a: TicketPlanOpenArgs) -> Result<String, String> {
+    crate::tickets::plan::ticket_plan_open(engine(host)?, &a.workspace_id, a.id, a.model, a.effort)
+        .map_err(msg)
 }
 
 /// Approve the plan and start the ticket; `null` when started, else the queue message.

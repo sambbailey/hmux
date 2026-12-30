@@ -3673,6 +3673,30 @@ fn files_search_looks_in_the_agents_folder() {
     assert!(err.message.contains("unknown agent"), "{}", err.message);
 }
 
+#[test]
+fn files_search_looks_in_a_workspace_without_an_agent() {
+    let (h, ..) = sim_agent("");
+    let (ws, dir) = repo_workspace(&h);
+    std::fs::create_dir(dir.join("board")).unwrap();
+    std::fs::write(dir.join("board/x.rs"), "x").unwrap();
+    let args = json!({"workspaceId": ws, "query": "bo"});
+    let v = dispatch(&h, "files_search", args).unwrap();
+    assert_eq!(v[0]["name"], "board/");
+}
+
+#[test]
+fn files_search_needs_an_agent_or_a_workspace() {
+    let (h, ..) = sim_agent("");
+    let err = dispatch(&h, "files_search", json!({"query": "x"})).unwrap_err();
+    assert!(
+        err.message.contains("agent or workspace"),
+        "{}",
+        err.message
+    );
+    let args = json!({"workspaceId": "nope", "query": "x"});
+    assert!(dispatch(&h, "files_search", args).is_err());
+}
+
 mod agent_setup {
     use super::*;
     use crate::agent_setup::install::Outcome;

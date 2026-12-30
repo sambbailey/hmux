@@ -1398,7 +1398,7 @@ export class ChatPaneComponent implements OnInit, Findable {
       };
       const timer = setTimeout(() => {
         // An older remote has no `files_search`: no list, and typing goes on.
-        this.api.filesSearch(id, query).then(show, () => show(null));
+        this.api.filesSearch({ agentId: id }, query).then(show, () => show(null));
       }, 80);
       done(() => {
         live = false;

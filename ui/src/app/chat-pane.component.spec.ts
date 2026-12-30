@@ -2731,7 +2731,7 @@ describe('ChatPaneComponent @ list', () => {
 
   it('Enter adds the row as a chip and takes the @ out of the text', async () => {
     const t = await open('tidy @bo');
-    expect(t.api['filesSearch' as keyof typeof t.api]).toHaveBeenCalledWith('a1', 'bo');
+    expect(t.api['filesSearch' as keyof typeof t.api]).toHaveBeenCalledWith({ agentId: 'a1' }, 'bo');
     expect(qa(t.el, '.at .row').map((r) => r.textContent!.trim())).toEqual(['board/ui', 'board.ts']);
     key(t.el, 'Enter');
     await flush(t.f);
@@ -2749,7 +2749,7 @@ describe('ChatPaneComponent @ list', () => {
     key(t.el, 'Tab');
     await pause(t.f);
     expect(input(t.el).value).toBe('@ui/board/');
-    expect(t.api['filesSearch' as keyof typeof t.api]).toHaveBeenLastCalledWith('a1', 'ui/board/');
+    expect(t.api['filesSearch' as keyof typeof t.api]).toHaveBeenLastCalledWith({ agentId: 'a1' }, 'ui/board/');
     key(t.el, 'ArrowDown');
     key(t.el, 'Tab');
     await flush(t.f);
