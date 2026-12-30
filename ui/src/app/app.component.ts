@@ -1406,6 +1406,11 @@ export class AppComponent implements OnInit, OnDestroy {
     if (t) this.overview.setFold(t.id, !this.overview.isFolded(t.id));
   }
 
+  /** Opens the remote's section when a tab in it is shown, so the tab can be seen. */
+  private unfoldTwin(wsId: string): void {
+    if (wsId === this.twin()?.id && this.twinFolded()) this.overview.setFold(wsId, false);
+  }
+
   /** Nothing can be asked of a remote that is away: says so. */
   private cantReach(tabOrWorkspaceId: string): boolean {
     const ws = this.store.workspaceOf(tabOrWorkspaceId)?.id ?? tabOrWorkspaceId;
@@ -2895,6 +2900,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.gitView.hide();
     this.filesView.hide();
     this.switchWorkspace(ws.id);
+    this.unfoldTwin(ws.id);
     this.hideTicketTab();
     this.boardOpen.set(false);
     this.select(agentId);
@@ -2913,6 +2919,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!ws) return;
     this.boardSvc.select(ws, null);
     this.setView(false);
+    this.unfoldTwin(ws);
     this.ticketTabs.open(ws, id, opts);
   }
 
@@ -2920,6 +2927,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!ws) return;
     if (ws !== this.workspace()?.id) this.switchWorkspace(ws);
     this.setView(false);
+    this.unfoldTwin(ws);
     this.ticketTabs.activate(ws, id);
   }
 
