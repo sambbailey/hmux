@@ -786,3 +786,49 @@ fn auto_plan_reads_on_the_ticket_for_each_phase() {
         .unwrap();
     assert_eq!(read(&e).0, None);
 }
+
+fn quiet(e: &Env, on: bool) {
+    *e.host.quiet.lock().unwrap() = on;
+}
+
+#[test]
+fn autoplan_stop_all_event_requeues_a_running_planner() {
+    for exit in [false, true] {
+        let e = env(json!({}));
+        let t = e.chat();
+        let agent = e.planner(t).unwrap();
+        quiet(&e, true);
+        let ev = if exit {
+            AgentEvent::Exited { error: None }
+        } else {
+            AgentEvent::OwnerStopped
+        };
+        e.event(&agent, ev);
+        assert_eq!((e.phase(t), e.plan(t).attempts), (Phase::Queued, 0));
+    }
+}
+
+#[test]
+fn autoplan_typing_takes_over_a_queued_or_failed_plan() {
+    for phase in [Phase::Queued, Phase::Failed] {
+        let e = env(json!({}));
+        let t = e.chat();
+        let agent = e.planner(t).unwrap();
+        e.eng
+            .with_db(|db| {
+                let mut a = db.auto_plan(P, t)?.unwrap();
+                a.phase = phase;
+                db.set_auto_plan(P, t, &a)
+            })
+            .unwrap();
+        e.eng.on_owner_message(&agent, "let me help");
+        e.eng.idle();
+        assert_eq!(e.phase(t), Phase::Manual, "{}", phase.as_str());
+        assert!(e
+            .host
+            .calls()
+            .iter()
+            .any(|c| matches!(c, HostCall::Note { agent: a, text }
+                if *a == agent && text.starts_with("The owner joined."))));
+    }
+}

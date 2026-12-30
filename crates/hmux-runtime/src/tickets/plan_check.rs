@@ -25,9 +25,13 @@ const OVER: &str = "This check is over.";
 impl TicketEngine {
     pub(super) fn start_plan_check(&self, project: &str, id: u32) {
         let done = self.with_db(|db| {
-            let Some(mut a) = db.auto_plan(project, id)? else {
+            let (Some(mut a), Some(t)) = (db.auto_plan(project, id)?, db.ticket(project, id)?)
+            else {
                 return Ok(false);
             };
+            if !unplanned(&t, Some(&a)) {
+                return Ok(false);
+            }
             a.phase = Phase::Checking;
             a.checker = Some(STARTING.to_string());
             db.set_auto_plan(project, id, &a)?;
@@ -103,6 +107,11 @@ impl TicketEngine {
                 return Ok(None);
             }
             let old = a.checker.take();
+            // Approved or started since: nothing is left to check.
+            if !unplanned(&t, Some(&a)) {
+                db.set_auto_plan(project, id, &a)?;
+                return Ok(Some((t, Phase::Done, old, None)));
+            }
             a.check_failures += 1;
             if a.check_failures > 1 {
                 a.phase = Phase::Ready;
@@ -113,6 +122,9 @@ impl TicketEngine {
         match done {
             Ok(Some((t, phase, old, planner))) => {
                 self.close_checker(old);
+                if phase == Phase::Done {
+                    return;
+                }
                 if phase == Phase::Ready {
                     self.host().notify_planning(
                         project,
@@ -140,7 +152,7 @@ impl TicketEngine {
 
     /// Cut off by the usage limit or a stop of everything: `autoplan_next`
     /// runs the check again.
-    fn drop_check(&self, project: &str, id: u32) {
+    pub(super) fn drop_check(&self, project: &str, id: u32) {
         let done = self.with_db(|db| {
             let Some(mut a) = db.auto_plan(project, id)? else {
                 return Ok(None);
@@ -170,6 +182,9 @@ impl TicketEngine {
             AgentEvent::TurnEnded | AgentEvent::Exited { .. } if self.held_by_limit() => {
                 self.drop_check(&project, id)
             }
+            AgentEvent::OwnerStopped | AgentEvent::Exited { .. } if self.cut_by_hmux(agent_id) => {
+                self.drop_check(&project, id)
+            }
             AgentEvent::TurnEnded => self.check_failed(&project, id, "the checker gave no verdict"),
             AgentEvent::OwnerStopped => self.check_failed(&project, id, "the checker was stopped"),
             AgentEvent::Exited { error } => {
@@ -185,7 +200,7 @@ impl TicketEngine {
         let Ok(Some((project, id))) = self.with_db(|db| db.auto_plan_by_checker(agent_id)) else {
             return false;
         };
-        if self.host().quiet() || self.host().holds_agent(agent_id) {
+        if self.cut_by_hmux(agent_id) {
             self.drop_check(&project, id);
         } else {
             self.check_failed(&project, id, "the checker was stopped");
@@ -224,7 +239,7 @@ impl TicketEngine {
                     }
                     if a.checks < MAX_PLAN_CHECKS {
                         a.phase = Phase::Asking;
-                        a.question = Some(questions.join(" "));
+                        a.question = Some(questions.join("\n"));
                     } else {
                         a.phase = Phase::Ready;
                     }

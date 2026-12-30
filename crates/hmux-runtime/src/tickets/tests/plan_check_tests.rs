@@ -9,6 +9,7 @@ use crate::acp_runtime::TicketTools;
 use crate::tickets::autoplan::engine_tests::{env, Env};
 use crate::tickets::engine::AgentEvent;
 use crate::tickets::fake_host::HostCall;
+use crate::tickets::plan::ticket_plan_approve;
 use crate::tickets::CreatedBy;
 
 const P: &str = "p";
@@ -245,4 +246,81 @@ fn plan_check_is_not_run_for_plans_that_wait_anyway() {
         assert_eq!(e.phase(t), Phase::Ready);
         assert_eq!(checkers(&e), 0);
     }
+}
+
+fn archived(e: &Env, agent: &str) -> bool {
+    e.host
+        .calls()
+        .iter()
+        .any(|c| matches!(c, HostCall::Archive(a) if a == agent))
+}
+
+#[test]
+fn plan_check_stop_all_events_leave_it_to_run_again() {
+    for on_checker in [false, true] {
+        let (e, t, checker) = checking(json!({}));
+        let agent = if on_checker {
+            checker.clone()
+        } else {
+            e.planner(t).unwrap()
+        };
+        *e.host.quiet.lock().unwrap() = true;
+        e.event(&agent, AgentEvent::OwnerStopped);
+        let a = e.plan(t);
+        assert_eq!(
+            (a.phase, a.checker, a.check_failures),
+            (Phase::Checking, None, 0),
+            "checker event: {on_checker}"
+        );
+        assert!(archived(&e, &checker));
+        assert_eq!(checkers(&e), 1);
+        *e.host.quiet.lock().unwrap() = false;
+        e.eng.after(P);
+        e.eng.idle();
+        assert_eq!(checkers(&e), 2);
+    }
+}
+
+#[test]
+fn plan_check_owner_approving_ends_the_check_or_the_question() {
+    for asking in [false, true] {
+        let (e, t, checker) = checking(json!({}));
+        let planner = e.planner(t).unwrap();
+        if asking {
+            done(&e, &checker, find()).unwrap();
+            assert_eq!(e.phase(t), Phase::Asking);
+        }
+        ticket_plan_approve(&e.eng, P, t).unwrap();
+        e.eng.idle();
+        let a = e.plan(t);
+        assert_eq!(
+            (a.phase, a.checker, a.question),
+            (Phase::Done, None, None),
+            "asking: {asking}"
+        );
+        assert!(archived(&e, &checker));
+        assert!(e.host.calls().contains(&HostCall::NeedsYou {
+            agent: planner,
+            on: false
+        }));
+        let alerts = e.planning_alerts().len();
+        e.event(&checker, AgentEvent::TurnEnded);
+        assert_eq!((checkers(&e), e.planning_alerts().len()), (1, alerts));
+    }
+}
+
+#[test]
+fn plan_check_stops_quietly_once_the_plan_is_approved() {
+    let (e, t, checker) = checking(json!({}));
+    e.eng
+        .with_db(|db| {
+            db.transition(P, t, |t| {
+                t.plan_approved_ms = Some(1);
+                Ok(Vec::new())
+            })
+        })
+        .unwrap();
+    e.event(&checker, AgentEvent::TurnEnded);
+    assert!(archived(&e, &checker));
+    assert_eq!((checkers(&e), e.planning_alerts().len()), (1, 0));
 }

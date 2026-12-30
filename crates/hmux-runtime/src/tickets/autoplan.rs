@@ -338,6 +338,38 @@ impl TicketEngine {
         self.after(project);
     }
 
+    /// hmux's stop of everything ended the agent's turn, not the owner.
+    pub(super) fn cut_by_hmux(&self, agent: &str) -> bool {
+        self.host().quiet() || self.host().holds_agent(agent)
+    }
+
+    /// Planning cut short: the planner waits its turn again, a check runs again.
+    fn cut_planning(&self, project: &str, id: u32, phase: Phase) {
+        match phase {
+            Phase::Checking => self.drop_check(project, id),
+            _ => self.requeue_planner(project, id),
+        }
+    }
+
+    /// The owner approved the plan: there is nothing left to plan, check or ask.
+    pub(super) fn end_auto_plan(&self, project: &str, id: u32) -> Result<()> {
+        let (checker, planner) = self.with_db(|db| {
+            let Some(mut a) = db.auto_plan(project, id)? else {
+                return Ok((None, None));
+            };
+            a.phase = Phase::Done;
+            a.question = None;
+            let checker = a.checker.take();
+            db.set_auto_plan(project, id, &a)?;
+            Ok::<_, anyhow::Error>((checker, db.plan_agent(project, id)?))
+        })?;
+        self.close_checker(checker);
+        if let Some(p) = planner {
+            self.host().set_needs_you(&p, false);
+        }
+        Ok(())
+    }
+
     /// The owner joined the chat: from here the planning is theirs.
     fn take_over_planner(&self, agent: &str, project: &str, id: u32) {
         let done = self.with_db(|db| {
@@ -374,6 +406,12 @@ impl TicketEngine {
             return true;
         };
         let running = phase == Phase::Running;
+        // A stop of everything ends the tab without a cancelled turn.
+        let ends = matches!(ev, AgentEvent::OwnerStopped | AgentEvent::Exited { .. });
+        if ends && at_work(phase) && self.cut_by_hmux(agent_id) {
+            self.cut_planning(&project, id, phase);
+            return true;
+        }
         match ev {
             AgentEvent::PermissionOpened if at_work(phase) || phase == Phase::Asking => {
                 self.host().deny_permission(agent_id, DENIED);
@@ -409,8 +447,8 @@ impl TicketEngine {
         if !at_work(phase) {
             return;
         }
-        if self.host().quiet() || self.host().holds_agent(agent_id) {
-            self.requeue_planner(&project, id);
+        if self.cut_by_hmux(agent_id) {
+            self.cut_planning(&project, id, phase);
         } else {
             self.take_over_planner(agent_id, &project, id);
         }
@@ -449,7 +487,10 @@ impl TicketEngine {
                 self.host().set_needs_you(agent_id, false);
                 self.host().board_changed(&project);
             }
-            Some(p) if at_work(p) => self.take_over_planner(agent_id, &project, id),
+            // Waiting its turn or given up: the owner is in the chat all the same.
+            Some(p) if at_work(p) || matches!(p, Phase::Queued | Phase::Failed) => {
+                self.take_over_planner(agent_id, &project, id)
+            }
             _ => {}
         }
         true

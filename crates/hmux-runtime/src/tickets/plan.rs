@@ -937,6 +937,8 @@ pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result
             t.starts_after.filter(|_| waits),
         ))
     })?;
+    // Done before the planner is stopped: its cancelled turn is not the owner's.
+    eng.end_auto_plan(project, id)?;
     if let Some(p) = planner {
         eng.host().stop_agent(&p);
     }

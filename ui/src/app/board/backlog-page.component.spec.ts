@@ -445,6 +445,19 @@ describe('BacklogPageComponent', () => {
     expect(status()).toBe('Plan ready');
   });
 
+  it('shows the planner’s question in full, with or without its chat', async () => {
+    const question = 'Start containers without asking?\nKeep the old store?';
+    const t = ticket({ proposed: false, autoPlan: 'asking', autoPlanQuestion: question });
+    for (const agents of [[agent('needs_you')], []]) {
+      const a = await setup({ t, agents });
+      expect(a.line()).toContain(question);
+      const dock = a.el.querySelector('.hmx-dockline')!;
+      expect(dock.classList.contains('full')).toBe(true);
+      expect(dock.querySelector('.dot')!.getAttribute('data-kind')).toBe('ask');
+      TestBed.resetTestingModule();
+    }
+  });
+
   it('answering the planner’s question leaves the ticket in the queue', async () => {
     const a = await setup({ t: ticket({ proposed: false, autoPlan: 'asking' }), agents: [agent('needs_you')] });
     a.chat()!.sent.emit();

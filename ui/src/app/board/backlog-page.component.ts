@@ -37,7 +37,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
     </hmx-ticket-bar>
     <ng-template #note>
       @if (line(); as l) {
-        <div class="hmx-dockline" [attr.role]="l.kind === 'bad' ? 'alert' : 'status'">
+        <div class="hmx-dockline" [class.full]="l.full" [attr.role]="l.kind === 'bad' ? 'alert' : 'status'">
           @if (l.kind) { <span class="dot" [attr.data-kind]="l.kind"></span> }
           <span class="t" [title]="l.text">{{ l.text }}</span>
           @if (l.retry) { <button type="button" class="hmx-tb strong" (click)="tryAgain()">Try again</button> }
@@ -249,13 +249,16 @@ export class BacklogPageComponent {
   protected readonly canStart = computed(() => this.hasTitle() && !this.acting() && !this.opening() && !this.queued() && this.agent()?.status !== 'running');
 
   /** What went wrong or is under way, and how the plan stands. */
-  protected readonly line = computed<{ kind: 'run' | 'ask' | 'ready' | 'bad' | ''; text: string; retry: boolean } | null>(() => {
+  protected readonly line = computed<{ kind: 'run' | 'ask' | 'ready' | 'bad' | ''; text: string; retry: boolean; full?: boolean } | null>(() => {
     const s = this.session();
     if (s.state() === 'failed') return { kind: 'bad', text: s.error(), retry: true };
     if (this.opening()) return { kind: 'run', text: 'Starting Claude', retry: false };
     if (this.planFailed()) return { kind: 'bad', text: 'Claude couldn’t start. Your ticket is saved.', retry: true };
     if (this.error()) return { kind: 'bad', text: this.error(), retry: false };
     if (this.queued()) return { kind: '', text: this.queued(), retry: false };
+    // A plan check's question is nowhere in the chat, so the page says it.
+    const t = this.ticket();
+    if (t?.autoPlan === 'asking' && t.autoPlanQuestion) return { kind: 'ask', text: t.autoPlanQuestion, retry: false, full: true };
     const a = this.agent();
     if (!a) return null;
     if (this.busy() || this.sending()) {
