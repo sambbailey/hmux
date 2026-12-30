@@ -1834,6 +1834,34 @@ fn approve_reruns_checks_and_failure_sends_back() {
     assert_eq!(state(&e, 1).state, TicketState::Done);
 }
 
+fn checked_sha(e: &Env, run: i64) -> Option<String> {
+    e.eng.with_db(|db| db.checked_sha(run)).unwrap()
+}
+
+#[test]
+fn a_passed_check_records_its_commit() {
+    let Some(e) = started(json!({"check_command": "true"})) else {
+        return;
+    };
+    to_review(&e, 1, "b.txt", "b\n");
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    let head = git::rev(&run.worktree_path, "HEAD").unwrap();
+    assert_eq!(checked_sha(&e, run.id), Some(head));
+}
+
+#[test]
+fn a_failed_check_records_nothing() {
+    let Some(e) = started(json!({"check_command": "false"})) else {
+        return;
+    };
+    work(&e, 1, "b.txt", "b\n");
+    e.eng.input(P, 1, submit()).unwrap();
+    e.eng.idle();
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    assert_eq!(e.eng.detail(P, 1).unwrap().checks.len(), 1);
+    assert_eq!(checked_sha(&e, run.id), None);
+}
+
 #[test]
 fn reviewed_sha_set_on_send_back() {
     let Some(e) = env(json!({})) else { return };

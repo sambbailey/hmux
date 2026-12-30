@@ -242,6 +242,7 @@ CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
         ended_ms INTEGER NOT NULL
     );
     CREATE INDEX ticket_proofs_ticket ON ticket_proofs (project_id, ticket_id);",
+    "ALTER TABLE ticket_runs ADD COLUMN checked_sha TEXT;",
 ];
 
 const AUTO_PLAN_COLS: &str =
@@ -1137,6 +1138,28 @@ impl Db {
             params![run, sha],
         )?;
         Ok(())
+    }
+
+    /// Record the commit the checks passed on. Kept out of `Run`, so a
+    /// stale one can never overwrite it.
+    pub fn set_checked_sha(&mut self, run: i64, sha: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ticket_runs SET checked_sha = ?2 WHERE id = ?1",
+            params![run, sha],
+        )?;
+        Ok(())
+    }
+
+    pub fn checked_sha(&self, run: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT checked_sha FROM ticket_runs WHERE id = ?1",
+                [run],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
     }
 
     /// Latest unended run owned by this agent (tab) id.
@@ -2491,12 +2514,16 @@ mod tests {
             let conn = Connection::open(&p).unwrap();
             conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
                 .unwrap();
-            for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+            let proof = MIGRATIONS
+                .iter()
+                .position(|m| m.contains("ADD COLUMN proof_agent_id"))
+                .unwrap();
+            for m in &MIGRATIONS[..proof] {
                 conn.execute_batch(m).unwrap();
             }
             conn.execute(
                 "INSERT INTO schema_version (version) VALUES (?1)",
-                [(MIGRATIONS.len() - 1) as i64],
+                [proof as i64],
             )
             .unwrap();
             conn.execute_batch(
@@ -2513,6 +2540,18 @@ mod tests {
             (0, None, None)
         );
         assert!(db.last_proof("A", 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn checked_sha_round_trips_and_survives_update_run() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let run = db.insert_run(&run_for("A", 1, "ag")).unwrap();
+        assert_eq!(db.checked_sha(run).unwrap(), None);
+        db.set_checked_sha(run, "abc").unwrap();
+        let r = db.active_run("A", 1).unwrap().unwrap();
+        db.update_run(&r).unwrap();
+        assert_eq!(db.checked_sha(run).unwrap().as_deref(), Some("abc"));
     }
 
     #[test]
