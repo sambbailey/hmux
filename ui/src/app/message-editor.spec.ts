@@ -100,6 +100,15 @@ describe('message editor', () => {
     expect(sel()[1]).toBe(5 + a.length);
   });
 
+  it('a pick is one undo step of its own', () => {
+    make('see @a');
+    editor.pick(4, 6, '/r/a.ts');
+    key('Backspace');
+    key('Backspace');
+    undo(editor.view);
+    expect(text()).toBe(`see ${a} `);
+  });
+
   it('punctuation typed right after a pick takes the added space', () => {
     make('see @a');
     editor.pick(4, 6, '/r/a.ts');

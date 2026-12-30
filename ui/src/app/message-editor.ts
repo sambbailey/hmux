@@ -3,7 +3,7 @@
  * mention links drawn as chips. Offsets are the draft's own. No Angular; only
  * ever loaded with `import()`, as the startup bundle is at its size limit.
  */
-import { history, historyKeymap, standardKeymap } from '@codemirror/commands';
+import { history, historyKeymap, isolateHistory, standardKeymap } from '@codemirror/commands';
 import { Annotation, Compartment, EditorState, Prec, StateEffect, StateField, Transaction, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, keymap, placeholder as placeholderText, type DecorationSet } from '@codemirror/view';
 import { chipNames } from './at-mention';
@@ -104,7 +104,7 @@ export function createMessageEditor(parent: HTMLElement, text: string, caret: nu
     if (!m) return;
     // One of two spaces left around it goes too.
     const both = view.state.sliceDoc(m.start - 1, m.start) === ' ' && view.state.sliceDoc(m.end, m.end + 1) === ' ';
-    view.dispatch({ changes: { from: m.start, to: m.end + (both ? 1 : 0) }, userEvent: 'delete' });
+    view.dispatch({ changes: { from: m.start, to: m.end + (both ? 1 : 0) }, userEvent: 'delete', annotations: isolateHistory.of('full') });
   }
 
   function draw(state: EditorState): { all: DecorationSet; chips: DecorationSet } {
@@ -242,6 +242,8 @@ export function createMessageEditor(parent: HTMLElement, text: string, caret: nu
         effects: spaced ? [] : addedSpace.of(end),
         scrollIntoView: true,
         userEvent: 'input.complete',
+        // ⌘Z takes back the pick alone, whatever was typed around it.
+        annotations: isolateHistory.of('full'),
       });
     },
     attributes(a) {
