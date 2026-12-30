@@ -315,6 +315,7 @@ fn board_list_groups_by_column_with_flags() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -348,6 +349,7 @@ fn board_get_includes_open_question_verbatim() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -379,6 +381,7 @@ fn board_get_shows_the_asks_detail_and_file() {
                 file: Some("docs/m.html".into()),
                 approval: true,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -449,6 +452,7 @@ fn board_answer_delivers_to_open_question() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -715,6 +719,7 @@ fn resume_allowed_with_note() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )

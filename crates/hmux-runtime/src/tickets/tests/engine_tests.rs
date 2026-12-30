@@ -430,6 +430,7 @@ fn activity_disarms_pending_permission_timer() {
                         file: None,
                         approval: false,
                         level: None,
+                        must_ask_reason: None,
                         options: vec![],
                     },
                 )
@@ -494,6 +495,7 @@ fn ask_from_stale_permission_block_proceeds_without_repeat_alert() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -690,6 +692,7 @@ fn delete_review_and_blocked_tickets() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -1983,6 +1986,7 @@ fn only_an_agent_whose_ticket_waits_for_nothing_is_at_work() {
         file: None,
         approval: false,
         level: None,
+        must_ask_reason: None,
         options: vec![],
     };
     e.eng.input(P, 1, ask).unwrap();
@@ -2289,6 +2293,7 @@ fn owner_message_in_free_words_leaves_the_question_open() {
                 file: None,
                 approval: false,
                 level: None,
+                must_ask_reason: None,
                 options: vec![],
             },
         )
@@ -4935,6 +4940,7 @@ fn ask(question: &str, level: Option<u32>) -> Input {
         file: None,
         approval: false,
         level,
+        must_ask_reason: None,
         options: Vec::new(),
     }
 }

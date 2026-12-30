@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
+use hmux_core::must_ask::{self, MustAsk, LEVEL_SCALE};
 use serde_json::{json, Value};
 
 use super::board_tools::{Order, TicketRef};
@@ -45,17 +46,29 @@ fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// How much a question or plan change is the owner's to settle, 1 to 10.
+/// How much a question or plan change is the owner's to settle, 1 to 11.
 /// `None` when the agent gave no level.
 fn level_arg(args: &Value) -> Result<Option<u32>, String> {
     match args.get("level") {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v
             .as_u64()
-            .filter(|n| (1..=10).contains(n))
+            .filter(|n| (1..=u64::from(LEVEL_SCALE)).contains(n))
             .map(|n| Some(n as u32))
-            .ok_or_else(|| "level must be a whole number from 1 to 10".into()),
+            .ok_or_else(|| format!("level must be a whole number from 1 to {LEVEL_SCALE}")),
     }
+}
+
+/// Why an 11 must reach the owner; any other level needs no reason.
+fn must_ask_arg(args: &Value, level: Option<u32>) -> Result<Option<MustAsk>, String> {
+    if level != Some(LEVEL_SCALE) {
+        return Ok(None);
+    }
+    args.get("must_ask_reason")
+        .and_then(Value::as_str)
+        .and_then(MustAsk::parse)
+        .map(Some)
+        .ok_or_else(must_ask::refusal)
 }
 
 /// A ticket given as `"T-3"`, `"3"` or `3`, or a sub-task as `"T-18.1"` / `"18.1"`.
@@ -829,16 +842,23 @@ impl TicketEngine {
 
     /// The level when it is within what the board lets agents decide. Read
     /// from the live settings, so a change reaches tickets already running.
-    fn own_level(&self, project: &str, args: &Value) -> Result<Option<u32>, String> {
+    ///
+    /// A 10 is the agent's only when both the tool text it was rated with
+    /// (`level_scale`, added by hmux-hook) and the text the run was started
+    /// with are today's: before, 10 meant data loss, money or a secret.
+    fn own_level(&self, run: &Run, args: &Value) -> Result<Option<u32>, String> {
         let Some(level) = level_arg(args)? else {
             return Ok(None);
         };
         let limit = self
-            .with_db(|db| config::load(db, project))
+            .with_db(|db| config::load(db, &run.project_id))
             .map_err(|e| e.to_string())?
             .resolved()
             .agents_decide_up_to;
-        Ok((level < 10 && level <= limit).then_some(level))
+        let new_scale = run.level_scale == LEVEL_SCALE
+            && args.get("level_scale").and_then(Value::as_u64) == Some(u64::from(LEVEL_SCALE));
+        let own = level < LEVEL_SCALE && level <= limit && (level < 10 || new_scale);
+        Ok(own.then_some(level))
     }
 
     fn tool_plan_change(&self, run: &Run, args: &Value) -> Result<String, String> {
@@ -848,7 +868,8 @@ impl TicketEngine {
         if reason.is_empty() {
             return Err("ticket_plan_change needs a reason".into());
         }
-        let own = self.own_level(project, args)?;
+        let own = self.own_level(run, args)?;
+        must_ask_arg(args, level_arg(args)?)?;
         if lock(&self.inner.signal.0).asks.contains_key(&run.id) {
             return Err("You already have a question open.".into());
         }
@@ -931,7 +952,12 @@ impl TicketEngine {
         self.host().board_changed(project);
         let res = self.tool_ask(
             run,
-            &json!({"question": format!("Plan change for step {n}: {reason}"), "level": args.get("level")}),
+            &json!({
+                "question": format!("Plan change for step {n}: {reason}"),
+                "level": args.get("level"),
+                "must_ask_reason": args.get("must_ask_reason"),
+                "level_scale": args.get("level_scale"),
+            }),
         );
         if res.is_err() {
             let _ = self.clear_plan_change(project, id);
@@ -1051,7 +1077,8 @@ impl TicketEngine {
             .join("\n\n");
         let detail = (!detail.is_empty()).then_some(detail);
         let level = level_arg(args)?;
-        if let Some(level) = self.own_level(&run.project_id, args)? {
+        let must_ask_reason = must_ask_arg(args, level)?;
+        if let Some(level) = self.own_level(run, args)? {
             let decision = arg(args, "decision").trim();
             if decision.is_empty() {
                 return Err(NEEDS_DECISION_TEXT.into());
@@ -1094,6 +1121,7 @@ impl TicketEngine {
                 file,
                 approval,
                 level,
+                must_ask_reason,
                 options,
             },
         ) {
