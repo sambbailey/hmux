@@ -738,6 +738,12 @@ mod tests {
     }
 
     #[test]
+    fn plan_prompt_asks_choices_with_the_question_tool() {
+        assert!(DEFAULT_PLAN_PROMPT.contains("AskUserQuestion"));
+        assert!(DEFAULT_PLAN_PROMPT.contains("`## Decided`"));
+    }
+
+    #[test]
     fn plan_prompt_leaves_the_owners_words_alone() {
         assert!(DEFAULT_PLAN_PROMPT
             .contains("Otherwise keep the owner's title unless they ask you to change it."));

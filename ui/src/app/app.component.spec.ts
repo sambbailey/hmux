@@ -1482,14 +1482,13 @@ describe('AppComponent', () => {
 
     it('the real ticket page says which planner it shows', async () => {
       @Component({ selector: 'hmx-chat-pane', template: '' })
-      class DockChat {
+      class StubChat {
         agent = input.required<AgentDto>();
         active = input(true);
         embedded = input(false);
-        layout = input('pane');
+        boxOnly = input(false);
         placeholder = input<string | null>(null);
-        readyLine = input('');
-        foldReply = input(false);
+        scrolledUp = output<boolean>();
         sent = output<void>();
         draftChange = output<boolean>();
       }
@@ -1502,11 +1501,12 @@ describe('AppComponent', () => {
         { workspaces: [{ groups: [], id: 'w1', name: 'One', path: '/1', agents: [{ id: 'a1', name: 'agent 1', status: 'running' }, { id: 'pl', name: 'Plan T-9', status: 'done', kind: 'acp', planOf: 'T-9' } as any] }] },
         {
           boardState: vi.fn(async () => ({ isGit: true, columns: [], tickets: [t], running: 0, maxConcurrent: 1 })),
+          boardConfigGet: vi.fn(async () => ({ effective: {}, overridden: [] })),
           ticketDetail: vi.fn(async () => ({ ticket: t, run: null, checks: [], events: [], planAgent: 'pl' })),
         },
       );
       TestBed.overrideComponent(AppComponent, { remove: { imports: [StubTicketPage] }, add: { imports: [TicketPageComponent] } });
-      TestBed.overrideComponent(BacklogPageComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [DockChat] } });
+      TestBed.overrideComponent(BacklogPageComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
       const f = await render();
       f.componentInstance.openTicketTab(9);
       await settle(f);

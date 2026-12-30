@@ -1890,7 +1890,7 @@ fn flat_ticket_prompt_has_no_scope_block() {
 mod planning {
     use super::*;
     use crate::tickets::commands::ticket_start;
-    use crate::tickets::plan::{planning_notes, ticket_plan_open};
+    use crate::tickets::plan::{planning_notes, ticket_plan_open, PlanOpen};
 
     fn backlog_env() -> Option<Env> {
         env_with(json!({"auto_start": false}), true)
@@ -1914,7 +1914,7 @@ mod planning {
     #[test]
     fn plan_open_creates_once_and_reuses() {
         let Some(e) = backlog_env() else { return };
-        let a = ticket_plan_open(&e.eng, P, 1).unwrap();
+        let a = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         assert_eq!(planner_tabs(&e), 1);
         assert_eq!(
             e.eng.with_db(|db| db.plan_agent(P, 1)).unwrap().as_deref(),
@@ -1925,7 +1925,10 @@ mod planning {
             first.contains("T-1") && first.contains("plan_ticket_update"),
             "{first}"
         );
-        assert_eq!(ticket_plan_open(&e.eng, P, 1).unwrap(), a);
+        assert_eq!(
+            ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap(),
+            a
+        );
         assert_eq!(planner_tabs(&e), 1, "a live planner is reused");
     }
 
@@ -1938,7 +1941,7 @@ mod planning {
         let mut nt = new_ticket("Shots", false, None);
         nt.screenshots = shots.clone();
         let id = e.eng.create(P, nt).unwrap().id;
-        let a = ticket_plan_open(&e.eng, P, id).unwrap();
+        let a = ticket_plan_open(&e.eng, P, id, PlanOpen::default()).unwrap();
         let files = e.host.calls().into_iter().find_map(|c| match c {
             HostCall::Prompt { agent, files, .. } if agent == a => Some(files),
             _ => None,
@@ -1947,9 +1950,37 @@ mod planning {
     }
 
     #[test]
+    fn plan_open_hands_over_files_with_the_first_turn() {
+        let Some(e) = backlog_env() else { return };
+        let with = || PlanOpen {
+            files: vec!["/data/chats/1/Board".into()],
+            ..PlanOpen::default()
+        };
+        let sent = |e: &Env| -> Vec<(bool, Vec<String>)> {
+            let calls = e.host.calls().into_iter();
+            calls
+                .filter_map(|c| match c {
+                    HostCall::Prompt { text, files, .. } => Some((text.is_empty(), files)),
+                    _ => None,
+                })
+                .collect()
+        };
+        ticket_plan_open(&e.eng, P, 1, with()).unwrap();
+        assert_eq!(sent(&e), [(false, with().files)]);
+        // It has the copy of a mentioned agent's chat, but may not message anyone.
+        let calls = e.host.calls();
+        assert!(!calls
+            .iter()
+            .any(|c| matches!(c, HostCall::AllowAsks { .. })));
+        // A planner that is there already still gets them.
+        ticket_plan_open(&e.eng, P, 1, with()).unwrap();
+        assert_eq!(sent(&e)[1], (true, with().files));
+    }
+
+    #[test]
     fn planner_tab_uses_planner_model() {
         let Some(e) = backlog_env() else { return };
-        ticket_plan_open(&e.eng, P, 1).unwrap();
+        ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         let picks = e.host.calls().into_iter().find_map(|c| match c {
             HostCall::CreatePlannerTab { model, effort, .. } => Some((model, effort)),
             _ => None,
@@ -1958,18 +1989,56 @@ mod planning {
     }
 
     #[test]
+    fn planner_tab_uses_the_picks_it_was_opened_with() {
+        let Some(e) = backlog_env() else { return };
+        let (model, effort) = ("claude-sonnet-5-5".to_string(), "high".to_string());
+        let with = PlanOpen {
+            model: Some(model.clone()),
+            effort: Some(effort.clone()),
+            ..PlanOpen::default()
+        };
+        ticket_plan_open(&e.eng, P, 1, with).unwrap();
+        let picks = e.host.calls().into_iter().find_map(|c| match c {
+            HostCall::CreatePlannerTab { model, effort, .. } => Some((model, effort)),
+            _ => None,
+        });
+        assert_eq!(picks, Some((Some(model), Some(effort))));
+    }
+
+    #[test]
+    fn picks_do_not_touch_a_live_planner() {
+        let Some(e) = backlog_env() else { return };
+        let a = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
+        let b = ticket_plan_open(
+            &e.eng,
+            P,
+            1,
+            PlanOpen {
+                model: Some("claude-sonnet-5-5".into()),
+                ..PlanOpen::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(a, b);
+        assert_eq!(planner_tabs(&e), 1);
+    }
+
+    #[test]
     fn plan_open_resumes_a_disconnected_planner_instead_of_replacing_it() {
         let Some(e) = backlog_env() else { return };
-        let a = ticket_plan_open(&e.eng, P, 1).unwrap();
+        let a = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         e.host.mark_dead(&a);
-        assert_eq!(ticket_plan_open(&e.eng, P, 1).unwrap(), a);
+        assert_eq!(
+            ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap(),
+            a
+        );
         assert_eq!(planner_tabs(&e), 1, "the chat is kept");
     }
 
     #[test]
     fn deleting_a_planned_ticket_closes_its_planner() {
         let Some(e) = backlog_env() else { return };
-        let a = ticket_plan_open(&e.eng, P, 1).unwrap();
+        let a = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         e.eng.delete(P, 1).unwrap();
         let calls = e.host.calls();
         assert!(calls.contains(&HostCall::Stop(a.clone())), "{calls:?}");
@@ -1979,7 +2048,9 @@ mod planning {
     #[test]
     fn plan_open_refused_outside_backlog() {
         let Some(e) = env(json!({})) else { return };
-        let err = ticket_plan_open(&e.eng, P, 1).unwrap_err().to_string();
+        let err = ticket_plan_open(&e.eng, P, 1, PlanOpen::default())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("Backlog"), "{err}");
         assert_eq!(planner_tabs(&e), 0);
     }
@@ -2006,7 +2077,7 @@ mod planning {
     #[test]
     fn start_includes_planning_notes_and_stops_planner() {
         let Some(e) = backlog_env() else { return };
-        let p = ticket_plan_open(&e.eng, P, 1).unwrap();
+        let p = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         e.host.set_chat(
             &p,
             vec![(true, "Same as tabs".into()), (false, "Got it".into())],
@@ -2037,7 +2108,7 @@ mod planning {
     /// Returns the building agent's first prompt and the mock's path.
     fn start_with_design_only(cfg: Value) -> Option<(String, String)> {
         let e = env_with(cfg, true)?;
-        let p = ticket_plan_open(&e.eng, P, 1).unwrap();
+        let p = ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap();
         e.host.set_chat(&p, vec![(true, "Same as tabs".into())]);
         crate::tickets::plan::plan_save_design(&e.eng, P, 1, "Use a timer".into()).unwrap();
         let mock =
@@ -2759,7 +2830,7 @@ fn epic_add_subtask_in_an_approved_epic_is_parked() {
 
 mod plan_open_race {
     use super::*;
-    use crate::tickets::plan::ticket_plan_open;
+    use crate::tickets::plan::{ticket_plan_open, PlanOpen};
 
     #[test]
     fn concurrent_opens_share_one_planner() {
@@ -2768,7 +2839,7 @@ mod plan_open_race {
         };
         let agents: Vec<String> = std::thread::scope(|s| {
             let hs: Vec<_> = (0..4)
-                .map(|_| s.spawn(|| ticket_plan_open(&e.eng, P, 1).unwrap()))
+                .map(|_| s.spawn(|| ticket_plan_open(&e.eng, P, 1, PlanOpen::default()).unwrap()))
                 .collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });

@@ -1028,7 +1028,7 @@ export class MockHmuxApi implements Api {
       .map(([name, isDir]) => ({ name, dir: isDir, ignored: false }))
       .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
   }
-  async filesSearch(_agentId: string, query: string): Promise<FoundFileDto[]> {
+  async filesSearch(_from: { agentId: string } | { workspaceId: string }, query: string): Promise<FoundFileDto[]> {
     const found = (path: string): FoundFileDto => {
       const parts = path.split('/').filter(Boolean);
       const dir = path.endsWith('/');
@@ -1040,7 +1040,7 @@ export class MockHmuxApi implements Api {
     const part = query.slice(cut).toLowerCase();
     return all.filter((f) => (part ? `${f.detail}/`.startsWith(inside) && f.name.toLowerCase().includes(part) : f.detail === inside));
   }
-  async chatCopy(_agentId: string, of: string, name: string): Promise<string> {
+  async chatCopy(_to: { agentId: string } | { workspaceId: string }, of: string, name: string): Promise<string> {
     return `/tmp/hmux-mock/chats/${of}/${name}`;
   }
   async fileRead(_workspaceId: string, path: string): Promise<FileTextDto> {

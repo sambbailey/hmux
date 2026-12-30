@@ -1,5 +1,7 @@
 # One-page ticket: design
 
+> The page itself is now three views: see `2026-12-30-planning-page-design.md`, which says what it replaces here.
+
 Status: approved by the owner 2026-12-28 (flow A, with the ⌘K part). Replaces the ⌘K capture box, layout 2C and M1 in `2026-12-21-planning-tab-design.md`.
 
 Canvas: https://claude.ai/artifact/MP2oz12UwteEdaYh8bZhM7 (section A, frames A to A14; "A · Try it" is clickable). Flows B and C on the same canvas were not picked.

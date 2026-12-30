@@ -797,8 +797,23 @@ pub fn planning_notes(lines: &[(bool, String)], cap: usize) -> String {
     kept.join("\n")
 }
 
+/// What a planner is opened with.
+#[derive(Debug, Clone, Default)]
+pub struct PlanOpen {
+    /// For a new planner, instead of the board's.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Files its first turn gets beside the ticket's screenshots.
+    pub files: Vec<String>,
+}
+
 /// Open (or reuse) a Backlog ticket's planning chat. Returns its agent id.
-pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<String> {
+pub fn ticket_plan_open(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    with: PlanOpen,
+) -> Result<String> {
     // One at a time: a second caller finds the first one's planner and reuses it.
     let _open = super::engine::lock(&eng.inner.plan_open);
     let t = eng
@@ -808,6 +823,9 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
         // Keep the chat: a planner that is only disconnected (stopped on Start
         // and reset, crashed, not loaded since a relaunch) is resumed, not replaced.
         if eng.host().tab_alive(&a) || eng.host().resume(&a) {
+            if !with.files.is_empty() {
+                eng.host().prompt(&a, "", &with.files)?;
+            }
             return Ok(a);
         }
     }
@@ -823,8 +841,8 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
         &cwd,
         &format!("T-{id}"),
         StartPicks {
-            model: cfg.planner_model.clone(),
-            effort: cfg.planner_effort.clone(),
+            model: with.model.or_else(|| cfg.planner_model.clone()),
+            effort: with.effort.or_else(|| cfg.planner_effort.clone()),
             mode: None,
         },
     )?;
@@ -832,7 +850,8 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
     eng.with_db(|db| db.set_plan_agent(project, id, &agent))?;
     let v = super::effects::vars(&t, None, &cfg, "", "");
     let text = super::prompt::render(super::prompt::DEFAULT_PLAN_PROMPT, &v);
-    eng.host().prompt(&agent, &text, &t.screenshots)?;
+    let files = [t.screenshots, with.files].concat();
+    eng.host().prompt(&agent, &text, &files)?;
     Ok(agent)
 }
 
