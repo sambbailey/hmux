@@ -1,5 +1,7 @@
 import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, input, signal } from '@angular/core';
-import { BoardConfigDto, HmuxApi, TicketState } from '../api.service';
+import { BoardConfigDto, BrowserStateDto, HmuxApi, TicketState } from '../api.service';
+import { PaneClipboard } from '../clipboard';
+import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { defaultModelChoices } from '../model';
 import { EFFORTS } from '../effort';
 import { LinkSettingsComponent } from '../link/link-settings.component';
@@ -10,7 +12,7 @@ import { WorkspaceStore } from '../workspace-store';
 const DEBOUNCE_MS = 400;
 const SAVED_MS = 1600;
 
-type Kind = 'bool' | 'int' | 'level' | 'text' | 'opt_text' | 'select' | 'textarea' | 'notify' | 'columns';
+type Kind = 'bool' | 'int' | 'sizes' | 'level' | 'text' | 'opt_text' | 'select' | 'textarea' | 'notify' | 'columns';
 
 interface Field {
   key: string;
@@ -110,6 +112,22 @@ const GROUPS: Group[] = [
     ],
   },
   {
+    title: 'Proof',
+    fields: [
+      { key: 'proof_enabled', label: 'Proof', note: 'Before a ticket merges, hmux runs what was built and tries each acceptance criterion, keeping what it saw.', kind: 'bool' },
+      { key: 'proof_build_command', label: 'Build command', note: 'Builds the app to prove, in the ticket’s worktree.', kind: 'text' },
+      { key: 'proof_start_command', label: 'Start command', note: 'Starts it and leaves it running.', kind: 'text' },
+      { key: 'proof_stop_command', label: 'Stop command', note: 'Stops it afterwards.', kind: 'text' },
+      { key: 'proof_sizes', label: 'Sizes to check', note: 'Window widths in pixels.', kind: 'sizes' },
+      { key: 'proof_design_guide', label: 'Design guide', note: 'Empty: found by itself.', kind: 'opt_text' },
+      { key: 'proof_model', label: 'Proof: model', kind: 'select', models: 'any' },
+      { key: 'proof_effort', label: 'Proof: effort', kind: 'select', options: EFFORT_OPTIONS },
+      { key: 'proof_max_rounds', label: 'Rounds before alerting', note: '1 to 5.', kind: 'int' },
+      { key: 'proof_unproved', label: 'When something needs a Mac or you', kind: 'select', options: opt([['merge', 'Merge and list it'], ['wait', 'Wait for me']]) },
+      { key: 'proof_prompt', label: 'Proof prompt', kind: 'textarea' },
+    ],
+  },
+  {
     title: 'Merger',
     fields: [
       { key: 'combine_local_edits', label: 'Combine with your edits', note: 'Merge around uncommitted edits in the same file when they don’t overlap; yours stay uncommitted. Off: the merge waits.', kind: 'bool' },
@@ -192,7 +210,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
  */
 @Component({
   selector: 'hmx-board-settings',
-  imports: [LevelSliderComponent, LinkSettingsComponent, SelectComponent],
+  imports: [ConfirmDialogComponent, LevelSliderComponent, LinkSettingsComponent, SelectComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (loadError(); as e) {
@@ -213,11 +231,26 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                   @if (f.kind === 'level') { <div class="note">{{ levelNote(f.key) }}</div> }
                   @if (f.note) { <div class="note">{{ f.note }}</div> }
                   @if (f.key === 'unattended' && stillWaits(); as w) { <div class="note">{{ w }}</div> }
+                  @if (f.key === 'unattended' && c['unattended'] && !c['proof_enabled']) { <div class="note">Proof is off: nobody sees the result before it merges.</div> }
+                  @if (f.key === 'proof_enabled') {
+                    @if (browser(); as b) {
+                      @switch (b.state) {
+                        @case ('ready') { @if (c['proof_enabled']) { <div class="note">Browser ready</div> } }
+                        @case ('installing') { <div class="note">Downloading the browser…</div> }
+                        @case ('failed') {
+                          <div class="field-error" role="alert">{{ $any(b).detail }}</div>
+                          @if ($any(b).command; as cmd) {
+                            <div class="cmd"><code>{{ cmd }}</code><button type="button" class="reset copy" (click)="copy(cmd)">Copy</button></div>
+                          }
+                        }
+                      }
+                    }
+                  }
                 </div>
                 @switch (f.kind) {
                   @case ('bool') {
                     <button type="button" role="switch" class="switch" [attr.aria-label]="f.label"
-                      [attr.aria-checked]="c[f.key] === true" (click)="commit(f.key, c[f.key] !== true)"><span></span></button>
+                      [attr.aria-checked]="c[f.key] === true" (click)="flip(f.key, c[f.key] !== true)"><span></span></button>
                   }
                   @case ('select') {
                     <hmx-select [ariaLabel]="f.label" [options]="optionsFor(f)" [value]="selectValue(f.key)"
@@ -226,6 +259,11 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                   }
                   @case ('int') {
                     <input class="num" type="number" min="0" step="1" [attr.aria-label]="f.label"
+                      [attr.aria-invalid]="errors()[f.key] ? 'true' : null"
+                      [value]="draftOf(f.key)" (input)="onText(f, $any($event.target).value)" (blur)="flush(f)" />
+                  }
+                  @case ('sizes') {
+                    <input class="wide" type="text" inputmode="numeric" spellcheck="false" autocomplete="off" [attr.aria-label]="f.label"
                       [attr.aria-invalid]="errors()[f.key] ? 'true' : null"
                       [value]="draftOf(f.key)" (input)="onText(f, $any($event.target).value)" (blur)="flush(f)" />
                   }
@@ -295,6 +333,10 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
         }
       }
     }
+    @if (askingBrowser()) {
+      <hmx-confirm-dialog title="Download a browser for Proof?" body="hmux keeps its own headless Chromium in its data folder. Your own browsers aren’t used."
+        cancelLabel="Not now" confirmLabel="Download" (confirmed)="download()" (cancelled)="askingBrowser.set(false)" />
+    }
   `,
   styles: `
     :host { display: block; }
@@ -335,6 +377,8 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
     .field-error, .warn { font-size: calc(12px * var(--text-scale, 1)); }
     .field-error { color: var(--danger); }
     .warn { color: var(--st-needs-you); }
+    .cmd { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; }
+    .cmd code { min-width: 0; overflow-wrap: anywhere; color: var(--text-2); user-select: text; }
     .vars { margin: 6px 0 0 2px; display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .vars code { color: var(--text-2); }
     .switch {
@@ -388,9 +432,18 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
   private readonly fields = new Map<string, Field>(GROUPS.flatMap((g) => g.fields).map((f) => [f.key, f]));
   private destroyed = false;
 
+  private readonly clipboard = inject(PaneClipboard);
+  /** Proof's own browser; unknown until asked. */
+  protected readonly browser = signal<BrowserStateDto | null>(null);
+  protected readonly askingBrowser = signal(false);
+  private browserTimer: ReturnType<typeof setTimeout> | undefined;
+
   ngOnInit(): void {
     this.api.boardConfigGet(this.workspaceId()).then(
-      (d) => this.data.set(d),
+      (d) => {
+        this.data.set(d);
+        if (d.effective['proof_enabled']) void this.watchBrowser();
+      },
       (e: unknown) => this.loadError.set(errText(e)),
     );
   }
@@ -398,6 +451,62 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     for (const k of [...this.timers.keys()]) this.flush(this.fields.get(k)!);
     this.destroyed = true;
+    clearTimeout(this.browserTimer);
+  }
+
+  /** A switch was clicked. Proof asks first when it has no browser to run. */
+  protected async flip(key: string, on: boolean): Promise<void> {
+    if (key === 'proof_enabled' && on) {
+      const b = await this.watchBrowser();
+      if (b?.state === 'missing') {
+        this.askingBrowser.set(true);
+        return;
+      }
+    }
+    await this.commit(key, on);
+  }
+
+  protected async download(): Promise<void> {
+    this.askingBrowser.set(false);
+    this.browser.set({ state: 'installing' });
+    try {
+      await this.api.proofBrowserInstall(this.workspaceId() ?? '');
+    } catch (e) {
+      this.browser.set({ state: 'failed', detail: errText(e), command: null });
+      return;
+    }
+    void this.commit('proof_enabled', true);
+    this.pollBrowser();
+  }
+
+  protected copy(text: string): void {
+    this.clipboard.writeText(text).catch(() => {});
+  }
+
+  /** Read the browser's state, and keep reading while it downloads. */
+  private async watchBrowser(): Promise<BrowserStateDto | null> {
+    try {
+      const b = await this.api.proofBrowserState(this.workspaceId() ?? '');
+      if (this.destroyed) return null;
+      this.browser.set(b);
+      if (b.state === 'installing') this.pollBrowser();
+      return b;
+    } catch {
+      return null; // the switch still works; the board says why Proof couldn't run
+    }
+  }
+
+  private pollBrowser(): void {
+    clearTimeout(this.browserTimer);
+    if (this.destroyed) return;
+    this.browserTimer = setTimeout(async () => {
+      const b = await this.watchBrowser();
+      // Right after Download the thread may not have started yet.
+      if (b?.state === 'missing') {
+        this.browser.set({ state: 'installing' });
+        this.pollBrowser();
+      }
+    }, 1000);
   }
 
   /** With Unattended on, why a conflict can still wait for the owner. */
@@ -426,7 +535,7 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
     const d = this.drafts()[key];
     if (d !== undefined) return d;
     const v = this.cfg()?.[key];
-    return v == null ? '' : String(v);
+    return v == null ? '' : Array.isArray(v) ? v.join(', ') : String(v);
   }
 
   protected levelOf(key: string): number {
@@ -495,6 +604,15 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
           return;
         }
         break;
+      case 'sizes': {
+        const parts = draft.split(/[\s,]+/).filter(Boolean);
+        value = parts.map(Number);
+        if (parts.some((p) => !/^\d+$/.test(p))) {
+          this.setError(f.key, 'Enter widths as numbers, like 375, 768, 1280.');
+          return;
+        }
+        break;
+      }
       case 'opt_text':
         value = draft.trim() === '' ? null : draft;
         break;
