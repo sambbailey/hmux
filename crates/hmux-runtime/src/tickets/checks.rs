@@ -23,11 +23,28 @@ pub struct CheckOutcome {
 /// Wait for a turn in the machine-wide full-run queue, which agents' `hmux
 /// full-run` shares. `None` as soon as the check is no longer `wanted`.
 pub fn slot(what: &str, wanted: impl Fn() -> bool) -> Option<Slot> {
-    let inherited = std::env::var(full_run::HELD_ENV).ok();
-    full_run::wait(&lock_path(), what, inherited.as_deref(), wanted).unwrap_or_else(|e| {
+    let inherited = full_run::inherited();
+    let limit = full_run_limit();
+    full_run::wait(&lock_path(), limit, what, inherited.as_ref(), wanted).unwrap_or_else(|e| {
         crate::eventlog::log(format!("full-run queue unusable, running anyway: {e}"));
         Some(Slot::unqueued())
     })
+}
+
+/// How many full runs this machine allows at once.
+#[cfg(not(test))]
+pub(crate) fn full_run_limit() -> usize {
+    let (limit, note) = full_run::limit();
+    if let Some(note) = note {
+        crate::eventlog::log(note);
+    }
+    limit
+}
+
+/// A developer's own settings must not change the tests.
+#[cfg(test)]
+pub(crate) fn full_run_limit() -> usize {
+    1
 }
 
 #[cfg(not(test))]
@@ -75,8 +92,14 @@ pub fn run_in(
     // string, including `;` sequences and background jobs.
     let script = format!("exec 2>&1; {cmd}");
     let mut shell = Command::new("/bin/zsh");
-    if let Some(pid) = turn.and_then(Slot::holder_pid) {
-        shell.env(full_run::HELD_ENV, pid);
+    if let Some(turn) = turn {
+        let env = turn.env();
+        if env.is_empty() {
+            shell
+                .env_remove(full_run::HELD_ENV)
+                .env_remove(full_run::SLOT_ENV);
+        }
+        shell.envs(env);
     }
     match base {
         Some(base) => shell.env(BASE_ENV, base),
@@ -195,7 +218,7 @@ mod tests {
 
     #[test]
     fn a_check_waits_for_another_full_run() {
-        let other = full_run::wait(&lock_path(), "an agent", None, || true)
+        let other = full_run::wait(&lock_path(), 1, "an agent", None, || true)
             .unwrap()
             .unwrap();
         let (tx, rx) = std::sync::mpsc::channel();

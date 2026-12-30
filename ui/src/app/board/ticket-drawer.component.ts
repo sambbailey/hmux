@@ -60,7 +60,7 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'review_raised': return { label: `Reviewer raised ${str(p, 'label') || `T-${num(p, 'ticket')}`}`, detail: '' };
     case 'checks_passed': return { label: 'Checks passed', detail: '' };
     case 'checks_failed': return { label: 'Checks failed', detail: str(p, 'output_tail') };
-    case 'checks_skipped': return { label: 'Checks skipped', detail: '' };
+    case 'checks_skipped': return { label: 'Checks skipped', detail: str(p, 'reason') };
     case 'approve': return { label: (p as Record<string, unknown> | null)?.['without_proof'] ? 'Approved without proof' : 'Approved', detail: '' };
     case 'proof_pass': {
       const outcome = str(p, 'outcome');

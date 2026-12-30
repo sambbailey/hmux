@@ -44,7 +44,9 @@ root it tells you the `sudo loginctl enable-linger` line to run). It finishes by
 printing the path of the token file.
 
 Agents and terminals on the server have the `hmux` command (`hmux full-run`,
-`hmux term`): the daemon links it to the installed `hmux-cli`.
+`hmux term`): the daemon links it to the installed `hmux-cli`. How many full runs may go at once, and the
+build limits of this repo's checks, are set per machine:
+[machine-settings.md](machine-settings.md).
 
 Requirements: `tmux` (agents run in it), `git`, and the agent CLIs you use.
 

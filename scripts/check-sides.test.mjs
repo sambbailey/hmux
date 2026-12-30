@@ -192,3 +192,80 @@ test('--all runs everything', (t) => {
 test('a non-ASCII name is still under ui/', (t) => {
   assert.equal(chosen(t, ['ui/src/é.ts']).side, 'ui');
 });
+
+// A ticket (`ticket` paths) checked, then a base that moved (`base` paths) and
+// was merged into the ticket's branch. Returns the recheck answer's last line.
+function recheck(t, { ticket, base = [], files = {}, shas = (s) => s }) {
+  const r = repo(t);
+  r.commit(...ticket);
+  for (const [path, text] of Object.entries(files)) r.write(path, text);
+  if (Object.keys(files).length) r.commit();
+  const checked = r.git('rev-parse', 'HEAD').trim();
+  r.git('checkout', '-q', 'trunk');
+  if (base.length) r.commit(...base);
+  const tip = r.git('rev-parse', 'HEAD').trim();
+  r.git('checkout', '-q', 'work');
+  if (base.length) r.git('merge', '-q', '--no-edit', 'trunk');
+  return r.choose('trunk', '--recheck', ...shas([checked, tip])).out.trimEnd().split('\n').at(-1);
+}
+
+const rust = ['crates/x/src/other.rs'];
+const ui = ['ui/src/a.ts'];
+
+test('recheck: an unchanged base is skipped', (t) => {
+  assert.match(recheck(t, { ticket: rust }), /^skip: .*nothing new/);
+});
+
+test('recheck: a UI-only base is skipped for a Rust-only ticket', (t) => {
+  assert.equal(
+    recheck(t, { ticket: rust, base: ui }),
+    "skip: the base's new commits only touch the UI, and this ticket only touches Rust",
+  );
+});
+
+test('recheck: a Rust-only base is skipped for a UI-only ticket', (t) => {
+  assert.equal(
+    recheck(t, { ticket: ui, base: rust }),
+    "skip: the base's new commits only touch Rust, and this ticket only touches the UI",
+  );
+});
+
+test('recheck: a docs-only base is skipped', (t) => {
+  assert.match(recheck(t, { ticket: rust, base: ['docs/a.md'] }), /^skip: .*only touch docs/);
+});
+
+test('recheck: a docs-only ticket is skipped', (t) => {
+  assert.match(recheck(t, { ticket: ['docs/a.md'], base: rust }), /^skip: nothing this ticket/);
+});
+
+test('recheck: the same side runs', (t) => {
+  assert.equal(
+    recheck(t, { ticket: rust, base: ['crates/x/src/more.rs'] }),
+    "run: the base's new commits touch Rust, like this ticket",
+  );
+});
+
+test('recheck: a UI file that Rust reads runs for a Rust ticket', (t) => {
+  assert.match(recheck(t, { ticket: rust, base: ['ui/src/looks.ts'] }), /^run: /);
+});
+
+test('recheck: a ticket that newly reads a UI file the base changed runs', (t) => {
+  const files = { 'crates/x/src/new.rs': 'include_str!("../../../ui/src/a.ts");\n' };
+  assert.match(recheck(t, { ticket: rust, files, base: ui }), /^run: /);
+});
+
+for (const path of ['scripts/new.sh', 'Cargo.lock']) {
+  test(`recheck: a base that changes ${path} runs`, (t) => {
+    assert.match(recheck(t, { ticket: rust, base: [path] }), /^run: /);
+  });
+}
+
+test('recheck: an unknown path in the base runs and is named', (t) => {
+  assert.match(recheck(t, { ticket: rust, base: ['notes.txt'] }), /^run: .*notes\.txt/);
+});
+
+test('recheck: an unknown sha or a missing one is never skipped', (t) => {
+  assert.match(recheck(t, { ticket: rust, base: ui, shas: ([, b]) => ['0'.repeat(40), b] }), /^run: /);
+  assert.match(recheck(t, { ticket: rust, base: ui, shas: ([c]) => [c, 'nope'] }), /^run: /);
+  assert.match(recheck(t, { ticket: rust, base: ui, shas: ([c]) => [c] }), /^run: /);
+});

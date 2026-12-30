@@ -638,6 +638,11 @@ describe('TicketDrawerComponent checks queue', () => {
 
 describe('eventLine for Proof', () => {
   const line = (kind: string, payload: unknown) => eventLine({ id: 1, ms: 0, kind, payload });
+  it('says why checks before a merge were skipped', () => {
+    expect(line('checks_skipped', { reason: 'docs only' })).toEqual({ label: 'Checks skipped', detail: 'docs only' });
+    expect(line('checks_skipped', {})).toEqual({ label: 'Checks skipped', detail: '' });
+  });
+
   it('names each Proof event', () => {
     expect(line('proof_pass', { outcome: 'partly' }).label).toBe('Proof: not fully proved');
     expect(line('proof_held', { why: 'w' })).toEqual({ label: 'Proof: waits for you', detail: 'w' });

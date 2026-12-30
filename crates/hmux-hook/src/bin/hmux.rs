@@ -28,7 +28,7 @@ const USAGE: &str = "usage:
   hmux term read <name|id> [--tail N] [--json]
   hmux term send <name|id> [--enter] [--json] [--] <text…>
   hmux term close <name|id> [--json]
-  hmux full-run [--] <cmd…>   (one full test run on this machine at a time)";
+  hmux full-run [--] <cmd…>   (queues full test runs on this machine)";
 
 /// A parsed command: the op, its args, and whether `--json` was given.
 #[derive(Debug, PartialEq)]

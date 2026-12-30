@@ -1,5 +1,5 @@
-//! `hmux full-run -- <cmd…>`: wait for the machine's one full-test-run turn,
-//! run the command, give the turn back. Exits with the command's code.
+//! `hmux full-run -- <cmd…>`: wait for a turn in the machine's full-test-run
+//! queue, run the command, give the turn back. Exits with the command's code.
 
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
@@ -31,9 +31,13 @@ pub fn main(args: &[String]) -> i32 {
     let turn = turn(&cmd.join(" "));
     let mut command = Command::new(program);
     command.args(rest);
-    if let Some(pid) = turn.holder_pid() {
-        command.env(full_run::HELD_ENV, pid);
+    let env = turn.env();
+    if env.is_empty() {
+        command
+            .env_remove(full_run::HELD_ENV)
+            .env_remove(full_run::SLOT_ENV);
     }
+    command.envs(env);
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -59,15 +63,23 @@ pub fn main(args: &[String]) -> i32 {
 /// The turn, saying so first if it has to wait for one.
 fn turn(command: &str) -> Slot {
     let path = full_run::default_path();
-    let inherited = std::env::var(full_run::HELD_ENV).ok();
+    let inherited = full_run::inherited();
+    let (limit, note) = full_run::limit();
+    if let Some(note) = note {
+        eprintln!("hmux: {note}");
+    }
     let cwd = std::env::current_dir().unwrap_or_default();
     let what = format!("{command} in {}", cwd.display());
-    let taken = full_run::try_take(&path, &what, inherited.as_deref()).and_then(|t| match t {
+    let taken = full_run::try_take(&path, limit, &what, inherited.as_ref()).and_then(|t| match t {
         Some(t) => Ok(Some(t)),
         None => {
-            let other = full_run::holder(&path).map_or_else(String::new, |(_, w)| w);
-            eprintln!("hmux: waiting for another full run to finish: {other}");
-            full_run::wait(&path, &what, inherited.as_deref(), || true)
+            let others: Vec<String> = (1..=limit)
+                .filter_map(|n| full_run::holder(&full_run::slot_path(&path, n)))
+                .map(|(_, what)| what)
+                .collect();
+            let others = others.join("; ");
+            eprintln!("hmux: waiting for another full run to finish: {others}");
+            full_run::wait(&path, limit, &what, inherited.as_ref(), || true)
         }
     });
     match taken {
