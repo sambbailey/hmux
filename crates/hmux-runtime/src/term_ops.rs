@@ -334,7 +334,7 @@ mod tests {
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)
         );
-        let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+        let tmux = Tmux::for_tests(&socket, paths.tmux_conf.clone()).unwrap();
         let socket_name = socket.clone();
         let mut store = Store::load(&paths.store).unwrap();
         let ws = store.add_workspace("p", dir.path()).unwrap().0;
