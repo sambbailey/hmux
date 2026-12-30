@@ -120,17 +120,40 @@ impl AcpRuntime {
                     g.left = ASKS_PER_MENTION;
                     g.name = name;
                     g.untold = true;
+                    g.by_setting = false;
+                    g.asked = 0;
                 }
                 None => info.asks.push(AskGrant {
                     agent: id,
                     name,
                     left: ASKS_PER_MENTION,
                     untold: true,
+                    asked: 0,
+                    by_setting: false,
                     waiting: None,
                 }),
             }
         }
         save(&store);
+    }
+
+    /// The owner wrote in `asker`: the count of messages starts again. Only for
+    /// typed messages (`acp_prompt`): a reply's wake is delivered as the
+    /// owner's too, and must not let two agents keep each other going.
+    pub fn owner_wrote(&self, asker: &str) {
+        let mut store = lock(&self.0.core.store);
+        let Some(asks) = asks_mut(&mut store, asker) else {
+            return;
+        };
+        let mut changed = false;
+        for g in asks.iter_mut() {
+            changed |= std::mem::take(&mut g.asked) != 0;
+        }
+        let before = asks.len();
+        asks.retain(|g| !g.by_setting || g.left > 0 || g.waiting.is_some());
+        if changed || asks.len() != before {
+            save(&store);
+        }
     }
 
     /// Who this Claude tab may message, for the mentions it was not told of yet.
@@ -256,7 +279,7 @@ impl AcpRuntime {
             }
         };
         // Saved before it goes out, so an answer always finds who asked.
-        let n = {
+        let (n, took) = {
             let mut store = lock(&self.0.core.store);
             let last = store
                 .workspaces
@@ -273,10 +296,12 @@ impl AcpRuntime {
                 .and_then(|l| l.iter_mut().find(|g| g.agent == to))
                 .filter(|g| g.waiting.is_none() && g.left > 0)
                 .ok_or("Another message to it is already on its way.")?;
-            g.left -= 1;
+            let took = u8::from(g.left > 0);
+            g.left -= took;
+            g.asked = g.asked.saturating_add(1);
             g.waiting = Some(n);
             save(&store);
-            n
+            (n, took)
         };
         let note = render_note(&NoteKind::AgentAsked {
             from,
@@ -287,7 +312,8 @@ impl AcpRuntime {
             if let Some(g) = asks_mut(&mut store, asker)
                 .and_then(|l| l.iter_mut().find(|g| g.waiting == Some(n)))
             {
-                g.left += 1;
+                g.left += took;
+                g.asked = g.asked.saturating_sub(1);
                 g.waiting = None;
             }
             save(&store);

@@ -578,6 +578,21 @@ fn a_prompt_that_is_refused_grants_nothing() {
     assert!(grants(&f).is_empty());
 }
 
+#[test]
+fn only_the_owner_writing_restarts_the_count() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    wait_for("woken", || {
+        !reports(&f).is_empty() || told(&f).contains("replied")
+    });
+    wait_for("asker done", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert_eq!(grants(&f)[0].asked, 1, "a reply is not the owner");
+    let args = json!({"agentId": f.id, "text": "and now?"});
+    crate::api::dispatch(&api_host(&f), "acp_prompt", args).unwrap();
+    assert_eq!(grants(&f)[0].asked, 0);
+    assert_eq!(left(&f), 2);
+}
+
 // ---- What the review found ----
 
 /// The prompts that told the asker how a question ended.
@@ -806,6 +821,8 @@ fn a_local_tab_cannot_be_asked() {
             name: "Local".into(),
             left: 3,
             untold: false,
+            asked: 0,
+            by_setting: false,
             waiting: None,
         });
     let e = f.rt.ask_agent(&f.id, &to, "hi").unwrap_err();
