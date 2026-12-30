@@ -163,3 +163,5 @@ To work on the UI without the app, run `npm --prefix ui start` and open `http://
 ## Status
 
 Version 0.5.x. License: [MIT](LICENSE). File and folder icons: [vscode-icons](https://github.com/vscode-icons/vscode-icons), [CC BY-SA 4.0](ui/public/file-icons/LICENSE.md).
+
+- Test item (T-1): added to test the ticket flow. Safe to delete.
