@@ -328,12 +328,10 @@ mod tests {
 
     #[test]
     fn only_a_tmux_that_says_nobody_is_there_does_not_answer() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let answers = |script: &str| {
             let bin = d.path().join("tmux");
-            std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            hmux_test_util::write_executable(&bin, format!("#!/bin/sh\n{script}\n"));
             tmux_answers(&bin, &d.path().join("s"))
         };
         assert!(answers("exit 0"));

@@ -9606,7 +9606,10 @@ fn a_hosted_tab_runs_detaches_reconnects_and_stops_through_a_real_relay() {
     // Just enough ACP: initialize, session/new, any other request, and a one-line reply to a prompt.
     let pidfile = dir.path().join("adapter.pid");
     let script = dir.path().join("fake-acp.sh");
-    std::fs::write(&script, format!(r#"#!/bin/sh
+    hmux_test_util::write_executable(
+        &script,
+        format!(
+            r#"#!/bin/sh
 echo $$ > '{pid}'
 while IFS= read -r l; do
   id=$(printf '%s' "$l" | sed -n 's/^{{[^{{]*"id":\([0-9]*\).*/\1/p')
@@ -9620,11 +9623,10 @@ while IFS= read -r l; do
     *) printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id" ;;
   esac
 done
-"#, pid = pidfile.display())).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+"#,
+            pid = pidfile.display()
+        ),
+    );
     let spec = launch::LaunchSpec {
         program: script,
         args: vec![],

@@ -2005,12 +2005,7 @@ mod tests {
         // A failing pre-commit hook makes the commit fail deterministically.
         let hooks = tempfile::tempdir().unwrap();
         let hook = hooks.path().join("pre-commit");
-        std::fs::write(&hook, "#!/bin/sh\necho nope >&2\nexit 1\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        hmux_test_util::write_executable(&hook, "#!/bin/sh\necho nope >&2\nexit 1\n");
         let hp = format!("core.hooksPath={}", hooks.path().display());
         let err = init_repo_with(
             d.path(),

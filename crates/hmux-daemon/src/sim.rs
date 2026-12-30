@@ -723,7 +723,6 @@ mod tests {
     use super::*;
     use crate::hub::Out;
     use crate::protocol::split_pty_frame;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc::Receiver;
 
     const UDID: &str = "4CB7547A-2115-4210-B9E6-27E6E3EEE855";
@@ -769,8 +768,7 @@ log('start ' + ' '.join(sys.argv[1:]))
     fn fx_with(body: &str, linger: Duration) -> Fx {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("helper");
-        std::fs::write(&p, format!("{PRELUDE}{body}")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hmux_test_util::write_executable(&p, format!("{PRELUDE}{body}"));
         let (pasted, states) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])));
         let (pa, st, log) = (pasted.clone(), states.clone(), dir.path().join("log"));
         let mut hub = SimHub::new(
