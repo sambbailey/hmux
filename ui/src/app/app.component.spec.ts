@@ -8163,4 +8163,22 @@ describe('AppComponent with a linked workspace', () => {
     app.dropWorkspace('w1');
     expect([app.workspaces().map((w: any) => w.id), app.workspace().id, app.selectedId()]).toEqual([['w0'], 'w0', 'o1']);
   });
+
+  it('removing the Mac workspace while the offline remote’s tab is on screen selects one that remains', async () => {
+    const other = { id: 'w0', name: 'other', path: '/o', groups: [], agents: [agent('o1')] };
+    const { f } = await open({ workspaces: [other, mac, far], selectedWorkspaceId: 'far' } as unknown as StateDto, false);
+    const app = f.componentInstance as any;
+    app.selectedId.set('d1');
+    expect([app.workspace().id, app.selectedId()]).toEqual(['far', 'd1']);
+    app.dropWorkspace('w1');
+    expect([app.workspaces().map((w: any) => w.id), app.workspace().id, app.selectedId()]).toEqual([['w0'], 'w0', 'o1']);
+  });
+
+  it('removing the Mac workspace leaves the remote’s tab on screen while the remote is up', async () => {
+    const { f } = await open();
+    const app = f.componentInstance as any;
+    await press(f, '3');
+    app.dropWorkspace('w1');
+    expect([app.workspace().id, app.selectedId()]).toEqual(['far', 'd1']);
+  });
 });
