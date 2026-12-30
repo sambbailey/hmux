@@ -653,6 +653,115 @@ fn noted(log: &Path, kind: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Told when the test fails, while its processes still run: enough to see which
+/// side hung. Nothing here may panic.
+struct OnFailure {
+    /// The test's folder.
+    dir: PathBuf,
+    /// The adapter's.
+    log: PathBuf,
+    /// The Runner's, for this tab.
+    relay: PathBuf,
+}
+
+impl Drop for OnFailure {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        say(&format!("FAILED, report:\n{}", self.report()));
+    }
+}
+
+/// The last `n` lines, or all of them.
+fn tail(text: &str, n: usize) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].to_vec()
+}
+
+fn or_none(lines: Vec<&str>) -> String {
+    if lines.is_empty() {
+        "(none)".into()
+    } else {
+        lines.join("\n")
+    }
+}
+
+impl OnFailure {
+    fn report(&self) -> String {
+        let mut out = Vec::new();
+        let mut part = |name: &str, body: String| out.push(format!("== {name}\n{body}"));
+        let notes = read(&self.log.join("notes.jsonl"));
+        part("adapter notes", or_none(notes.lines().collect()));
+        let mut stderrs: Vec<PathBuf> = fs::read_dir(&self.log)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "stderr"))
+            .collect();
+        stderrs.sort();
+        let stderrs: Vec<String> = stderrs
+            .iter()
+            .map(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                format!("-- {name}\n{}", or_none(read(p).lines().collect()))
+            })
+            .collect();
+        part(
+            "MCP servers' stderr",
+            or_none(stderrs.iter().map(String::as_str).collect()),
+        );
+        // `>` is from the adapter, `<` is hmux's answer.
+        let relay = read(&self.relay.join("log.jsonl"));
+        part(
+            "permission lines in the relay's log",
+            or_none(relay.lines().filter(|l| l.contains("optionId")).collect()),
+        );
+        let events = read(&self.dir.join("remote/data/events.log"));
+        part("daemon events", or_none(tail(&events, 40)));
+        let files: Vec<String> = ["made.txt", "sleep.pid"]
+            .iter()
+            .map(|name| {
+                let file = self.dir.join("remote/project").join(name);
+                match fs::metadata(file).and_then(|m| m.modified()) {
+                    Ok(at) => {
+                        let ms = at.duration_since(std::time::UNIX_EPOCH);
+                        let ms = ms.unwrap_or_default().as_millis() as u64;
+                        let at = hmux_runtime::eventlog::iso8601(ms);
+                        format!("{name}: modified {at}")
+                    }
+                    Err(_) => format!("{name}: (none)"),
+                }
+            })
+            .collect();
+        part("remote command", files.join("\n"));
+        part("processes", self.processes());
+        let sshd = read(&self.dir.join("ssh/sshd.log"));
+        part("sshd", or_none(tail(&sshd, 20)));
+        out.join("\n")
+    }
+
+    /// Those that name the test's folder, and all they started.
+    fn processes(&self) -> String {
+        let mine = self.dir.display().to_string();
+        let mut found = std::collections::BTreeMap::new();
+        for p in processes() {
+            if p.command.contains(&mine) {
+                for q in descendants(p.pid as u32) {
+                    found.insert(q.pid, q);
+                }
+                found.insert(p.pid, p);
+            }
+        }
+        let lines: Vec<String> = found
+            .values()
+            .map(|p| format!("{} {} {} {}", p.pid, p.ppid, p.pgid, p.command))
+            .collect();
+        or_none(lines.iter().map(String::as_str).collect())
+    }
+}
+
 #[test]
 fn a_remote_tab_runs_its_claude_here() {
     let began = Instant::now();
@@ -675,6 +784,12 @@ fn a_remote_tab_runs_its_claude_here() {
     // 1. The first message asks this Mac for a Claude, and is answered by it.
     client.prompt(&agent, &format!("hello {MARK}"));
     let wanted = mac.run(&mut client, &agent, scripted_adapter(&log));
+    // Declared after `world` and `mac`: dropped before them.
+    let _told = OnFailure {
+        dir: world.dir.path().into(),
+        log: log.clone(),
+        relay: PathBuf::from(&wanted.dir),
+    };
     watch.add(&wanted);
     assert_eq!(wanted.root, project.to_str().unwrap());
     client.wait_state(&agent, "ready");
