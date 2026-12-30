@@ -118,6 +118,8 @@ export const DRAWER_STYLES = `
   .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .fk { color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
   .fv { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The checks' words and time are longer than the rail is wide. */
+  .fv.wrap { white-space: normal; }
   .fv.bad, .del { color: var(--danger); }
   .add { color: var(--st-done); }
   :host([data-layout='page']) .hero, :host([data-layout='page']) .cols { width: 100%; max-width: 1040px; margin: 0 auto; box-sizing: border-box; }
@@ -358,7 +360,7 @@ export function stateLabel(state: string): string {
       }
     </div>
     <aside class="rail" aria-label="Details">
-      <div class="field"><span class="fk">Status</span><span class="fv">@if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }{{ label() }}</span></div>
+      <div class="field"><span class="fk">Status</span><span class="fv" [class.wrap]="ticket().checks">@if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }{{ label() }}</span></div>
       @if (ticket().agentId; as a) {
         <div class="field"><span class="fk">Agent</span><span class="fv"><button type="button" class="link" (click)="openTab.emit(a)">Open tab</button></span></div>
       }
