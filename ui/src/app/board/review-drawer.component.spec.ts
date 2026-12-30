@@ -311,4 +311,15 @@ describe('ReviewDrawerComponent', () => {
     expect(btn(waiting.el, 'Start now')!.closest('.acts')).not.toBeNull();
     expect(btn(waiting.el, 'Start now')!.closest('.items')).toBeNull();
   });
+
+  it('leads the details with the title for a narrow page', async () => {
+    const { el, f } = await setup(ticket());
+    const title = el.querySelector('.page .rail > .rtitle')!;
+    expect(title.textContent).toBe('Fix it');
+    expect(el.querySelector('.rail')!.firstElementChild).toBe(title);
+    btn(el, 'Delete')!.click();
+    f.detectChanges();
+    expect(el.querySelector('hmx-confirm-dialog')).not.toBeNull();
+    expect(el.querySelector('.page hmx-confirm-dialog')).toBeNull();
+  });
 });
