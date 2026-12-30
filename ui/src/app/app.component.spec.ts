@@ -8023,6 +8023,30 @@ describe('AppComponent with a linked workspace', () => {
     expect(tray.querySelector('hmx-rail-label')).toBeNull();
   });
 
+  it('collapsed, a + last in the tray opens a tab on the remote; none while folded or offline', async () => {
+    localStorage.setItem('hmux.sideRail', '1');
+    const { h, el, f } = await open();
+    const newAgent = vi.spyOn(f.componentInstance as any, 'newAgent').mockResolvedValue(undefined);
+    const plus = () => el.querySelector('.side-remote > hmx-new-agent-menu');
+    expect(el.querySelector('.side-remote')!.lastElementChild).toBe(plus());
+    plus()!.querySelector<HTMLButtonElement>('button.new')!.click();
+    await settle(f);
+    plus()!.querySelector<HTMLElement>('.row')!.click();
+    await settle(f);
+    expect(newAgent).toHaveBeenCalledWith('acp', 'far');
+
+    const head = el.querySelector<HTMLButtonElement>('.side-remote hmx-machine-head .head')!;
+    head.click();
+    await settle(f);
+    expect(plus()).toBeNull();
+    head.click();
+    await settle(f);
+    expect(plus()).not.toBeNull();
+    h.remotes.status.set({ r1: { state: 'reconnecting' } });
+    await settle(f);
+    expect(plus()).toBeNull();
+  });
+
   it('folds the section, and remembers it', async () => {
     const { el, f } = await open();
     el.querySelector<HTMLButtonElement>('.side-remote hmx-machine-head .head')!.click();

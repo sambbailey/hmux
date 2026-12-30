@@ -1260,6 +1260,17 @@ nav.agent-side.rail .side-remote {
 }
 nav.agent-side.rail .side-remote::-webkit-scrollbar { display: none; }
 nav.agent-side.rail .side-remote .tab.selected { background: var(--hover-strong); --icon-cut: var(--hover-strong); }
+/* Its + follows its tabs and stays in view while they scroll under it, fading like the list above. */
+nav.agent-side.rail .side-remote { scroll-padding-block: 30px 48px; }
+nav.agent-side.rail .side-remote > hmx-new-agent-menu {
+  position: sticky; bottom: 1px; z-index: 2; align-self: stretch; justify-content: center; border-radius: 0 0 8px 8px; background: var(--rail-head-bg);
+}
+nav.agent-side.rail .side-remote > hmx-new-agent-menu::before {
+  content: ''; position: absolute; inset: auto 0 100%; height: 16px; pointer-events: none; opacity: 0;
+  background: linear-gradient(transparent, var(--rail-head-bg));
+}
+nav.agent-side.rail .side-remote.more-below > hmx-new-agent-menu::before { opacity: 1; }
+nav.agent-side.rail .side-remote > hmx-new-agent-menu .new:is(:hover, :active, .open) { background: var(--hover-strong); }
 /* Collapsed, the list's last 16px fade while there is more that way ([hmxScrollEdges]). Laid over the
    icons rather than a mask, which would also cut the menus and labels that open from the list. */
 nav.agent-side.rail .tabs { --edge-gap: 2px; }
