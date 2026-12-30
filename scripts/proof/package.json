@@ -1,0 +1,8 @@
+{
+  "name": "hmux-proof-trial",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

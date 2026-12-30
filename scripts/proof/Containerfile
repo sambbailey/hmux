@@ -1,0 +1,21 @@
+# The image for scripts/proof/run.sh: CI's Linux image (scripts/ci-local.Containerfile,
+# built as hmux-ci) plus headless Chromium. The browser comes from the Playwright
+# version pinned in package-lock.json, and Playwright itself installs the system
+# libraries it needs.
+FROM localhost/hmux-ci
+
+USER root
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/proof/browsers
+COPY package.json package-lock.json /opt/proof/
+RUN set -eux; cd /opt/proof; \
+    npm ci --no-audit --no-fund; \
+    dpkg-query -W -f '${Package}\n' | sort > libs-before.txt; \
+    npx playwright install-deps chromium; \
+    dpkg-query -W -f '${Package}\n' | sort > libs-after.txt; \
+    comm -13 libs-before.txt libs-after.txt > libs-added.txt; \
+    npx playwright install --only-shell chromium; \
+    apt-get install -y --no-install-recommends iproute2 procps; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -rf /home/ci/.npm; \
+    chmod -R a+rX /opt/proof
+USER ci
