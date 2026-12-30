@@ -221,6 +221,15 @@ describe('QuestionCardComponent', () => {
 });
 
 describe('QuestionCardComponent keys', () => {
+  it('the next question starts at its top', async () => {
+    const { el, f } = await setup();
+    el.querySelector('.q-body')!.scrollTop = 90;
+    ([...el.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Next') as HTMLButtonElement).click();
+    f.detectChanges();
+    await f.whenStable();
+    expect(el.querySelector('.q-body')!.scrollTop).toBe(0);
+  });
+
   it('the ↵ that confirms an input method\'s word does not answer', async () => {
     const { el, host } = await setup();
     const other = el.querySelector<HTMLInputElement>('input[type=text]')!;

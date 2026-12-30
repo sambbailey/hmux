@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, ElementRef, input, output, signal, viewChild } from '@angular/core';
 import { AcpTabState, QuestionContent, QuestionField, QuestionOption } from './api.service';
 import { QuestionForm } from './question-form';
 
@@ -41,7 +41,7 @@ const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 
         </button>
       </div>
       @if (!collapsed()) {
-      <div class="q-body">
+      <div #body class="q-body">
         <div class="q-msg">{{ groups().length > 1 ? 'Question ' + (step() + 1) + ' of ' + groups().length : card().message }}</div>
         @for (f of groups()[step()] ?? []; track f.key) {
           <fieldset class="q-field" [class.other]="form.isOther(f)" [attr.data-key]="f.key">
@@ -202,6 +202,7 @@ export class QuestionCardComponent {
   protected readonly step = signal(0);
   /** Folded to just the header so the chat above can be read; answers are kept. */
   protected readonly collapsed = signal(false);
+  private readonly body = viewChild<ElementRef<HTMLElement>>('body');
   protected readonly last = computed(() => this.step() >= this.groups().length - 1);
 
   constructor() {
@@ -212,6 +213,12 @@ export class QuestionCardComponent {
       this.focused.set(null);
       this.step.set(0);
       this.collapsed.set(false);
+    });
+    // Each one is read from its top.
+    effect(() => {
+      this.step();
+      const el = this.body()?.nativeElement;
+      if (el) el.scrollTop = 0;
     });
   }
 
