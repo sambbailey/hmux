@@ -43,8 +43,10 @@ pub const EXECUTE_PLAN_PROMPT: &str = include_str!("prompts/execute_plan.md");
 /// The merger agent's instructions.
 pub const DEFAULT_MERGER: &str = include_str!("prompts/merger.md");
 
-/// What level 10 means, in the level description and the plan prompt.
-pub const LEVEL_10: &str = "Level 10 is only for: pushing, releasing or publishing; spending money; deleting data outside your own worktree; accepting a security or privacy risk. Picking between mocks is at most 9.";
+/// [`EXECUTE_PLAN_PROMPT`] with what levels 10 and 11 mean filled in.
+pub fn execute_plan_prompt() -> String {
+    EXECUTE_PLAN_PROMPT.replace("{{must_ask}}", &hmux_core::must_ask::must_ask_text())
+}
 
 /// Opens the plan section of a planned ticket's reviewer prompt.
 pub const REVIEW_PLAN_PROMPT: &str = include_str!("prompts/review_plan.md");
@@ -103,7 +105,7 @@ pub fn execute_plan_block(design: &str, mock: Option<&Path>, steps: &[PlanStep])
     });
     format!(
         "\n{}{}{}\nThe plan:\n{}",
-        EXECUTE_PLAN_PROMPT.trim_end(),
+        execute_plan_prompt().trim_end(),
         design_text(design),
         mock,
         steps_text(steps, false)
@@ -151,7 +153,7 @@ pub fn epic_plan_block(
     if !mine.is_empty() {
         out.push_str(&format!(
             "\nYour own steps:\n{}\n{}",
-            EXECUTE_PLAN_PROMPT.trim_end(),
+            execute_plan_prompt().trim_end(),
             steps_text(&mine, false)
         ));
     }
@@ -828,10 +830,8 @@ mod tests {
 
     #[test]
     fn executor_and_reviewer_prompts_name_their_tools() {
-        // The level-10 sentence names the agent's own worktree on purpose.
-        let execute = EXECUTE_PLAN_PROMPT.replace(LEVEL_10, "");
         for banned in ["superpowers", "subagent", "human partner", "worktree"] {
-            assert!(!execute.contains(banned), "{banned}");
+            assert!(!EXECUTE_PLAN_PROMPT.contains(banned), "{banned}");
             assert!(!REVIEW_PLAN_PROMPT.contains(banned), "{banned}");
         }
         assert!(EXECUTE_PLAN_PROMPT.contains("ticket_step_done"));
@@ -911,11 +911,17 @@ mod tests {
     }
 
     #[test]
-    fn the_level_text_defines_10() {
-        assert!(
-            EXECUTE_PLAN_PROMPT.contains(LEVEL_10),
-            "{EXECUTE_PLAN_PROMPT}"
-        );
+    fn the_plan_prompt_fills_the_must_ask_text() {
+        let text = hmux_core::must_ask::must_ask_text();
+        let filled = execute_plan_prompt();
+        assert!(filled.contains(&text), "{filled}");
+        assert!(!filled.contains("{{must_ask}}"));
+        let mut v = vars();
+        let block = execute_plan_block("Do it small.", None, &[step(1, "Add a")]);
+        v.extra.push(("plan_block".into(), block));
+        let whole = render(DEFAULT_PROMPT, &v);
+        assert!(whole.contains(&text), "{whole}");
+        assert!(!whole.contains("{{"), "{whole}");
     }
 
     #[test]
