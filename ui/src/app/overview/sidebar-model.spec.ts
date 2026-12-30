@@ -4,7 +4,7 @@ import { stripItems } from '../strip';
 import { LOCAL } from '../transport-routing';
 import { OpenTicket, TicketAt } from './open-tickets.service';
 import { Asked } from './questions';
-import { buildSidebar, clusters, draggable, keepOrder, search, SidebarContext, SidebarModel } from './sidebar-model';
+import { allRows, buildSidebar, clusters, draggable, keepOrder, search, SidebarContext, SidebarModel } from './sidebar-model';
 import { openTicket } from './testing';
 
 const NOW = 100_000_000;
@@ -153,5 +153,28 @@ describe('keepOrder', () => {
   it('what is shown stays where it is, with its news; the new joins the end', () => {
     const k = (key: string, v = 0) => ({ key, v });
     expect(keepOrder([k('a'), k('b'), k('c')], [k('c', 1), k('d'), k('b')])).toEqual([k('b'), k('c', 1), k('d')]);
+  });
+});
+
+describe('buildSidebar with a linked workspace', () => {
+  const home = ws('w', [agent('a')]);
+  const far = ws('far', [agent('d'), agent('n', { status: 'needs_you' })], { connectionId: 'r1' });
+  const twinOf = (offline: boolean) => ({ twinOf: (w: WorkspaceDto) => (w.id === 'w' ? { ws: far, name: 'devbox', offline } : null) });
+
+  it('lists it once, counting both machines, with the remote’s questions in Needs you', () => {
+    const m = build([home, far], [], [], twinOf(false));
+    expect(m.groups.map((g) => g.ws.id)).toEqual(['w']);
+    expect(m.groups[0].twin?.rows.map((r) => r.title)).toEqual(['d', 'n']);
+    expect(m.groups[0].counts.working).toBe(2);
+    expect(m.needs.map((c) => [c.title, c.machine])).toEqual([['n', 'devbox']]);
+    expect(allRows(m.groups[0]).map((r) => r.title)).toEqual(['a', 'd', 'n']);
+    expect(search(m, 'devbox').groups[0].twin?.rows.length).toBe(2);
+  });
+
+  it('away, nothing of it asks or runs', () => {
+    const m = build([home, far], [], [], twinOf(true));
+    expect(m.needs).toEqual([]);
+    expect(m.groups[0].counts.working).toBe(1);
+    expect(m.groups[0].twin?.rows.map((r) => r.state)).toEqual(['idle', 'idle']);
   });
 });

@@ -42,6 +42,8 @@ export interface NeedCard {
   ticket: TicketAt | null;
   title: string;
   sinceMs: number | null;
+  /** The linked remote it is on. */
+  machine?: string;
   ask:
     | { kind: 'question'; asked: Asked; more: number }
     /** The ticket waits for the owner's approve, which merges it. */
@@ -50,10 +52,35 @@ export interface NeedCard {
     | { kind: 'open'; line: string };
 }
 
+export interface Counts {
+  quiet: number;
+  working: number;
+  done: number;
+}
+
+/** A linked workspace's tabs on the remote, listed under the Mac's. */
+export interface TwinGroup {
+  ws: WorkspaceDto;
+  /** The remote's name. */
+  name: string;
+  offline: boolean;
+  rows: WorkRow[];
+  /** Asking the owner there. */
+  needs: number;
+  counts: Counts;
+}
+
 export interface Group {
   ws: WorkspaceDto;
   rows: WorkRow[];
-  counts: { quiet: number; working: number; done: number };
+  /** Of a linked pair: both machines'. */
+  counts: Counts;
+  twin?: TwinGroup;
+}
+
+/** A group's tabs as listed and counted by ⌘N: the Mac's first, then the remote's. */
+export function allRows(g: Group): WorkRow[] {
+  return g.twin ? [...g.rows, ...g.twin.rows] : g.rows;
 }
 
 export interface SidebarModel {
@@ -72,15 +99,37 @@ export interface SidebarContext {
   /** A subagent with a tab of its own (a teammate whose tab is open). */
   tabOpen(a: AgentDto): boolean;
   sims(ws: WorkspaceDto): SimTabDto[];
+  /** A linked workspace's remote side; its own workspace is then not listed. */
+  twinOf?(ws: WorkspaceDto): { ws: WorkspaceDto; name: string; offline: boolean } | null;
   /** The open ticket tabs; `name` is null when only the number is known. */
   ticketTabs(ws: WorkspaceDto): { id: number; name: string | null; label?: string }[];
 }
 
 /** Groups keep the order given: what an agent does never moves a workspace. */
 export function buildSidebar(workspaces: WorkspaceDto[], tickets: TicketAt[], asked: Asked[], ctx: SidebarContext): SidebarModel {
-  const parts = workspaces.map((ws) => {
+  const build = (ws: WorkspaceDto) => {
     const here = <T extends { connection: string }>(l: T[], id: (x: T) => string) => l.filter((x) => x.connection === (ws.connectionId ?? LOCAL) && id(x) === ws.id);
     return buildGroup(ws, here(tickets, (x) => x.t.workspaceId), here(asked, (x) => x.q.workspaceId), ctx);
+  };
+  const twins = new Set(workspaces.flatMap((ws) => ctx.twinOf?.(ws)?.ws.id ?? []));
+  const parts = workspaces.filter((ws) => !twins.has(ws.id)).map((ws) => {
+    const own = build(ws);
+    const twin = ctx.twinOf?.(ws);
+    if (!twin) return own;
+    const far = build(twin.ws);
+    // Away, nothing of it is known to go on or to ask.
+    const rows = twin.offline ? far.group.rows.map((r) => ({ ...r, state: 'idle' as const, time: '' })) : far.group.rows;
+    const needs = twin.offline ? [] : far.needs.map((c) => ({ ...c, machine: twin.name }));
+    const counts = twin.offline ? { quiet: 0, working: 0, done: 0 } : far.group.counts;
+    const sum = (k: keyof Counts) => own.group.counts[k] + counts[k];
+    return {
+      needs: [...own.needs, ...needs],
+      group: {
+        ...own.group,
+        counts: { quiet: sum('quiet'), working: sum('working'), done: sum('done') },
+        twin: { ...twin, rows, needs: needs.length, counts },
+      },
+    };
   });
   return {
     needs: parts.flatMap((p) => p.needs).sort((a, b) => (a.sinceMs ?? Infinity) - (b.sinceMs ?? Infinity) || 0),
@@ -196,11 +245,16 @@ export function search(m: SidebarModel, text: string): SidebarModel {
   if (!q) return m;
   const has = (...words: (string | null | undefined)[]) => words.some((w) => w?.toLowerCase().includes(q));
   const hit = (r: WorkRow | NeedCard) => has(r.ws.name, r.title, r.agent?.name, r.ticket?.t.label, r.ticket?.t.title, 'ask' in r && r.ask.kind === 'question' ? r.ask.asked.q.from : null);
+  const kept = (rows: WorkRow[], all: boolean) => (all ? rows : rows.filter(hit));
   return {
     needs: m.needs.filter(hit),
     groups: m.groups
-      .map((g) => ({ ...g, rows: has(g.ws.name) ? g.rows : g.rows.filter(hit) }))
-      .filter((g) => g.rows.length || has(g.ws.name)),
+      .map((g) => {
+        const all = has(g.ws.name);
+        const twin = g.twin && { ...g.twin, rows: kept(g.twin.rows, all || has(g.twin.name)) };
+        return { ...g, rows: kept(g.rows, all), ...(twin ? { twin } : {}) };
+      })
+      .filter((g) => allRows(g).length || has(g.ws.name)),
   };
 }
 

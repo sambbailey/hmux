@@ -18,6 +18,7 @@ import { HmuxApi, type FileEntryDto, type GitFileStatus } from '../api.service';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { FileIconComponent } from '../file-icon.component';
 import { FilesViewService, type FilesSession, type OpenFile } from './files-view.service';
+import { MachineNameComponent } from '../machine-name.component';
 
 type Cm = typeof import('./cm');
 
@@ -77,7 +78,7 @@ const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 @Component({
   selector: 'hmx-files-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ConfirmDialogComponent, FileIconComponent],
+  imports: [MachineNameComponent, ConfirmDialogComponent, FileIconComponent],
   host: { tabindex: '-1', '[style.grid-template-columns]': 'treeWidth() + "px minmax(0, 1fr)"' },
   template: `
     <aside class="side" aria-label="Files">
@@ -99,7 +100,7 @@ const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
             <path
               d="M2 12l1.5-4a1 1 0 0 1 .95-.65h9.3a.6.6 0 0 1 .56.8L12.9 12.3a1 1 0 0 1-.94.7H3a1 1 0 0 1-1-1Z"
             /></svg
-          ><span class="rname">{{ workspaceName() }}</span></span
+          ><span class="rname">{{ workspaceName() }}</span><hmx-machine-name [workspaceId]="workspaceId()" /></span
         >
         <button
           type="button"

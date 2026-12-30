@@ -8,15 +8,16 @@ import { AgentIconComponent } from '../agent-icon.component';
 import { HeatService } from '../heat.service';
 import { RailLabel, RailLabelComponent } from '../rail-label.component';
 import { WorkspaceTileComponent } from '../workspace-tile.component';
+import { MachineHeadComponent } from '../machine-head.component';
 import { OverviewViewService } from './overview-view.service';
 import { TabDrag } from '../tab-drag';
-import { clusters, draggable, Group, hold, NeedCard, Shown, SidebarModel, WorkRow } from './sidebar-model';
+import { clusters, draggable, Group, hold, NeedCard, Shown, SidebarModel, TwinGroup, WorkRow } from './sidebar-model';
 
 /** Overview's sidebar collapsed to icons: who needs you, then each workspace's tile and, unfolded, its agents. */
 @Component({
   selector: 'hmx-overview-rail',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [NgTemplateOutlet, AgentIconComponent, RailLabelComponent, SideTabComponent, WorkspaceTileComponent],
+  imports: [MachineHeadComponent, NgTemplateOutlet, AgentIconComponent, RailLabelComponent, SideTabComponent, WorkspaceTileComponent],
   host: {
     role: 'navigation', 'aria-label': 'All agents',
     '(pointerenter)': 'pointer.set(true)', '(pointerleave)': 'pointer.set(false); label.set(null)', '(focusout)': 'label.set(null)', '(pointerdown)': 'label.set(null)',
@@ -31,15 +32,14 @@ import { clusters, draggable, Group, hold, NeedCard, Shown, SidebarModel, WorkRo
       }
       @if (shown().needs.length) { <span class="line" aria-hidden="true"></span> }
       @for (g of shown().groups; track g.ws.id) {
-        <div class="ws" [attr.data-ws]="g.ws.id" [class.tray]="!g.folded && g.rows.length">
+        <div class="ws" [attr.data-ws]="g.ws.id" [class.tray]="!g.folded && (g.rows.length || !!g.twin)">
           <button type="button" class="it tile-btn" [attr.aria-expanded]="!g.folded" [attr.aria-label]="g.ws.name + (counts(g) ? ', ' + counts(g) : '')" (click)="view.setFold(g.ws.id, !g.folded)" (pointerover)="tip($event, g.ws.name, counts(g))" (focusin)="tip($event, g.ws.name, counts(g))">
             <span class="tk">
               <hmx-workspace-tile [ws]="g.ws" [size]="24" />
               @if (g.folded && urgent(g); as m) { <i class="hmx-mark" [attr.data-mark]="m"></i> }
             </span>
           </button>
-          @if (!g.folded) {
-            <div class="tabs" role="tablist" [attr.aria-label]="g.ws.name">
+          <ng-template #listTpl let-rows="rows">
               <ng-template #rowTpl let-r>
                 @if (!r.under || !r.agent?.reviewOf) {
                   <hmx-side-tab [attr.data-tab]="draggable(r)" [class.dragging]="!!drag.state() && drag.state()!.agentId === draggable(r)" [class.drop-over]="overTab() !== null && overTab() === draggable(r)" (pointerdown)="draggable(r) && tabDown.emit({ ev: $event, row: r })"
@@ -49,7 +49,7 @@ import { clusters, draggable, Group, hold, NeedCard, Shown, SidebarModel, WorkRo
                   />
                 }
               </ng-template>
-              @for (c of clusters(g.rows); track c.key) {
+              @for (c of clusters(rows); track c.key) {
                 @if (c.line) { <span class="line" aria-hidden="true"></span> }
                 @if (c.size > 1) {
                   <div class="cluster" role="group" [attr.aria-label]="'Split group of ' + c.size">
@@ -59,7 +59,19 @@ import { clusters, draggable, Group, hold, NeedCard, Shown, SidebarModel, WorkRo
                   @for (r of c.rows; track r.key) { <ng-container *ngTemplateOutlet="rowTpl; context: { $implicit: r }" /> }
                 }
               }
+          </ng-template>
+          @if (!g.folded) {
+            <div class="tabs" role="tablist" [attr.aria-label]="g.ws.name">
+              <ng-container *ngTemplateOutlet="listTpl; context: { rows: g.rows }" />
             </div>
+            @if (g.twin; as t) {
+              <hmx-machine-head [rail]="true" [name]="t.name" [counts]="farCounts(t)" [folded]="view.isFolded(t.ws.id)" [offline]="t.offline" (toggle)="view.setFold(t.ws.id, !view.isFolded(t.ws.id))" />
+              @if (!view.isFolded(t.ws.id)) {
+                <div class="tabs" [class.off]="t.offline" role="tablist" [attr.aria-label]="g.ws.name + ' on ' + t.name">
+                  <ng-container *ngTemplateOutlet="listTpl; context: { rows: t.rows }" />
+                </div>
+              }
+            }
           }
         </div>
       }
@@ -80,6 +92,8 @@ import { clusters, draggable, Group, hold, NeedCard, Shown, SidebarModel, WorkRo
     /* On the tray's own shade, as in a split group. */
     .tabs .selected { background: var(--hover-strong); --icon-cut: var(--hover-strong); }
     .tray { padding: 2px; background: color-mix(in srgb, var(--wash) 3.5%, transparent); box-shadow: inset 0 0 0 1px var(--hairline); }
+    .ws { --rail-head-bg: color-mix(in srgb, var(--wash) 3.5%, var(--sidebar-bg)); }
+    .tabs.off hmx-side-tab { opacity: .45; }
     button { padding: 0; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font: inherit; cursor: default; }
     .it { flex: none; width: 36px; height: 36px; }
     .it:hover { background: var(--hover); --icon-cut: var(--hover); }
@@ -128,6 +142,10 @@ export class OverviewRailComponent {
 
   protected isOn(r: WorkRow | NeedCard): boolean {
     return this.view.shows(r);
+  }
+
+  protected farCounts(t: TwinGroup) {
+    return { needs: t.needs, ...t.counts };
   }
 
   protected urgent({ counts }: Group): string | null {

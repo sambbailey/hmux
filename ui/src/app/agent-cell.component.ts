@@ -25,6 +25,7 @@ import { Findable, NO_MATCH } from './find';
 import { claimPaneFocus, releasePaneFocus } from './pane-focus';
 import { PaneMenuComponent } from './pane-menu.component';
 import { PickerShortcuts } from './picker-shortcuts.service';
+import { MachineNameComponent } from './machine-name.component';
 
 /**
  * One agent's area: status line, then its bg-task panel / subagent panel /
@@ -35,6 +36,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 @Component({
   selector: 'hmx-agent-cell',
   imports: [
+    MachineNameComponent,
     TerminalPaneComponent,
     ChatPaneComponent,
     SubagentPanelComponent,
@@ -57,6 +59,7 @@ import { PickerShortcuts } from './picker-shortcuts.service';
       <hmx-find-bar #findBar [state]="findState()" (query)="target()?.find($event)" (step)="target()?.findStep($event)" (closed)="closeFind()" (focusin)="watched(true)" (focusout)="watched(false)" />
     } @else {
     <div class="status-line">
+      <hmx-machine-name [tabId]="agent().id" />
       <span class="st" [attr.data-status]="statusTone()">{{ statusText() }}</span>
       @if (limitResets(); as t) {
         <span class="st-time mono">· resets {{ t }}</span>

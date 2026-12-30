@@ -129,7 +129,9 @@ export class NeedCardComponent {
     const { ws, ticket } = this.card();
     const q = this.question();
     const label = ticket?.t.label ?? (q?.kind === 'ticket' ? q.from : null);
-    return label ? `${label} · ${ws.name}` : ws.name;
+    const { machine } = this.card();
+    const at = machine ? `${ws.name} · ${machine}` : ws.name;
+    return label ? `${label} · ${at}` : at;
   });
   /** The subagent that asks, on its lead's card. */
   protected readonly who = computed(() => {

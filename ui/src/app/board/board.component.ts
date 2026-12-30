@@ -45,6 +45,13 @@ import { ChatPlace, StopsViewComponent } from './stops-view.component';
         }
       }
       <span class="spacer"></span>
+      @if (machines(); as m) {
+        <!-- Until the two boards are one: which machine's this is. -->
+        <div class="hmx-seg machine-seg" role="group" aria-label="Machine">
+          <button type="button" [attr.aria-pressed]="!m.far" (click)="machine.emit(false)">This Mac</button>
+          <button type="button" [attr.aria-pressed]="m.far" [disabled]="m.away" [title]="m.away ? 'Can’t reach ' + m.name : ''" (click)="machine.emit(true)">{{ m.name }}</button>
+        </div>
+      }
       @if (board()?.isGit) {
         <div class="hmx-seg view-seg" role="group" aria-label="View">
           <button type="button" [attr.aria-pressed]="view() === 'board'" (click)="view.set('board')">Board</button>
@@ -263,6 +270,10 @@ export class BoardComponent implements OnInit {
   readonly notify = output<string>();
   /** The project's name, for the page title. */
   readonly workspaceName = input<string>('');
+  /** Of a linked workspace: the remote's name, whether this is its board, and whether it is away. */
+  readonly machines = input<{ name: string; far: boolean; away: boolean } | null>(null);
+  /** The other machine's board is asked for: true for the remote's. */
+  readonly machine = output<boolean>();
   /** Show this agent's tab (the app selects it and closes the board). */
   readonly openTab = output<string>();
   /** Open this ticket in its own tab. */

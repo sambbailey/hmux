@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><title>hmux: reaching devbox's board until the boards are joined</title>
+<link rel="stylesheet" href="../../ui/src/styles.css">
+<style>
+@font-face { font-family:'Geist Sans'; src:url('../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2'); }
+html, body { height:auto; overflow:auto; }
+body { margin:0 auto; padding:28px 32px; max-width:900px; background:var(--pane-bg); color:var(--text); font:13px/1.45 'Geist Sans',sans-serif; }
+h2 { font-size:13px; margin:28px 0 2px; } p { margin:0 0 10px; color:var(--text-3); font-size:12px; }
+.win { border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.head { display:flex; align-items:center; gap:10px; height:44px; padding:0 14px; border-bottom:1px solid var(--hairline); }
+.head b { font-size:15px; } .sp { flex:1; } .muted { color:var(--text-3); font-size:12px; }
+.cols { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; padding:10px; }
+.col { height:70px; border-radius:10px; background:var(--sidebar-bg); border:1px solid var(--hairline); padding:6px 8px; font-size:12px; color:var(--text-2); }
+.side { width:240px; padding:8px; background:var(--sidebar-bg); border:1px solid var(--border); border-radius:10px; }
+.row { display:flex; align-items:center; gap:8px; height:32px; padding:0 8px; border-radius:8px; } .row.hov { background:var(--hover); }
+.pop { width:200px; padding:6px; border:1px solid var(--border); border-radius:10px; background:var(--pop-bg); } .pop .row { height:28px; }
+</style></head><body>
+<h2>A. Switch in the board header (recommended)</h2>
+<p>⌘B opens the board of the machine your tab is on. The switch gets to the other one. Goes away in stage 3, when the boards are joined.</p>
+<div class="win"><div class="head"><b>tallycsv</b><span class="muted">2 of 3 running</span><span class="sp"></span>
+<span class="hmx-seg"><button aria-pressed="false">This Mac</button><button aria-pressed="true">devbox</button></span>
+<span class="hmx-seg"><button aria-pressed="true">Board</button><button>Stops</button></span><button class="hmx-gbtn primary">New ticket</button></div>
+<div class="cols"><div class="col">Backlog</div><div class="col">In progress</div><div class="col">Review</div><div class="col">Done</div></div></div>
+
+<h2>B. A board button on devbox's heading</h2>
+<p>Pointing at the heading shows a board button beside +. ⌘B always shows the Mac's board.</p>
+<div class="side"><div class="row hov">▤ devbox ⌄<span class="sp"></span><span title="devbox's board">▥</span><span>+</span></div></div>
+
+<h2>C. In the board button's place: a small menu</h2>
+<p>In a linked workspace the title-bar board button asks which machine.</p>
+<div class="pop"><div class="row hov">This Mac's board<span class="sp"></span><span class="muted">⌘B</span></div><div class="row">devbox's board</div></div>
+</body></html>
