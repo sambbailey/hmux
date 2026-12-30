@@ -307,7 +307,13 @@ fn claude_spec(
     flavor: Flavor,
     m: &Machine,
     cwd: &Path,
+    data_dir: Option<&Path>,
 ) -> Result<super::launch::LaunchSpec, super::LaunchError> {
+    // Read at each launch: a changed setting applies to the next process.
+    let compact_env = data_dir
+        .map(|d| hmux_core::settings::Settings::load(&hmux_core::paths::Paths::at(d).settings))
+        .map(|s| hmux_core::claude_window::launch_env(&s))
+        .unwrap_or_default();
     let dev = dev_override_for(flavor, std::env::var_os(ADAPTER_OVERRIDE_ENV));
     adapter_spec(&LaunchInputs {
         exe_dir: &m.exe_dir,
@@ -316,6 +322,7 @@ fn claude_spec(
         base_env: m.base_env.clone(),
         path_env: Some(&m.path),
         home: m.home.as_deref(),
+        compact_env,
     })
 }
 
@@ -325,7 +332,8 @@ pub fn build_spec(
     flavor: Flavor,
     cwd: &Path,
 ) -> Result<super::launch::LaunchSpec, super::LaunchError> {
-    claude_spec(flavor, &Machine::this()?, cwd)
+    let data_dir = hmux_core::paths::Paths::from_env_for(flavor).map(|p| p.data_dir);
+    claude_spec(flavor, &Machine::this()?, cwd, data_dir.as_deref().ok())
 }
 
 /// How to start the tab's agent in `cwd`: the bundled Claude adapter, the
@@ -385,7 +393,7 @@ fn spec_on(
         // A saved tab of an agent hmux no longer runs must not start as Claude.
         return Err(super::LaunchError::AdapterMissing(acp_agent.into()));
     }
-    claude_spec(flavor, &m, cwd)
+    claude_spec(flavor, &m, cwd, Some(data_dir))
 }
 
 /// Starts the bundled adapter (or the Dev/QA override) as a child process.
@@ -450,6 +458,34 @@ mod tests {
             let dirs: Vec<_> = std::env::split_paths(&paths[0].1).collect();
             assert_eq!(dirs, [want.clone(), bin.clone()], "{agent}");
         }
+    }
+
+    #[test]
+    fn a_claude_tab_starts_with_the_window_picked_in_its_data_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        for name in ["claude", super::super::launch::ADAPTER_NAME] {
+            let p = d.path().join(name);
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let data = d.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::write(
+            hmux_core::paths::Paths::at(&data).settings,
+            r#"{"contextWindow":400000}"#,
+        )
+        .unwrap();
+        let machine = Machine {
+            exe_dir: d.path().to_path_buf(),
+            base_env: vec![],
+            path: d.path().into(),
+            home: None,
+        };
+        let spec = spec_on(machine, Flavor::Prod, &data, d.path(), "claude").unwrap();
+        assert!(spec
+            .env
+            .contains(&("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "400000".into())));
     }
 
     /// Stop must end what the adapter started too (claude, its tools), not

@@ -1,7 +1,7 @@
 //! Session config: the model, effort and mode a tab starts with, the
 //! owner's saved picks, and setting them on a live session.
 
-use hmux_core::trust;
+use hmux_core::{claude_window, trust};
 
 use super::*;
 
@@ -392,6 +392,45 @@ impl AcpRuntime {
         if let (Some(used), Some(&size)) = (tab.tokens_used, size) {
             self.context_used(agent_id, used, size);
         }
+    }
+
+    /// What a `usage_update`'s tokens are a share of. Other agents report their
+    /// own window. The Claude adapter reports the model's (1M until Claude says
+    /// otherwise), and may report the maximum rather than the plan's, so one a
+    /// terminal tab saw for the model wins; Claude compacts in a window of that.
+    pub(super) fn context_size(&self, agent_id: &str, u: &Value) -> Option<f64> {
+        let reported = u["size"].as_f64();
+        if !self.is_claude(agent_id) {
+            return reported;
+        }
+        let model = u.pointer("/_meta/_claude~1model").and_then(Value::as_str);
+        let picked = self.0.core.settings().context_window;
+        let window = model
+            .and_then(|m| self.0.core.context_window(m))
+            .or(reported.map(|s| s as u64))
+            .or(picked)
+            .filter(|w| *w > 0)?;
+        let used = u["used"].as_f64().unwrap_or_default() as u64;
+        let files = self.claude_settings_files(agent_id);
+        let size = claude_window::in_use(&files, model, window, used, picked);
+        Some(size as f64)
+    }
+
+    /// The settings files the tab's Claude session loads, lowest first.
+    fn claude_settings_files(&self, agent_id: &str) -> Vec<PathBuf> {
+        let user = lock(&self.0.core.claude_dir).clone();
+        let project = self.agent_cwd(agent_id);
+        self.setting_sources(agent_id)
+            .iter()
+            .filter_map(|source| match *source {
+                "user" => user.as_ref().map(|d| d.join("settings.json")),
+                "project" => project.as_ref().map(|d| d.join(".claude/settings.json")),
+                "local" => project
+                    .as_ref()
+                    .map(|d| d.join(".claude/settings.local.json")),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Tell the app how full the tab's context is.
