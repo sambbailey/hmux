@@ -4682,6 +4682,42 @@ fn a_level_above_the_limit_waits_for_the_owner() {
     }
 }
 
+/// The merger's result on a board where agents decide up to 10 and the merger
+/// is "Same as agents".
+fn same_as_agents_at_10(level: u32) -> Option<Env> {
+    let e = merger_board(json!({"agents_decide_up_to": 10}))?;
+    owner_edits(&e);
+    let (agent, cwd) = approve_and_wait_for_merger(&e, 1);
+    std::fs::write(cwd.join("c.txt"), "BOTH\n2\n3\n4\n5\nsix\n").unwrap();
+    resolve(&e, &agent, level).unwrap();
+    Some(e)
+}
+
+#[test]
+fn same_as_agents_at_10_still_holds_a_10() {
+    let Some(e) = same_as_agents_at_10(10) else {
+        return;
+    };
+    assert_eq!(
+        state(&e, 1).sub_status.as_deref(),
+        Some("waiting for you to apply")
+    );
+    let why = merger_stop(&e).reason;
+    assert!(why.contains("above 9"), "{why}");
+}
+
+#[test]
+fn same_as_agents_at_10_settles_a_9() {
+    let Some(e) = same_as_agents_at_10(9) else {
+        return;
+    };
+    assert_ne!(
+        state(&e, 1).sub_status.as_deref(),
+        Some("waiting for you to apply")
+    );
+    assert!(waiting_alerts(&e).is_empty());
+}
+
 #[test]
 fn a_restart_starts_the_merger_again() {
     let Some(e) = merger_board(json!({"merger_max_attempts": 1})) else {
