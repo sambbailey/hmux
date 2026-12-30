@@ -432,6 +432,37 @@ describe('BacklogPageComponent', () => {
     expect(c.calls).toEqual([]);
   });
 
+  it('says where hmux planning stands', async () => {
+    const { status, show } = await setup({ t: ticket({ autoPlan: 'queued' }) });
+    expect(status()).toBe('Waiting to be planned');
+    await show(ticket({ autoPlan: 'planning' }));
+    expect(status()).toBe('Planning');
+    await show(ticket({ autoPlan: 'asking' }));
+    expect(status()).toBe('Needs your answer');
+    await show(ticket({ autoPlan: 'failed' }));
+    expect(status()).toBe('Couldn’t plan');
+    await show(ticket({ autoPlan: 'ready', proposed: false }));
+    expect(status()).toBe('Plan ready');
+  });
+
+  it('leaves the planner’s question to its chat’s card, and says it only when the chat is gone', async () => {
+    const question = 'Start containers without asking?\nKeep the old store?';
+    const t = ticket({ proposed: false, autoPlan: 'asking', autoPlanQuestion: question });
+    const a = await setup({ t, agents: [agent('needs_you')] });
+    expect(a.el.textContent).not.toContain('Start containers');
+    expect(a.el.textContent).not.toContain('Plan ready');
+    TestBed.resetTestingModule();
+    const b = await setup({ t, agents: [] });
+    expect(b.line()).toContain(question);
+    expect(b.el.querySelector('.hmx-dockline')!.classList.contains('full')).toBe(true);
+  });
+
+  it('answering the planner’s question leaves the ticket in the queue', async () => {
+    const a = await setup({ t: ticket({ proposed: false, autoPlan: 'asking' }), agents: [agent('needs_you')] });
+    a.chat()!.sent.emit();
+    expect(a.calls).toEqual([]);
+  });
+
   it('opened to plan, it plans straight away, once', async () => {
     const a = await setup({ before: () => TestBed.inject(TicketTabsService).open('w', 7, { plan: true }) });
     expect(a.calls).toEqual(['planOpen']);

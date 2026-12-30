@@ -36,7 +36,8 @@ use hmux_remotes::ssh_tunnel::Target;
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
 
-const PATIENCE: Duration = Duration::from_secs(20);
+// Waits for what must happen are long: they are there to catch a hang, not load.
+const PATIENCE: Duration = Duration::from_secs(60);
 const SSHD: &str = "/usr/sbin/sshd";
 const SSH: &str = "/usr/bin/ssh";
 const KEYGEN: &str = "/usr/bin/ssh-keygen";

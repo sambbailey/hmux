@@ -1945,6 +1945,56 @@ mod plan_steps {
     }
 
     #[test]
+    fn approving_a_parked_subtask_before_its_epic_starts_releases_it() {
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _fake, _wt, _d, id) = setup_fake(json!({}));
+        eng.with_db(|db| db.set_kind(P, id, TicketKind::Epic))
+            .unwrap();
+        let mut a = new_ticket("A");
+        a.parent_id = Some(id);
+        a.proposed = true;
+        let a = eng.create(P, a).unwrap().id;
+        ready(&eng, a);
+        ticket_plan_approve(&eng, P, a).unwrap();
+        let t = get(&eng, a);
+        assert_eq!(t.state, TicketState::Backlog);
+        assert!(t.plan_approved_ms.is_some());
+        assert!(!t.proposed);
+    }
+
+    #[test]
+    fn refused_start_of_an_approved_subtask_keeps_its_order() {
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _fake, _wt, _d, id) = setup_fake(json!({}));
+        eng.with_db(|db| db.set_kind(P, id, TicketKind::Epic))
+            .unwrap();
+        let mut a = new_ticket("A");
+        a.parent_id = Some(id);
+        let a = eng.create(P, a).unwrap().id;
+        let mut b = new_ticket("B");
+        b.parent_id = Some(id);
+        b.starts_after = Some(a);
+        let b = eng.create(P, b).unwrap().id;
+        ready(&eng, b);
+        ticket_plan_approve(&eng, P, b).unwrap();
+        eng.with_db(|db| {
+            db.transition(P, b, |t| {
+                t.proposed = true;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+        let events = eng.with_db(|db| db.events(P, b)).unwrap();
+
+        ticket_start(&eng, P, b).unwrap();
+        let t = get(&eng, b);
+        assert_eq!(t.state, TicketState::Backlog);
+        assert!(!t.proposed);
+        assert_eq!(t.starts_after, Some(a));
+        assert_eq!(eng.with_db(|db| db.events(P, b)).unwrap(), events);
+    }
+
+    #[test]
     fn approve_starts_ticket() {
         use crate::tickets::plan::ticket_plan_approve;
         let (eng, _wt, _d, id) = setup();
@@ -2329,7 +2379,13 @@ mod plan_steps {
         own.sub = Some(sub);
         plan_save_steps(&eng, P, id, vec![own]).unwrap();
         ticket_plan_approve(&eng, P, id).unwrap();
-        assert_eq!(get(&eng, id).state, TicketState::InProgress);
+        let after = get(&eng, id);
+        assert_eq!(
+            after.state,
+            TicketState::InProgress,
+            "{:?}",
+            after.blocked_reason
+        );
         assert_eq!(approvals(&eng, id), 1);
     }
 

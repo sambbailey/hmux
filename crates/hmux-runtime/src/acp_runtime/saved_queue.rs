@@ -28,6 +28,9 @@ impl AcpRuntime {
         for (id, tab) in tabs {
             // Nothing is written to an adapter here.
             let _ = self.persist_queue(id, tab);
+            if !self.0.subs.detached.load(SeqCst) {
+                self.note_work(id, tab);
+            }
         }
     }
 

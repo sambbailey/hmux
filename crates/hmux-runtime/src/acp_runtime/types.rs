@@ -352,6 +352,8 @@ pub trait AcpSink: Send + Sync {
     /// A top-level tab's prompt turn finished (`cancelled`: it was stopped, not
     /// completed). Runs outside every runtime lock, in order with other events.
     fn turn_ended(&self, _agent_id: &str, _cancelled: bool) {}
+    /// A top-level tab was restarted over unfinished work (see [`super::lost`]).
+    fn work_lost(&self, _agent_id: &str) {}
     /// A top-level tab started waiting on a permission card.
     fn permission_opened(&self, _agent_id: &str) {}
     /// The permission card is gone (answered, cancelled, or the turn ended).

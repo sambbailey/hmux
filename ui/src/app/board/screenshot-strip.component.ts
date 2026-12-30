@@ -1,5 +1,7 @@
-import { ChangeDetectionStrategy, Component, effect, inject, model, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, effect, inject, input, model, signal, untracked } from '@angular/core';
 import { HmuxApi } from '../api.service';
+import { copyImage, savePasted } from '../attach-images';
+import { WorkspaceStore } from '../workspace-store';
 import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
 
 /**
@@ -56,8 +58,11 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
 })
 export class ScreenshotStripComponent {
   private readonly api = inject(HmuxApi);
+  private readonly store = inject(WorkspaceStore);
   protected readonly max = MAX_SCREENSHOTS;
 
+  /** The ticket's workspace: the images are kept on its machine. */
+  readonly workspaceId = input.required<string>();
   /** Image paths to attach; the owner of the strip holds them. */
   readonly screenshots = model<string[]>([]);
   /** Thumbnails (data URLs) by path. */
@@ -95,11 +100,25 @@ export class ScreenshotStripComponent {
   }
 
   async pick(): Promise<void> {
+    const workspaceId = this.workspaceId();
+    let paths: string[];
     try {
-      this.add(await this.api.pickImages());
+      paths = await this.api.pickImages();
     } catch {
-      /* picker unavailable or cancelled */
+      return; // picker unavailable or cancelled
     }
+    // Picked on this machine: a remote's ticket gets a copy.
+    if (this.store.workspaces().find((w) => w.id === workspaceId)?.connectionId) {
+      const room = MAX_SCREENSHOTS - this.screenshots().length;
+      try {
+        const there = await Promise.all(paths.slice(0, room).map((p) => copyImage(this.api, p, { workspaceId })));
+        paths = [...there, ...paths.slice(room)];
+      } catch {
+        this.shotNote.set('That image could not be attached.');
+        return;
+      }
+    }
+    this.add(paths);
   }
 
   /** A pasted image (a screenshot on the clipboard) is saved and attached; pasted text stays text. */
@@ -115,8 +134,7 @@ export class ScreenshotStripComponent {
         this.shotNote.set(`Up to ${MAX_SCREENSHOTS} screenshots per ticket.`);
         return;
       }
-      void readBase64(file)
-        .then((data) => this.api.savePastedImage(data, file.type))
+      void savePasted(this.api, file, { workspaceId: this.workspaceId() })
         .then((path) => this.add([path]))
         .catch(() => this.shotNote.set('That image could not be attached.'));
     }
@@ -133,21 +151,11 @@ export class ScreenshotStripComponent {
     for (const p of paths) {
       if (p in kept) continue;
       this.api
-        .imagePreview(p)
+        .imagePreview(p, { workspaceId: this.workspaceId() })
         .then((src) => {
           if (this.screenshots().includes(p)) this.previews.update((m) => ({ ...m, [p]: src }));
         })
         .catch(() => {});
     }
   }
-}
-
-/** A file's bytes as base64 (no `data:` prefix). */
-function readBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(file);
-  });
 }

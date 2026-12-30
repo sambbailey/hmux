@@ -22,7 +22,7 @@ import type { TicketField, TicketWords } from './ticket-editor.service';
     <div>
       <textarea data-app-shortcuts #detail class="body" rows="1" aria-label="Detail" spellcheck="false" placeholder="Add detail or paste a screenshot" [value]="text().description"
         (input)="on('description', $any($event.target))" (focus)="focused.emit('description')" (blur)="focused.emit(null)" (paste)="strip()?.paste($event)"></textarea>
-      <hmx-screenshot-strip [hidden]="!screenshots().length" [screenshots]="screenshots()" (screenshotsChange)="screenshotsChange.emit($event)" />
+      <hmx-screenshot-strip [hidden]="!screenshots().length" [workspaceId]="workspaceId()" [screenshots]="screenshots()" (screenshotsChange)="screenshotsChange.emit($event)" />
     </div>
     <section>
       <h2>Done when</h2>
@@ -62,6 +62,7 @@ import type { TicketField, TicketWords } from './ticket-editor.service';
 })
 export class TicketFieldsComponent {
   private readonly api = inject(HmuxApi);
+  readonly workspaceId = input.required<string>();
   readonly text = input.required<TicketWords>();
   readonly screenshots = input<string[]>([]);
   /** Claude hasn't named the ticket yet: its title is a stopgap. */

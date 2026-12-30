@@ -656,7 +656,8 @@ mod tests {
         let paths = hmux_core::paths::Paths::at(dir.path());
         paths.ensure().unwrap();
         let tmux =
-            hmux_core::tmux::Tmux::new("hmux-test-simcontrol", paths.tmux_conf.clone()).unwrap();
+            hmux_core::tmux::Tmux::for_tests("hmux-test-simcontrol", paths.tmux_conf.clone())
+                .unwrap();
         let store = hmux_core::store::Store::load(&paths.store).unwrap();
         let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
         let driver = Arc::new(FakeDriver::default());

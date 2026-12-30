@@ -293,7 +293,7 @@ mod tests {
         let paths = Paths::at(dir.path());
         paths.ensure().unwrap();
         // No server is started: nothing here runs in tmux.
-        let tmux = Tmux::new("hmux-test-keep-awake", paths.tmux_conf.clone()).unwrap();
+        let tmux = Tmux::for_tests("hmux-test-keep-awake", paths.tmux_conf.clone()).unwrap();
         let mut store = Store::load(&paths.store).unwrap();
         let ws = store.add_workspace("p", dir.path()).unwrap().0;
         let id = store.add_agent(&ws, Some("a"), AgentKind::Shell).unwrap();

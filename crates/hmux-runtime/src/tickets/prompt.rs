@@ -36,6 +36,14 @@ Rules:
 /// `prompts/LICENSE-superpowers`).
 pub const DEFAULT_PLAN_PROMPT: &str = include_str!("prompts/plan_chat.md");
 
+/// Brief for a planner hmux runs by itself (see `autoplan`).
+pub const AUTO_PLAN_PROMPT: &str = include_str!("prompts/plan_auto.md");
+
+/// [`AUTO_PLAN_PROMPT`] with the level scale filled in.
+pub fn auto_plan_prompt() -> String {
+    AUTO_PLAN_PROMPT.replace("{{level_scale}}", &hmux_core::must_ask::scale_text())
+}
+
 /// Rides in a planned ticket's first prompt, before its steps (adapted from
 /// the superpowers executing-plans skill).
 pub const EXECUTE_PLAN_PROMPT: &str = include_str!("prompts/execute_plan.md");

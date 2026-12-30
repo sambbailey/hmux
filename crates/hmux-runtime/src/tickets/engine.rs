@@ -14,6 +14,7 @@ use anyhow::{anyhow, bail, Result};
 use jiff::tz::TimeZone;
 use serde_json::json;
 
+use super::autoplan::{AutoPlan, Phase};
 use super::board_tools::Order;
 use super::commands::{open_ask, plain_answer};
 use super::config::{self, AgentTicketMode, BoardConfig, PermissionMode};
@@ -26,11 +27,16 @@ use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind
 use crate::eventlog;
 use crate::stop_all::Stopped;
 
+/// How often in a row lost work wakes an agent before it counts as stopped.
+const MAX_LOST_WAKES: u32 = 3;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentEvent {
     TurnEnded,
     PermissionOpened,
     PermissionClosed,
+    /// A restart cut off the agent's turn or background commands.
+    WorkLost,
     Exited {
         error: Option<String>,
     },
@@ -74,6 +80,8 @@ pub(super) struct Inner {
     pub(super) host: Arc<dyn TicketHost>,
     /// Running worker threads; `idle()` waits for zero.
     pub(super) workers: (Mutex<usize>, Condvar),
+    /// Restarts over lost work that woke each agent since its last turn end.
+    pub(super) lost_wakes: Mutex<HashMap<String, u32>>,
     /// Agents with an open permission prompt → generation of the open.
     pub(super) perms: Mutex<(u64, HashMap<String, u64>)>,
     /// Wakes `ticket_ask` / `ticket_submit_for_review` waiters (see `tools.rs`).
@@ -130,6 +138,9 @@ pub enum StartOutcome {
     Started,
     /// Board full: the ticket waits in Backlog; the message says why.
     Queued(String),
+    /// A sub-task whose epic is not running: the start was refused and the
+    /// ticket is unchanged.
+    Held(String),
 }
 
 #[derive(Clone)]
@@ -215,6 +226,7 @@ impl TicketEngine {
                 db: Mutex::new(db),
                 host,
                 workers: (Mutex::new(0), Condvar::new()),
+                lost_wakes: Mutex::default(),
                 perms: Mutex::new((0, HashMap::new())),
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
                 sched: Mutex::new(()),
@@ -252,16 +264,19 @@ impl TicketEngine {
     }
 
     pub fn create(&self, project: &str, t: NewTicket) -> Result<Ticket> {
-        self.create_ordered(project, t, None)
+        self.create_ordered(project, t, None, None, false)
     }
 
     /// `create`, with `order` (if any) deciding `starts_after` in the same
     /// step, so the ticket is never schedulable before it is set.
+    /// `planned`: the owner already planned it with `chat`.
     pub(super) fn create_ordered(
         &self,
         project: &str,
         mut t: NewTicket,
         order: Option<&Order>,
+        chat: Option<&str>,
+        planned: bool,
     ) -> Result<Ticket> {
         let now = self.host().now_ms();
         let ticket = self.with_db(|db| {
@@ -281,7 +296,23 @@ impl TicketEngine {
             if let Some(order) = order {
                 t.starts_after = order.resolve(db, project, t.parent_id)?;
             }
-            db.create_ticket(project, t, now)
+            let made = db.create_ticket(project, t, now)?;
+            // An epic a chat is making waits for its sub-tasks: planned once
+            // the chat's turn ends.
+            if let Some(chat) = chat.filter(|_| made.kind == TicketKind::Epic) {
+                let a = AutoPlan {
+                    chat: Some(chat.to_string()),
+                    ..AutoPlan::new(Phase::Queued)
+                };
+                db.set_auto_plan(project, made.id, &a)?;
+            }
+            if planned {
+                use super::autoplan::{Phase, PLANNED_WITH_USER_EVENT};
+                db.set_auto_plan(project, made.id, &AutoPlan::new(Phase::Skipped))?;
+                let by = serde_json::json!({ "agent": chat });
+                db.add_event(project, made.id, PLANNED_WITH_USER_EVENT, &by, now)?;
+            }
+            Ok(made)
         })?;
         self.after(project);
         Ok(ticket)
@@ -302,7 +333,7 @@ impl TicketEngine {
 
     /// Why a Backlog epic or sub-task cannot start now, if it cannot: an epic
     /// needs sub-tasks and a free epic slot; a sub-task needs its epic's run.
-    fn epic_hold(&self, project: &str, t: &Ticket) -> Result<Option<String>> {
+    fn epic_hold(&self, project: &str, t: &Ticket) -> Result<Option<StartOutcome>> {
         self.with_db(|db| {
             if t.kind == TicketKind::Epic {
                 if db.children(project, t.id)?.is_empty() {
@@ -315,13 +346,15 @@ impl TicketEngine {
                     .filter(|x| super::is_open_epic(x))
                     .count();
                 if open >= max {
-                    return Ok(Some(format!(
+                    return Ok(Some(StartOutcome::Queued(format!(
                         "Waiting for a free epic slot ({open} of {max} running)"
-                    )));
+                    ))));
                 }
             } else if let Some(pid) = t.parent_id {
                 if self.is_resetting(project, pid) || !parent_ready(db, project, pid)? {
-                    return Ok(Some("Waiting for the epic to start".to_string()));
+                    return Ok(Some(StartOutcome::Held(
+                        "Waiting for the epic to start".to_string(),
+                    )));
                 }
             }
             Ok(None)
@@ -330,7 +363,8 @@ impl TicketEngine {
 
     /// Start a Backlog ticket if a slot is free. A full board leaves it in
     /// Backlog and returns `Queued` with the message to show; the scheduler
-    /// starts it when a slot frees. The check and the start share the
+    /// starts it when a slot frees. A sub-task whose epic is not running
+    /// returns `Held`. The check and the start share the
     /// scheduler lock so concurrent starts cannot overshoot the limit.
     pub fn start_if_free(&self, project: &str, id: u32) -> Result<StartOutcome> {
         let outcome = {
@@ -346,8 +380,8 @@ impl TicketEngine {
                 _ => None,
             };
             let counts = ticket.as_ref().is_some_and(|t| t.kind == TicketKind::Task);
-            if let Some(msg) = hold {
-                StartOutcome::Queued(msg)
+            if let Some(refused) = hold {
+                refused
             } else if is_backlog && counts && running >= max {
                 StartOutcome::Queued(format!(
                     "Waiting for a free slot ({running} of {max} running)"
@@ -933,6 +967,7 @@ impl TicketEngine {
     pub(super) fn after(&self, project: &str) {
         self.schedule_reviewers(project);
         self.schedule_inner(project);
+        self.autoplan_next(project);
         self.host().board_changed(project);
     }
 
@@ -946,8 +981,12 @@ impl TicketEngine {
         }
         // After a stop of everything only tickets made since start by themselves.
         let held = self.host().holds_project(project);
-        let (cfg, tickets) = match self.with_db(|db| {
-            Ok::<_, anyhow::Error>((config::load(db, project)?, db.tickets(project)?))
+        let (cfg, tickets, plans) = match self.with_db(|db| {
+            Ok::<_, anyhow::Error>((
+                config::load(db, project)?,
+                db.tickets(project)?,
+                db.auto_plans(project)?,
+            ))
         }) {
             Ok(x) => x,
             Err(e) => {
@@ -999,6 +1038,8 @@ impl TicketEngine {
                 && held.is_none_or(|at| t.created_ms > at)
                 && !parked
                 && !unapproved
+                // An agent's ticket needs an approved plan first.
+                && !super::autoplan::unplanned(t, plans.get(&t.id))
                 && !super::is_waiting(t, &tickets)
         }) {
             let is_epic = t.kind == TicketKind::Epic;
@@ -1128,13 +1169,41 @@ impl TicketEngine {
     }
 
     pub fn schedule(&self, project: &str) {
+        self.autoplan_next(project);
         if self.schedule_inner(project) > 0 {
             self.host().board_changed(project);
         }
     }
 
+    /// Whether lost work may still wake `agent_id` for free. A tab that keeps
+    /// losing it without ever ending a turn is treated as stopped instead.
+    fn may_wake(&self, agent_id: &str) -> bool {
+        let mut wakes = lock(&self.inner.lost_wakes);
+        let n = wakes.entry(agent_id.to_string()).or_default();
+        *n += 1;
+        *n <= MAX_LOST_WAKES
+    }
+
     /// Map an agent (tab) event onto its ticket. Non-ticket agents are ignored.
-    pub fn on_agent_event(&self, agent_id: &str, ev: AgentEvent) {
+    pub fn on_agent_event(&self, agent_id: &str, mut ev: AgentEvent) {
+        if self.on_planner_event(agent_id, ev.clone())
+            || self.on_checker_event(agent_id, ev.clone())
+        {
+            return;
+        }
+        if matches!(
+            ev,
+            AgentEvent::TurnEnded | AgentEvent::Exited { .. } | AgentEvent::OwnerStopped
+        ) {
+            self.release_planning_chat(agent_id);
+        }
+        match ev {
+            AgentEvent::TurnEnded => {
+                lock(&self.inner.lost_wakes).remove(agent_id);
+            }
+            AgentEvent::WorkLost if !self.may_wake(agent_id) => ev = AgentEvent::TurnEnded,
+            _ => {}
+        }
         let run = match self.with_db(|db| db.run_by_agent(agent_id)) {
             Ok(Some(r)) => r,
             Ok(None) => {
@@ -1160,6 +1229,7 @@ impl TicketEngine {
                 Input::PermissionClosed
             }
             AgentEvent::OwnerStopped => Input::OwnerStopped,
+            AgentEvent::WorkLost => Input::WorkLost,
             AgentEvent::Exited { error } => {
                 lock(&self.inner.perms).1.remove(agent_id);
                 Input::TabExited { error }
@@ -1220,6 +1290,9 @@ impl TicketEngine {
     /// the answer (`ask` block) or the nudge to carry on (any other block).
     /// Only the owner's typed messages come here, never the engine's prompts.
     pub fn on_owner_message(&self, agent_id: &str, text: &str) {
+        if self.on_planner_message(agent_id, text) {
+            return;
+        }
         let run = match self.with_db(|db| db.run_by_agent(agent_id)) {
             Ok(Some(r)) => r,
             Ok(None) => return,
@@ -1334,14 +1407,16 @@ impl TicketEngine {
             for t in all.into_iter().rev() {
                 let run = db.active_run(project, t.id)?;
                 let planner = db.plan_agent(project, t.id)?;
+                let checker = db.auto_plan(project, t.id)?.and_then(|a| a.checker);
                 let now = self.host().now_ms();
                 db.close_stops(project, t.id, EndedBy::Owner, "deleted", now)?;
                 db.delete_ticket(project, t.id, now)?;
-                gone.push((t, run, planner));
+                gone.push((t, run, planner, checker));
             }
             Ok::<_, anyhow::Error>(gone)
         })?;
-        for (ticket, run, planner) in gone {
+        for (ticket, run, planner, checker) in gone {
+            self.close_checker(checker);
             let tid = ticket.id;
             // Its planning chat goes with it (it would otherwise linger, hidden, as a plain lead).
             if let Some(p) = planner {

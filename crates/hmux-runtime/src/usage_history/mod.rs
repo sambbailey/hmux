@@ -180,6 +180,7 @@ mod tests {
         Usage {
             five_hour: None,
             seven_day: Some(UsageWindow {
+                poll_only: false,
                 pct,
                 resets_at: Some(4_000_000_000),
             }),
