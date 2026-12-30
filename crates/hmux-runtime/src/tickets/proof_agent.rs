@@ -270,7 +270,7 @@ impl TicketEngine {
         if self.host().quiet() || self.held_by_limit() {
             return;
         }
-        let claimed = (|| {
+        let claimed = {
             let _g = lock(&self.inner.rsched);
             let held = self.host().holds_project(project).is_some();
             self.with_db(|db| {
@@ -285,7 +285,7 @@ impl TicketEngine {
                 }
                 Ok::<_, anyhow::Error>(claimed)
             })
-        })();
+        };
         match claimed {
             Ok(ids) => {
                 for id in ids {

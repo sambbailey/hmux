@@ -630,11 +630,11 @@ fn function_findings(ticket: &JobResult, base: &JobResult) -> Vec<Finding> {
         let before: HashSet<String> = base
             .scripts
             .iter()
-            .flat_map(|s| pick(s))
+            .flat_map(pick)
             .map(|l| without_ports(l))
             .collect();
         let mut seen = HashSet::new();
-        for line in ticket.scripts.iter().flat_map(|s| pick(s)) {
+        for line in ticket.scripts.iter().flat_map(pick) {
             let plain = without_ports(line);
             if !before.contains(&plain) && seen.insert(plain) {
                 out.push(finding(RuleGroup::Functions, format!("new {what}: {line}")));

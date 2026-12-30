@@ -328,7 +328,8 @@ fn a_new_console_error_and_a_style_issue_are_findings() {
 fn a_break_must_make_its_test_fail() {
     let f = fixture();
     let runner = fake(red_green);
-    let cases: [(fn(&mut Break), &str); 4] = [
+    type Spoil = fn(&mut Break);
+    let cases: [(Spoil, &str); 4] = [
         (
             |b| b.test_command = "echo running t_one".into(),
             "did not fail",
