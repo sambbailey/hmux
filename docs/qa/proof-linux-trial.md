@@ -11,7 +11,7 @@
 
 Run on 2026-12-30, commit `db27a42d`: Ubuntu 24.04.5, aarch64, no `DISPLAY` or `WAYLAND_DISPLAY`, tmux 3.4, Node 22.24.0, Playwright 1.66.1 with its headless Chromium 161, debug builds of `hmux-daemon` and `hmux-hook`, a production build of the UI. Engine: Podman 5.8.0 on an Apple Silicon Mac (VM with 6 CPUs, 8 GiB).
 
-Not covered: x86_64, a real (non-VM) Linux server, WebKit, and a run with a real agent.
+Not covered: x86_64, a real (non-VM) Linux server, WebKit, a run with a real agent, and Docker: only Podman was tried.
 
 ## Running it
 
@@ -20,6 +20,8 @@ scripts/proof/run.sh
 ```
 
 It queues through `hmux full-run`, builds the `hmux-ci` image (from `scripts/ci-local.Containerfile`) and `hmux-proof` on top of it, builds hmux from the last commit inside a container, and runs the checks twice. Output, screenshots and daemon logs land in `target/proof-results/`. It fails if any check fails.
+
+Only Podman was tried. Docker is untested (Docker Desktop did not answer), and the `tag` line in `run.sh` that it needs, so that the `FROM localhost/hmux-ci` base is found, was added after the recorded runs.
 
 For a Podman connection other than the default: `CONTAINER_CONNECTION=<name> scripts/proof/run.sh`.
 
@@ -168,7 +170,7 @@ xvfb
 - **A new ticket has no save button.** It saves as you type ("Saved draft") into `hmux.db`, not `store.json`.
 - **tmux still outlives the daemon.** hmux's config refuses `tmux kill-server`, so the script ends its own test server by process id.
 - **Chromium runs without its sandbox** (Playwright's default). The pages here are hmux's own; Proof on other projects should decide this.
-- **A clean build is quick enough:** images, hmux and both runs from nothing took under 10 minutes on this Mac.
+- **A clean build is quick enough:** one run in a newly created VM, with no images or cached dependencies (commit `1b657da5`, before check 3 also opened Settings), built everything and passed twice in under 10 minutes on this Mac. Its log was not kept. The recorded runs above (`db27a42d`) reused cached dependencies.
 - **Disk:** the images are 3.3 GB and the build volume about 1.5 GB. The first trial VM grew to 15 GB and, with other work running on the Mac, the disk filled (136 MB free), which corrupted image layers in the VM. `fstrim` inside the VM gave the space back, and the VM was then recreated. Proof's preflight should check free space.
 
 ## Choices made
@@ -180,6 +182,8 @@ xvfb
 
 ## Left behind
 
-Nothing from the trial: each run checks processes and ports inside the container, the container is removed, and the `hmux-proof` machine and its downloaded image were deleted afterwards.
+No process, port or tmux server from the trial: each run checks processes and ports inside the container, the container is removed, and the `hmux-proof` machine and its downloaded image were deleted afterwards.
+
+Some files dated during the trial remain in `~/.local/share/containers/podman/machine/`: an SSH key pair (`machine`, `machine.pub`), a `podman.sock` link that points to the deleted `hmux-proof` machine, and Podman's port files (`port-alloc.dat`, `port-alloc.lck`). The key was not deleted: the old machine's connection points at that path.
 
 One thing from the earlier spike (not this trial) is still running on the Mac and was not touched: a tmux server on socket `hmux-proof-spike` (pid 12992). To end it: `kill 12992`.

@@ -50,6 +50,9 @@ if [ "$rebuild" = 1 ] || ! "$engine" image inspect hmux-ci >/dev/null 2>&1; then
   echo "== building hmux-ci with $engine (first run is slow)"
   nice -n 19 "$engine" build -t hmux-ci -f scripts/ci-local.Containerfile scripts
 fi
+# The Containerfile starts FROM localhost/hmux-ci: Podman's name for that image,
+# which Docker would take for a registry on localhost without this tag.
+"$engine" tag hmux-ci localhost/hmux-ci
 echo "== building hmux-proof"
 nice -n 19 "$engine" build -t hmux-proof -f scripts/proof/Containerfile scripts/proof
 
