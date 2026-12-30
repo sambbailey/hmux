@@ -12,6 +12,7 @@ use std::sync::Arc;
 use hmux_remotes::remotes::{Connection, Remote, RemoteInput, Remotes};
 use hmux_remotes::ssh_tunnel::tcp_probe;
 use keys::PhoneKeychain;
+use serde::Serialize;
 use ssh::Ssh;
 use tauri::{Manager, State};
 
@@ -23,6 +24,15 @@ const SSH_PORT: u16 = 22;
 struct Phone {
     ssh: Arc<Ssh>,
     public_key: String,
+}
+
+/// A saved edit, as the page is told.
+#[derive(Serialize)]
+struct Updated {
+    #[serde(flatten)]
+    remote: Remote,
+    /// The connection was dropped: a link through it is dead.
+    dropped: bool,
 }
 
 #[tauri::command]
@@ -41,8 +51,12 @@ fn remote_update(
     id: String,
     input: RemoteInput,
     token: Option<String>,
-) -> CmdResult<Remote> {
-    remotes.update(&id, &input, token.as_deref())
+) -> CmdResult<Updated> {
+    let e = remotes.update(&id, &input, token.as_deref())?;
+    Ok(Updated {
+        remote: e.remote,
+        dropped: e.dropped,
+    })
 }
 
 /// The machine's host key goes with it, so one set up anew can be added again.
