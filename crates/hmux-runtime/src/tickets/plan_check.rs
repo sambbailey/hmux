@@ -1,6 +1,8 @@
 //! A second, cheap agent checks a plan before it approves itself: it looks only
 //! for something the owner should have been asked. A plan is never approved
-//! unchecked when the check gives no verdict.
+//! unchecked when the check gives no verdict. Every find is asked on the ticket,
+//! and after the owner's answers the plan is checked again: hmux never starts a
+//! round by itself, and never approves a plan whose last check found something.
 
 use anyhow::{anyhow, Result};
 use hmux_core::must_ask::{self, MustAsk};
@@ -14,7 +16,6 @@ use super::Ticket;
 use crate::eventlog;
 
 pub const PLAN_CHECK_MODEL: &str = "claude-haiku-5-5";
-pub const MAX_PLAN_CHECKS: u32 = 2;
 
 const CHECK_PROMPT: &str = include_str!("prompts/check_plan.md");
 
@@ -238,16 +239,13 @@ impl TicketEngine {
                 if !missed.is_empty() {
                     for (q, reason) in &missed {
                         let payload = json!({"question": q.question, "detail": q.detail,
-                                             "must_ask_reason": reason});
+                                             "must_ask_reason": reason,
+                                             "choices": q.choices});
                         db.add_event(&project, id, QUESTION_EVENT, &payload, now)?;
                     }
-                    if a.checks < MAX_PLAN_CHECKS {
-                        a.phase = Phase::Asking;
-                        a.question = Some(questions.join("\n"));
-                        a.asks = missed.iter().map(|m| m.0.clone()).collect();
-                    } else {
-                        a.phase = Phase::Ready;
-                    }
+                    a.phase = Phase::Asking;
+                    a.question = Some(questions.join("\n"));
+                    a.asks = missed.iter().map(|m| m.0.clone()).collect();
                 }
                 db.set_auto_plan(&project, id, &a)?;
                 Ok::<_, anyhow::Error>(Some((t, a.phase, db.plan_agent(&project, id)?)))
@@ -274,18 +272,24 @@ impl TicketEngine {
                         &format!(
                             "A check of your plan found what the owner should have been asked: \
                              {found} They are asked now. When they answer, revise the design and \
-                             steps to match, then end your turn."
+                             steps to match, then end your turn. If an answer leaves a \
+                             question open, call plan_ask for it."
                         ),
                     );
                     eng.ask_owner(&p, &ticket, &planner, &found);
+                    eng.after(&p);
                 }
-                (_, planner) => eng.host().notify_planning(
-                    &p,
-                    &ticket,
-                    planner.as_deref(),
-                    format!("{}: check the plan before approving it", ticket.label()),
-                    found,
-                ),
+                // No planner to ask through.
+                (_, planner) => {
+                    eng.host().notify_planning(
+                        &p,
+                        &ticket,
+                        planner.as_deref(),
+                        format!("{} needs your answer", ticket.label()),
+                        found,
+                    );
+                    eng.after(&p);
+                }
             }
             Ok(())
         })
