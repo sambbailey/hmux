@@ -18,7 +18,7 @@ case "$#:${1:-}" in
     ;;
 esac
 
-# One full run on the machine at a time.
+# Full runs queue on the machine.
 if [ -z "${HMUX_CHECKS_QUEUED:-}" ]; then
   export HMUX_CHECKS_QUEUED=1
   exec "$(dirname "$0")/full-run.sh" "$0" "$@"
@@ -53,7 +53,8 @@ esac
 
 export CARGO_BUILD_JOBS=3
 # One build cache for every worktree, outside them all.
-export CARGO_TARGET_DIR="${HMUX_CHECKS_TARGET:-$HOME/Library/Caches/hmux-checks/target}"
+# Runs that go at the same time never share one (see scripts/slot-suffix.sh).
+export CARGO_TARGET_DIR="${HMUX_CHECKS_TARGET:-$HOME/Library/Caches/hmux-checks/target}$(scripts/slot-suffix.sh)"
 
 step() { printf '\n== %s\n' "$*"; "$@"; }
 

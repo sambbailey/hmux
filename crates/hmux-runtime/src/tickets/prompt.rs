@@ -114,7 +114,7 @@ pub enum TestRunner {
 }
 
 /// How to queue for the machine's one full run; ends every [`full_run_note`].
-const QUEUE_NOTE: &str = "Only one full test run at a time on this machine: start a whole suite as `hmux full-run -- <command>` (several commands: `hmux full-run -- sh -c '<commands>'`). It may wait for another run, so run it in the background if your command tool has a time limit. Targeted tests don't need it. If `hmux full-run` isn't available, run the command directly. Never stop processes by name (`pkill`, `killall`): all tickets share one build folder. Stop only processes you started, by process id. To reproduce a flaky test, repeat that test. Never start busy loops or other artificial load: other tickets share this machine.";
+const QUEUE_NOTE: &str = "Full test runs queue on this machine: start a whole suite as `hmux full-run -- <command>` (several commands: `hmux full-run -- sh -c '<commands>'`). It may wait for another run, so run it in the background if your command tool has a time limit. Targeted tests don't need it. If `hmux full-run` isn't available, run the command directly. Never stop processes by name (`pkill`, `killall`): other tickets' runs would be hit. Stop only processes you started, by process id. To reproduce a flaky test, repeat that test. Never start busy loops or other artificial load: other tickets share this machine.";
 
 /// Ends the prompts of agents that run tests: what `who` should run, given the
 /// board's check command (blank for none). Appended after rendering, like

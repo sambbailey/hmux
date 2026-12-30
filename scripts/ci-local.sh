@@ -12,6 +12,7 @@
 # First run builds the image (several minutes: system libraries, Rust,
 # cargo-audit). Build output and registry downloads are kept in named volumes
 # (hmux-ci-target, hmux-ci-cargo-registry, hmux-ci-cargo-git), so later runs
+# (a second full run at the same time gets its own target volume, -2 and so on)
 # are incremental. 
 #
 # Cargo runs HMUX_CI_JOBS (default 3) jobs at once: a default Docker Desktop VM
@@ -22,7 +23,7 @@
 # is x86_64. It catches Linux-vs-macOS differences, not arm-vs-x86 ones.
 # Volumes are Docker/Podman named volumes; reset with `<engine> volume rm hmux-ci-target ...`.
 set -euo pipefail
-# One full run on the machine at a time (--help does not queue).
+# Full runs queue on the machine (--help does not queue).
 if [ -z "${HMUX_CI_QUEUED:-}" ] && [[ " $* " != *" --help "* && " $* " != *" -h "* ]]; then
   export HMUX_CI_QUEUED=1
   exec "$(dirname "$0")/full-run.sh" "$0" "$@"
@@ -91,7 +92,7 @@ echo "== testing commit $(git rev-parse --short HEAD) on Linux via $engine"
 # The archive goes in on stdin and is unpacked inside the container, so no
 # host folder is mounted and nothing is written back to your checkout.
 git archive HEAD | "$engine" run --rm -i \
-  -v hmux-ci-target:/cache/target \
+  -v "hmux-ci-target$(scripts/slot-suffix.sh)":/cache/target \
   -v hmux-ci-cargo-registry:/home/ci/.cargo/registry \
   -v hmux-ci-cargo-git:/home/ci/.cargo/git \
   -e CARGO_BUILD_JOBS="${HMUX_CI_JOBS:-3}" \

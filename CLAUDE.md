@@ -12,11 +12,11 @@ Before writing or changing any UI (Angular components, CSS) or drawing a mock or
 
 ## Tests
 
-Only one full test run on this machine at a time: start a whole suite as `hmux full-run -- <command>`. `npm test`, `scripts/ticket-checks.sh` and `scripts/ci-local.sh` queue by themselves. Targeted tests don't need it.
+Full test runs queue on this machine (one at a time unless its settings file allows more): start a whole suite as `hmux full-run -- <command>`. `npm test`, `scripts/ticket-checks.sh` and `scripts/ci-local.sh` queue by themselves. Targeted tests don't need it.
 
 Ticket agents: run only the tests for what you changed, then submit. Submitting runs the full checks (`scripts/ticket-checks.sh`), so don't run them yourself first. After failed checks, rerun what failed, then submit. Do a full run yourself only if the ticket's acceptance criteria or approved plan ask for one.
 
-Never stop processes by name (`pkill`, `killall`): all tickets share one build folder. Stop only processes you started, by process id.
+Never stop processes by name (`pkill`, `killall`): other tickets' runs would be hit. Stop only processes you started, by process id.
 
 To reproduce a flaky test, repeat that test. Never start busy loops or other artificial load: other tickets share this machine.
 

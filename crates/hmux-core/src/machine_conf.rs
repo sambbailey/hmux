@@ -32,8 +32,7 @@ pub fn value_in(text: &str, key: &str) -> Option<String> {
         .map(str::trim)
         .filter(|line| !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
-        .filter(|(k, _)| k.trim() == key)
-        .last()
+        .rfind(|(k, _)| k.trim() == key)
         .map(|(_, v)| v.trim().to_string())
         .filter(|v| !v.is_empty())
 }
