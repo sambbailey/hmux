@@ -264,6 +264,7 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly fullViewOpen = computed(() => this.gitOpen() || this.filesOpen());
   /** Whether the current project is a git repo (reported by the pill). */
   readonly gitRepo = signal(false);
+  private gitWanted = false;
   /** Bumped after a commit or push so the pill refreshes at once. */
   protected readonly gitTick = signal(0);
   /** The Git side pane beside the tabs (⇧⌘G); remembered across launches. */
@@ -741,6 +742,19 @@ export class AppComponent implements OnInit, OnDestroy {
         gitSig = sig;
       });
     });
+    // Back from an outage: read git now, not at the pill's next poll.
+    let cut: string | null = null;
+    effect(() => {
+      const id = this.workspace()?.id;
+      const away = !!id && this.linked.offline(id);
+      untracked(() => {
+        if (away) cut = id;
+        else if (cut === id && id) {
+          cut = null;
+          this.gitTick.update((n) => n + 1);
+        }
+      });
+    });
     // Landing on the home workspace takes the board with it (no board there), and
     // Files too: home has no project folder.
     effect(() => {
@@ -807,7 +821,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Tick once a second, but only while a running Claude tab (or a running
     // subagent chip) shows its timer.
     effect((onCleanup) => {
-      const live = this.overview.visible() || this.workspace()?.agents.some(
+      const live = this.overview.visible() || this.bothSides().flatMap((w) => w.agents).some(
         (a) =>
           this.isClaude(a) &&
           ((a.status === 'running' && a.statusChangedMs != null) || this.waitingOnBg(a) || a.subagents?.some((s) => s.running)),
@@ -1358,6 +1372,14 @@ export class AppComponent implements OnInit, OnDestroy {
     this.select(id);
   }
 
+  /** The workspace on screen, and its linked twin. */
+  private bothSides(): WorkspaceDto[] {
+    const twin = this.twin();
+    const home = this.home();
+    const one = this.workspace();
+    return home && twin ? [home, twin] : one ? [one] : [];
+  }
+
   /** A tab of the linked pair's other side: that side goes on screen first. */
   private toSideOf(tabId: string): void {
     const ws = this.store.workspaceOf(tabId);
@@ -1747,6 +1769,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Show the Git view (optionally with the push confirm, or a branch picked out). */
   openGit(what: 'view' | 'push' = 'view', branch?: string | null): void {
     if (!this.gitAvailable()) return;
+    this.leaveFarBoard();
     this.overview.close();
     this.hideTicketTab();
     this.editingId.set(null);
@@ -1759,6 +1782,28 @@ export class AppComponent implements OnInit, OnDestroy {
     this.gitView.show(what === 'push' ? { push: true } : { branch });
   }
 
+  /** On a board, Files and Git are the Mac's, whichever machine's board it is. */
+  private leaveFarBoard(): void {
+    const home = this.home();
+    if (home && this.boardOpen()) this.switchWorkspace(home.id);
+  }
+
+  /** The bring-in pill is the Mac workspace's: its Git view, wherever the tab is. */
+  protected openHomeGit(): void {
+    const home = this.home();
+    if (!home || this.boardOpen() || home.id === this.workspace()?.id) return this.openGit();
+    this.switchWorkspace(home.id);
+    // The branch pill has yet to read this repo: open once it has.
+    this.gitWanted = true;
+  }
+
+  protected onRepo(repo: boolean): void {
+    this.gitRepo.set(repo);
+    if (!repo || !this.gitWanted) return;
+    this.gitWanted = false;
+    this.openGit();
+  }
+
   closeGit(): void {
     this.gitView.hide();
   }
@@ -1766,6 +1811,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Show the Files view. */
   openFiles(): void {
     if (!this.filesAvailable()) return;
+    this.leaveFarBoard();
     this.overview.close();
     this.hideTicketTab();
     this.editingId.set(null);
@@ -1797,6 +1843,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** ⇧⌘G: the Git side pane on or off. */
   toggleGitPane(): void {
     if (!this.gitAvailable()) return;
+    this.leaveFarBoard();
     const on = !this.gitPaneShown();
     if (on) {
       this.overview.close();
@@ -1873,6 +1920,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.error.set(null);
+    this.gitWanted = false;
     const from = this.workspace()?.id;
     if (from) this.boardWas[from] = this.boardOpen();
     this.ticketTabs.hide();
@@ -2140,7 +2188,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private toLocalWorkspace(): WorkspaceDto | null {
     this.settingsOpen.set(false);
     const current = this.workspace();
-    const ws = current && !current.connectionId ? current : this.workspaces().find((w) => !w.connectionId);
+    const ws = [current, this.home(), ...this.workspaces()].find((w) => w && !w.connectionId);
     if (!ws) {
       this.error.set('Add a workspace on this Mac first.');
       return null;
@@ -2377,19 +2425,28 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Marked tabs that are still in the strip, in strip order. */
   private markedIds(): string[] {
     const m = this.marks();
-    return this.stripOrder().filter((id) => m.has(id));
+    return this.markOrder().filter((id) => m.has(id));
   }
 
-  /** Strip tabs that are agents, not Terminal or command tabs. */
-  private agentTabIds(): string[] {
-    const kind = new Map((this.workspace()?.agents ?? []).map((a) => [a.id, a.kind]));
-    return this.stripOrder().filter((id) => kind.get(id) !== 'shell');
+  /** Strip tabs that are agents, not Terminal or command tabs, on the machine of `of`. */
+  private agentTabIds(of: string): string[] {
+    const kind = new Map((this.store.workspaceOf(of)?.agents ?? []).map((a) => [a.id, a.kind]));
+    return this.stripOrder(of).filter((id) => kind.get(id) !== 'shell');
   }
 
-  /** Agents' tabs in strip order: what can be marked and removed together. */
-  private stripOrder(): string[] {
-    const ws = this.workspace();
+  /** One machine's agent tabs in strip order: what "close others" and the like reach. */
+  private stripOrder(of: string): string[] {
+    const ws = this.store.workspaceOf(of);
     return ws ? this.shownTabs(ws).filter((a) => !isSim(a)).map((a) => a.id) : [];
+  }
+
+  /** Every agent tab on screen, the remote's section included: what can be marked together. */
+  private markOrder(): string[] {
+    return this.bothSides()
+      .filter((w) => w.id !== this.twin()?.id || !this.twinFolded())
+      .flatMap((w) => this.shownTabs(w))
+      .filter((a) => !isSim(a))
+      .map((a) => a.id);
   }
 
   /** Plain click shows the tab; ⌘/Ctrl toggles it in the selection, Shift selects the range from the shown tab. */
@@ -2399,7 +2456,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.pickLead(a);
       return;
     }
-    const order = this.stripOrder();
+    const order = this.markOrder();
     const shown = this.selectedId();
     const next = ev.shiftKey
       ? new Set(rangeIds(order, shown, a.id))
@@ -2409,7 +2466,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Confirm once, then remove each agent; one failure stops the rest and reports. */
   private async removeMany(ids: string[]): Promise<void> {
-    const agents = (this.workspace()?.agents ?? []).filter((a) => ids.includes(a.id));
+    const agents = this.bothSides().flatMap((w) => w.agents).filter((a) => ids.includes(a.id));
     if (!agents.length || !(await this.menu.confirmRemoveMany(agents))) return;
     this.marks.set(new Set());
     await this.run('remove', async () => {
@@ -2422,12 +2479,13 @@ export class AppComponent implements OnInit, OnDestroy {
 
   openMenu(ev: MouseEvent, agent: AgentDto): void {
     ev.preventDefault();
-    const order = this.stripOrder();
+    const all = this.markOrder();
+    const order = this.stripOrder(agent.id);
     const marked = this.markedIds();
     if (marked.length > 1 && marked.includes(agent.id)) {
       this.menu
-        .showMarked(marked.length, closeTargets(order, marked, 'others').length > 0, (action) =>
-          void this.removeMany(action === 'remove' ? marked : closeTargets(order, marked, 'others')),
+        .showMarked(marked.length, closeTargets(all, marked, 'others').length > 0, (action) =>
+          void this.removeMany(action === 'remove' ? marked : closeTargets(all, marked, 'others')),
         )
         .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
       return;
@@ -2438,7 +2496,7 @@ export class AppComponent implements OnInit, OnDestroy {
           left: closeTargets(order, [agent.id], 'left').length > 0,
           right: closeTargets(order, [agent.id], 'right').length > 0,
           others: closeTargets(order, [agent.id], 'others').length > 0,
-          agents: this.agentTabIds().length > 0,
+          agents: this.agentTabIds(agent.id).length > 0,
         }
       : undefined;
     this.showAgentMenu(agent, ev, close);
@@ -2525,11 +2583,11 @@ export class AppComponent implements OnInit, OnDestroy {
       case 'close-right':
       case 'close-others': {
         const scope = action === 'close-left' ? 'left' : action === 'close-right' ? 'right' : 'others';
-        return this.removeMany(closeTargets(this.stripOrder(), [agent.id], scope));
+        return this.removeMany(closeTargets(this.stripOrder(agent.id), [agent.id], scope));
       }
       case 'close-agents':
         // Every agent tab (Claude, Claude Code, Codex, Grok Build); Terminal and command tabs stay. One confirm.
-        return this.removeMany(this.agentTabIds());
+        return this.removeMany(this.agentTabIds(agent.id));
       case 'remove': {
         if (!(await this.menu.confirmRemove(agent))) return;
         return this.run('remove', async () => {
@@ -2871,7 +2929,7 @@ export class AppComponent implements OnInit, OnDestroy {
     void closing.then((closed) => {
       if (closed) return;
       if (this.overview.visible()) this.pickWorkspace(ws);
-      if (this.workspace()?.id === ws) this.showTicketTab(this.ticketEditor.session(ws, id).id() ?? NEW_TICKET);
+      if (this.workspace()?.id === ws || this.linked.homeOf(ws) === this.home()?.id) this.showTicketTab(this.ticketEditor.session(ws, id).id() ?? NEW_TICKET, ws);
     });
   }
 

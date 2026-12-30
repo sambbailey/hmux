@@ -81,10 +81,10 @@
         } @else {
           @if (home()!; as hw) {
             @if (!hw.connectionId) {
-              <hmx-link-pill [workspaceId]="hw.id" (openGit)="openGit()" (openTicket)="openTicket(hw.id, $event)" />
+              <hmx-link-pill [workspaceId]="hw.id" (openGit)="openHomeGit()" (openTicket)="openTicket(hw.id, $event)" />
             }
           }
-          <hmx-git-pill [workspaceId]="boardOpen() ? home()!.id : gw.id" [refresh]="gitTick()" [active]="gitOpen() && !settingsOpen()" (open)="openGit($event)" (repo)="gitRepo.set($event)" />
+          <hmx-git-pill [workspaceId]="boardOpen() ? home()!.id : gw.id" [refresh]="gitTick()" [active]="gitOpen() && !settingsOpen()" (open)="openGit($event)" (repo)="onRepo($event)" />
         }
       }
       <hmx-machine-meter />

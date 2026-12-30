@@ -8068,4 +8068,43 @@ describe('AppComponent with a linked workspace', () => {
     app.dropWorkspace('w1');
     expect(app.workspaces().map((w: any) => w.id)).toEqual([]);
   });
+
+  it('marks tabs across both machines, and closes others on one only', async () => {
+    const { f } = await open();
+    const app = f.componentInstance as any;
+    const click = (id: string) => app.onTabClick(new MouseEvent('click', { metaKey: true }), { id });
+    click('d1');
+    expect(app.markedIds()).toEqual(['m1', 'd1']);
+    expect(app.stripOrder('d1')).toEqual(['d1', 'dt']);
+  });
+
+  it('Git and Files from the remote’s board are the Mac’s', async () => {
+    const { f } = await open();
+    const app = f.componentInstance as any;
+    app.toggleBoard();
+    app.showBoardOf(true);
+    await settle(f);
+    app.openFiles();
+    await settle(f);
+    expect(app.workspace().id).toBe('w1');
+    expect(app.filesOpen()).toBe(true);
+  });
+
+  it('signing in from the remote’s tab uses the linked Mac workspace, not the first one', async () => {
+    const other = { id: 'w0', name: 'other', path: '/o', groups: [], agents: [] };
+    const { f } = await open({ workspaces: [other, mac, far], selectedWorkspaceId: 'w1' } as unknown as StateDto);
+    await press(f, '3');
+    expect((f.componentInstance as any).toLocalWorkspace().id).toBe('w1');
+  });
+
+  it('See changes from the remote’s tab opens the Mac’s Git view once its repo is read', async () => {
+    const { f } = await open();
+    const app = f.componentInstance as any;
+    await press(f, '3');
+    app.gitRepo.set(true);
+    app.openHomeGit();
+    expect([app.workspace().id, app.gitOpen()]).toEqual(['w1', false]);
+    app.onRepo(true);
+    expect(app.gitOpen()).toBe(true);
+  });
 });

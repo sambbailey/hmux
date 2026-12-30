@@ -96,7 +96,7 @@ const same = (a: TicketAt, b: TicketAt) => a.connection === b.connection && a.t.
       />
       }
     } @else if (!view.narrow() && nobody()) {
-      <hmx-overview-empty [workspaces]="workspaces()" [selected]="selected()" [agents]="agents()" (create)="create.emit($event)" />
+      <hmx-overview-empty [workspaces]="listedWorkspaces()" [selected]="selected()" [agents]="agents()" (create)="create.emit($event)" />
     }
     @if (confirming(); as c) {
       <hmx-confirm-dialog [title]="mergeTitle(c)" [body]="c.title" confirmLabel="Merge" (confirmed)="merge(c)" (cancelled)="confirming.set(null)" />
@@ -195,6 +195,11 @@ export class OverviewComponent {
   private start: string | null = null;
   /** The agent looked at last in each workspace, since Overview opened. */
   private readonly lastIn = new Map<string, string>();
+  /** A linked pair is listed once, as its Mac workspace. */
+  protected readonly listedWorkspaces = computed(() => {
+    const twins = new Set(this.workspaces().flatMap((ws) => this.host().twinOf?.(ws)?.ws.id ?? []));
+    return this.workspaces().filter((ws) => !twins.has(ws.id));
+  });
 
   /** The merge that is asked about once more. */
   protected readonly confirming = signal<NeedCard | null>(null);
@@ -249,7 +254,9 @@ export class OverviewComponent {
 
     effect(() => {
       const o = this.open();
-      if (o) this.lastIn.set(o.ws.id, o.agent.id);
+      if (!o) return;
+      const g = untracked(this.model).groups.find((g) => g.ws.id === o.ws.id || g.twin?.ws.id === o.ws.id);
+      this.lastIn.set(g?.ws.id ?? o.ws.id, o.agent.id);
     });
 
     // Cards came or went: what is under the pointer now may be another one.
