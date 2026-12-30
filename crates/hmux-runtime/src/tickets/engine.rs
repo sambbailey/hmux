@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
 use jiff::tz::TimeZone;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::autoplan::{AutoPlan, Phase};
 use super::board_tools::Order;
@@ -228,7 +228,12 @@ pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The config a run was started with, if it parses.
 pub(super) fn snapshot(run: &Run) -> Option<BoardConfig> {
-    serde_json::from_str(&run.config_json).ok()
+    let mut json: Value = serde_json::from_str(&run.config_json).ok()?;
+    // A run started before this trigger existed keeps running without it.
+    json.as_object_mut()?
+        .entry("advisor_escalate_on_send_back")
+        .or_insert(Value::Bool(false));
+    serde_json::from_value(json).ok()
 }
 
 impl TicketEngine {

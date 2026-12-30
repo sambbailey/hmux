@@ -428,7 +428,7 @@ fn model_switches(e: &Env) -> Vec<String> {
 
 #[test]
 fn advisor_ask_escalates_once_logs_it_and_persists() {
-    let Some(e) = env(json!({"advisor_enabled": true})) else {
+    let Some(e) = env(json!({"advisor_enabled": true, "advisor_escalate_on_ask": true})) else {
         return;
     };
     assert!(model_switches(&e).is_empty(), "starts on the base model");
@@ -465,7 +465,7 @@ fn advisor_ask_escalates_once_logs_it_and_persists() {
 
 #[test]
 fn failed_model_switch_is_not_recorded_as_escalated_and_retries_at_next_trigger() {
-    let Some(e) = env(json!({"advisor_enabled": true})) else {
+    let Some(e) = env(json!({"advisor_enabled": true, "advisor_escalate_on_ask": true})) else {
         return;
     };
     e.host
@@ -517,7 +517,9 @@ fn failed_model_switch_is_not_recorded_as_escalated_and_retries_at_next_trigger(
 
 #[test]
 fn advisor_on_ignores_a_leftover_model_setting() {
-    let Some(e) = env(json!({"advisor_enabled": true, "model": "claude-haiku-4-5"})) else {
+    let Some(e) = env(
+        json!({"advisor_enabled": true, "advisor_escalate_on_ask": true, "model": "claude-haiku-4-5"}),
+    ) else {
         return;
     };
     let snap: serde_json::Value =

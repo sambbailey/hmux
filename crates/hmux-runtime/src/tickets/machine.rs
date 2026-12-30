@@ -2546,6 +2546,7 @@ mod tests {
     fn advisor_cfg() -> BoardConfig {
         BoardConfig {
             advisor_enabled: true,
+            advisor_escalate_on_ask: true,
             max_check_retries: 5,
             ..cfg_checks()
         }

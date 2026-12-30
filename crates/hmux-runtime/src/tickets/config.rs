@@ -118,6 +118,10 @@ pub struct BoardConfig {
     pub advisor_escalate_after_check_failures: u32,
     /// Escalate when the agent asks the owner a question (`ticket_ask`).
     pub advisor_escalate_on_ask: bool,
+    /// The planner picks the base or escalation model for each ticket.
+    pub advisor_planner_picks: bool,
+    /// Escalate when the reviewer sends a ticket back.
+    pub advisor_escalate_on_send_back: bool,
     pub permission_mode: PermissionMode,
     pub blocked_after_secs: u64,
     pub allow_subagents: bool,
@@ -245,7 +249,9 @@ impl Default for BoardConfig {
             advisor_base_model: DEFAULT_ADVISOR_BASE_MODEL.to_string(),
             advisor_model: DEFAULT_ADVISOR_MODEL.to_string(),
             advisor_escalate_after_check_failures: 2,
-            advisor_escalate_on_ask: true,
+            advisor_escalate_on_ask: false,
+            advisor_planner_picks: true,
+            advisor_escalate_on_send_back: true,
             // Bypass lets an agent run any command as the owner, so the owner
             // has to choose it; it is never the default.
             permission_mode: PermissionMode::AcceptEdits,
@@ -952,6 +958,27 @@ mod tests {
         assert!(validate(&c).is_err());
         c.advisor_model = "opus".into();
         assert!(validate(&c).is_ok());
+    }
+
+    #[test]
+    fn advisor_trigger_defaults() {
+        let c = BoardConfig::default();
+        assert!(c.advisor_planner_picks);
+        assert!(c.advisor_escalate_on_send_back);
+        assert!(!c.advisor_escalate_on_ask);
+    }
+
+    #[test]
+    fn a_board_that_set_escalate_on_ask_keeps_it() {
+        let mut db = Db::open_in_memory().unwrap();
+        save_override(
+            &mut db,
+            Some("A"),
+            &json!({"advisor_escalate_on_ask": true}),
+        )
+        .unwrap();
+        assert!(load(&db, "A").unwrap().advisor_escalate_on_ask);
+        assert!(!load(&db, "B").unwrap().advisor_escalate_on_ask);
     }
 
     #[test]
