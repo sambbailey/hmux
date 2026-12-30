@@ -118,12 +118,14 @@ fn run_hook(event: &str, stdin: &str, env: &[(&str, String)]) -> Output {
         c.env(k, v);
     }
     let mut child = spawn(&mut c);
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let sent = input.write_all(stdin.as_bytes());
+    drop(input);
+    // A hook with nothing to do exits without reading its input, and may be gone
+    // before this write: no harm. Any other failure is.
+    if let Err(e) = sent {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{event}: {e}");
+    }
     child.wait_with_output().unwrap()
 }
 

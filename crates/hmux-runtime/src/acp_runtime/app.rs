@@ -433,7 +433,6 @@ mod tests {
 
     #[test]
     fn every_chat_agent_has_hmux_first_on_its_path() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
@@ -445,8 +444,7 @@ mod tests {
             (super::super::launch::ADAPTER_NAME, "1.0.0"),
         ] {
             let p = bin.join(name);
-            std::fs::write(&p, format!("#!/bin/sh\necho '{says}'\n")).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            hmux_test_util::write_executable(&p, format!("#!/bin/sh\necho '{says}'\n"));
         }
         let data = d.path().join("data");
         let want = crate::cli_link::bin_dir(&data);
@@ -468,12 +466,10 @@ mod tests {
 
     #[test]
     fn a_claude_tab_starts_with_the_window_picked_in_its_data_dir() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         for name in ["claude", super::super::launch::ADAPTER_NAME] {
             let p = d.path().join(name);
-            std::fs::write(&p, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            hmux_test_util::write_executable(&p, "#!/bin/sh\n");
         }
         let data = d.path().join("data");
         std::fs::create_dir(&data).unwrap();
