@@ -5,6 +5,7 @@ import { ago } from '../notifications.service';
 import { GitMoreComponent } from './git-more.component';
 import { GitSwitcherComponent } from './git-switcher.component';
 import { GitViewService } from './git-view.service';
+import { MachineNameComponent } from '../machine-name.component';
 
 /** Subjects listed under the push confirmation. */
 const CONFIRM_SUBJECTS = 5;
@@ -23,10 +24,11 @@ function errText(e: unknown): string {
 @Component({
   selector: 'hmx-git-bar',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GitMoreComponent, GitSwitcherComponent],
+  imports: [MachineNameComponent, GitMoreComponent, GitSwitcherComponent],
   host: { '(keydown.escape)': 'onEscape($event)' },
   template: `
     <div class="bar">
+      <hmx-machine-name [workspaceId]="workspaceId()" />
       @if (status(); as s) {
         <span class="bwrap">
           <button type="button" class="bname" [title]="s.branch + ' · switch branch'" aria-haspopup="dialog" [attr.aria-expanded]="switching()" (click)="switching.set(!switching())">

@@ -69,6 +69,8 @@ class StubPane {
 @Component({ selector: 'hmx-board', template: '' })
 class StubBoard {
   claude = input(true);
+  machines = input<{ name: string; far: boolean; away: boolean } | null>(null);
+  machine = output<boolean>();
   addClaude = output<void>();
   workspaceId = input.required<string>();
   workspaceName = input<string>('');
@@ -7982,10 +7984,10 @@ describe('AppComponent with a linked workspace', () => {
     expect((f.componentInstance as any).workspace().id).toBe('far');
     // The sidebar stays where it was, and the pane says which machine it is.
     expect(tabs(el)).toEqual(['m1', 'mt', 'd1', 'dt']);
-    expect(el.querySelector('.status-line .machine')?.textContent?.trim()).toBe('devbox');
+    expect(el.querySelector('.status-line hmx-machine-name')?.textContent?.trim()).toBe('devbox');
     await press(f, '1');
     expect(f.componentInstance.selectedId()).toBe('m1');
-    expect(el.querySelector('.status-line .machine')).toBeNull();
+    expect(el.querySelector('.status-line hmx-machine-name')?.textContent?.trim()).toBe('');
   });
 
   it('folds the section, and remembers it', async () => {
@@ -8033,5 +8035,17 @@ describe('AppComponent with a linked workspace', () => {
     await settle(f);
     expect(el.querySelector('.side-remote')).toBeNull();
     expect((f.componentInstance as any).menuWorkspaces().map((w: any) => w.id)).toEqual(['w1', 'far']);
+  });
+
+  it('the board is the machine’s of the tab, with a switch to the other’s', async () => {
+    const { f } = await open();
+    const app = f.componentInstance as any;
+    app.toggleBoard();
+    await settle(f);
+    const board = () => f.debugElement.query((d) => d.componentInstance instanceof StubBoard).componentInstance as StubBoard;
+    expect([board().workspaceId(), board().machines()]).toEqual(['w1', { name: 'devbox', far: false, away: false }]);
+    board().machine.emit(true);
+    await settle(f);
+    expect([board().workspaceId(), board().machines()?.far]).toEqual(['far', true]);
   });
 });

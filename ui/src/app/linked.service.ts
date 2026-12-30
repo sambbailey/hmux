@@ -1,4 +1,4 @@
-import { computed, inject, Injectable } from '@angular/core';
+import { computed, inject, Injectable, Injector } from '@angular/core';
 import type { WorkspaceDto } from './api.service';
 import { listed, Saved, twinsOf, withOffline } from './linked';
 import { RemotesService } from './remotes.service';
@@ -10,7 +10,11 @@ const KEY = 'hmux.linked.offline';
 @Injectable({ providedIn: 'root' })
 export class LinkedService {
   private readonly store = inject(WorkspaceStore);
-  private readonly remotes = inject(RemotesService);
+  private readonly injector = inject(Injector);
+  /** Asked for when first needed: naming a machine needs no live remotes. */
+  private get remotes(): RemotesService {
+    return this.injector.get(RemotesService);
+  }
 
   /** Twins by their home's id. */
   readonly twins = computed(() => twinsOf(this.store.workspaces()));

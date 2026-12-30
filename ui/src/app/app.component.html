@@ -250,7 +250,7 @@
     }
     <div data-under style="display: contents" [attr.inert]="paneCovered() ? '' : null">
       @if (unreachable()) {
-        <div class="status-line"><hmx-server-icon [size]="12" /><span class="machine">{{ linked.machineOf(workspace()!.id) }}</span></div>
+        <div class="status-line"><hmx-machine-name [workspaceId]="workspace()!.id" /></div>
         <div class="empty">
           <p role="status">Can’t reach {{ linked.machineOf(workspace()!.id) }}. This tab carries on there and comes back when it reconnects.</p>
         </div>
@@ -273,7 +273,6 @@
             [theme]="resolvedTheme()"
             [pathText]="tilde(workspace()!.path)"
             [pathTitle]="workspace()!.path"
-            [machine]="linked.machineOf(workspace()!.id)"
             (focusCell)="onFocusCell($event)"
             (ratioChange)="onRatioChange(workspace()!.id, g, $event)"
             (login)="agentLogin($event)"
@@ -297,7 +296,6 @@
           [elapsed]="elapsed(a)"
           [waitingOnBg]="waitingOnBg(a)"
           [openSub]="openSubFor(a)"
-          [machine]="linked.machineOf(workspace()!.id)"
           (login)="agentLogin(a)"
           (agentSettings)="openSettingsAt('agents')"
           (runAgain)="onMenuAction('restart', a)"
@@ -310,7 +308,7 @@
         <hmx-sim-pane #simPane [attr.data-cell]="s.id" [tab]="s" [focused]="true" [covered]="simCovered()" />
       } @else {
         <div class="status-line">
-          @if (linked.machineOf(workspace()!.id); as m) { <hmx-server-icon [size]="12" /><span class="machine">{{ m }}</span> }
+          <hmx-machine-name [workspaceId]="workspace()!.id" />
           <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
         </div>
         <div class="empty">
@@ -329,10 +327,10 @@
         </div>
       }
     </div>
-    @if (boardOpen() && boardAvailable()) {
+    @if (boardOpen() && boardAvailable() && !unreachable()) {
       @for (k of [workspace()!.id]; track k) {
         @defer (on immediate) {
-          <hmx-board [workspaceId]="k" [claude]="offered().includes('claude')" (addClaude)="openSettingsAt('agents')" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [agentLimits]="agentLimits()" [attr.inert]="overview.visible() || settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (newTicket)="newTicket()" />
+          <hmx-board [workspaceId]="k" [claude]="offered().includes('claude')" (addClaude)="openSettingsAt('agents')" [workspaceName]="home()!.name" [machines]="boardMachines()" (machine)="showBoardOf($event)" [agentSince]="agentSince()" [agentLimits]="agentLimits()" [attr.inert]="overview.visible() || settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (newTicket)="newTicket()" />
         }
       }
     }
