@@ -50,6 +50,8 @@ impl Origin {
 const ANSWER_IN_FINAL: &str = "Answer briefly in your final message; it is sent back.";
 
 /// The instruction for question `n` when it joins a turn already running.
+/// The chat strips it, and [`ANSWER_IN_FINAL`], by their words: `ASK_TAIL` in
+/// `transcript-view.ts`.
 fn answer_with_tool(n: u64) -> String {
     format!("This arrived while you work. Answer it with reply_agent (question {n}), giving only your answer, then carry on with your own work: your final message is not sent to it.")
 }

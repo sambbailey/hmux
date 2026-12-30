@@ -317,7 +317,10 @@ impl AcpRuntime {
     pub(super) fn can_take_question(&self, agent_id: &str, tab: &Tab) -> bool {
         Self::can_queue_ahead(tab)
             && self.run_on(agent_id).is_none()
-            && self.with_info(agent_id, |i| i.replies) == Some(true)
+            && lock(&self.0.core.store)
+                .agent(&AgentId(agent_id.to_string()))
+                .and_then(|a| a.acp.as_ref())
+                .is_some_and(|i| i.replies)
     }
 
     /// Question `n` is about to be written into the running turn as `request`.
@@ -389,14 +392,11 @@ impl AcpRuntime {
             self.drop_asked(agent_id, tab, "it was stopped before it finished");
             return false;
         }
-        let again: Vec<u64> = self
-            .with_info(agent_id, |i| {
-                i.asked
-                    .iter()
-                    .filter(|a| a.again)
-                    .map(|a| a.question)
-                    .collect()
-            })
+        let again: Vec<u64> = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref())
+            .map(|i| i.asked.iter().filter(|a| a.again).map(|a| a.question))
+            .map(Iterator::collect)
             .unwrap_or_default();
         let mut open = Vec::new();
         for n in std::mem::take(&mut tab.asked) {
