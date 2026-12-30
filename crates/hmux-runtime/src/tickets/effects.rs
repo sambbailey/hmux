@@ -866,7 +866,10 @@ impl TicketEngine {
         };
         let what = live_checks::turn_name(&label, project);
         let slot = checks::slot(&what, || {
-            let holder = full_run::holder(&checks::lock_path())
+            // With more slots than one it would be a guess.
+            let holder = (checks::full_run_limit() == 1)
+                .then(|| full_run::holder(&checks::lock_path()))
+                .flatten()
                 .and_then(|(_, what)| live_checks::holder_name(&what, &label, project, folder_of));
             show(ChecksState::Waiting, holder);
             self.at_checks(project, id, run.id)
