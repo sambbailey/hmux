@@ -14,6 +14,7 @@
     app_install_id: () => ({ id: 'proof-install', name: 'proof' }),
     remotes_list: () => [],
     remote_status: () => ({}),
+    voice_status: () => ({ supported: false }),
     'plugin:dialog|open': () => proof.folder,
     'plugin:event|listen': () => next++,
     'plugin:event|unlisten': () => null,

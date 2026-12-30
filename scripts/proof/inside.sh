@@ -20,7 +20,7 @@ status=0
 for run in 1 2; do
   echo
   echo "== run $run of 2"
-  node scripts/proof/proof.mjs /tmp/proof-out/run$run || status=1
+  node --disable-warning=ExperimentalWarning scripts/proof/proof.mjs "/tmp/proof-out/run$run" || status=1
 done
 [ "$status" = 0 ] && echo "proof: all four checks passed twice" || echo "proof: FAILED"
 exit "$status"

@@ -16,5 +16,6 @@ RUN set -eux; cd /opt/proof; \
     npx playwright install --only-shell chromium; \
     apt-get install -y --no-install-recommends iproute2 procps; \
     rm -rf /var/lib/apt/lists/*; \
+    rm -rf /home/ci/.npm; \
     chmod -R a+rX /opt/proof
 USER ci
