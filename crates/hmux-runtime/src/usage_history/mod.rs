@@ -185,6 +185,7 @@ mod tests {
             }),
             observed_ms: t,
             source: UsageSource::Statusline,
+            no_session: false,
         }
     }
 

@@ -148,6 +148,7 @@ mod tests {
             }),
             observed_ms: ms,
             source: usage::UsageSource::default(),
+            no_session: false,
         }
     }
 

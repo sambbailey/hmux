@@ -4053,6 +4053,7 @@ mod tests {
                 }),
                 observed_ms: t,
                 source: UsageSource::Statusline,
+                no_session: false,
             }
         }
 
@@ -4161,6 +4162,7 @@ mod tests {
                     seven_day: win(seven),
                     observed_ms: t,
                     source: UsageSource::ClaudeCode,
+                    no_session: false,
                 }
             };
             let dir = tempfile::tempdir().unwrap();

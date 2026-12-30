@@ -111,6 +111,7 @@ mod tests {
             seven_day: win(seven),
             observed_ms: T0,
             source: UsageSource::Statusline,
+            no_session: false,
         }
     }
 

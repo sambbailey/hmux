@@ -2491,6 +2491,7 @@ mod tests {
             seven_day: None,
             observed_ms: ms,
             source: hmux_core::usage::UsageSource::default(),
+            no_session: false,
         }
     }
 
@@ -2514,6 +2515,7 @@ mod tests {
                 }),
                 observed_ms: now - k * 3_600_000,
                 source: Default::default(),
+                no_session: false,
             };
             handle_usage(&f.state, usage, sink);
         }
@@ -2633,6 +2635,7 @@ mod tests {
                 seven_day: w(75.0),
                 observed_ms: 1,
                 source: hmux_core::usage::UsageSource::default(),
+                no_session: false,
             },
             &mut sink,
         );
@@ -2644,6 +2647,7 @@ mod tests {
                 seven_day: w(76.0),
                 observed_ms: 2,
                 source: hmux_core::usage::UsageSource::default(),
+                no_session: false,
             },
             &mut sink,
         );

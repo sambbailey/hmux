@@ -2303,6 +2303,7 @@ mod tests {
             seven_day: None,
             observed_ms: 5,
             source,
+            no_session: false,
         };
         let v = serde_json::to_value(UsageDto::from(&mk(UsageSource::ClaudeCode))).unwrap();
         assert_eq!(v["source"], "claude_code");
