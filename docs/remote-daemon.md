@@ -225,6 +225,8 @@ once. It only works with the iPhone app signed by your own Apple account.
    app: `/Applications/hmux.app/Contents/MacOS/hmux-daemon`.
 3. **Settings → Notifications → iPhone → Send test**.
 
+To put the app on TestFlight: [testflight.md](testflight.md).
+
 The key is kept in hmux's data folder in a file only your account can read.
 Whoever has it can send alerts to your apps: keep the download safe, and revoke
 the key on the same page if it gets out.

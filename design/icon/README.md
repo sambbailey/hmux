@@ -16,6 +16,7 @@ and a soft drop shadow. There's no text.
 | File | What |
 | --- | --- |
 | `hmux.svg` → `hmux-1024.png` | App icon source. |
+| `hmux-ios.svg` → `hmux-ios-1024.png` | iPhone app icon: the same, with the bezel out to the edge. Square and without alpha, because iOS rounds the corners. |
 | `tray.svg` | Menu bar template glyph (black on transparent, 18pt): the `>_` prompt. |
 
 The previous "Agmen" icons (the A monogram and its concepts) are in git history.
@@ -52,6 +53,14 @@ The tray loads `tray@2x.png` through `tauri::include_image!` with
 `icon_as_template(true)` (see `src-tauri/src/lifecycle.rs`). AppKit scales the
 image to the menu bar height and tints it for light and dark bars. The
 needs-you count still appears as the tray title next to the glyph.
+
+## iPhone icon
+
+Render `hmux-ios.svg` at 1024 with the Chrome command above (leave out
+`--default-background-color`: the App Store refuses an icon with alpha), then
+resize it with `sips` to each size in
+`phone/gen/apple/Assets.xcassets/AppIcon.appiconset/Contents.json`.
+Options considered: `docs/design/iphone-icon-mock.html`.
 
 ## hmux Dev icon
 
