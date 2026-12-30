@@ -1834,6 +1834,34 @@ fn approve_reruns_checks_and_failure_sends_back() {
     assert_eq!(state(&e, 1).state, TicketState::Done);
 }
 
+fn checked_sha(e: &Env, run: i64) -> Option<String> {
+    e.eng.with_db(|db| db.checked_sha(run)).unwrap()
+}
+
+#[test]
+fn a_passed_check_records_its_commit() {
+    let Some(e) = started(json!({"check_command": "true"})) else {
+        return;
+    };
+    to_review(&e, 1, "b.txt", "b\n");
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    let head = git::rev(&run.worktree_path, "HEAD").unwrap();
+    assert_eq!(checked_sha(&e, run.id), Some(head));
+}
+
+#[test]
+fn a_failed_check_records_nothing() {
+    let Some(e) = started(json!({"check_command": "false"})) else {
+        return;
+    };
+    work(&e, 1, "b.txt", "b\n");
+    e.eng.input(P, 1, submit()).unwrap();
+    e.eng.idle();
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    assert_eq!(e.eng.detail(P, 1).unwrap().checks.len(), 1);
+    assert_eq!(checked_sha(&e, run.id), None);
+}
+
 #[test]
 fn reviewed_sha_set_on_send_back() {
     let Some(e) = env(json!({})) else { return };
@@ -6245,4 +6273,139 @@ fn checks_get_the_boards_base_branch() {
     e.eng.create(P, nt("x", false)).unwrap();
     e.eng.idle();
     to_review(&e, 1, "b.txt", "b\n");
+}
+
+// ---- T-46: a moved base is rechecked only when it could matter ----
+
+/// A ticket in Review on a repo whose `.hmux/recheck-needed` runs `script`,
+/// with checks that always pass. Returns the run id.
+fn recheck_board(script: Option<&str>, rerun: &str) -> Option<(Env, i64)> {
+    let e = env(json!({"check_command": "true", "rerun_checks_before_merge": rerun}))?;
+    if let Some(script) = script {
+        use std::os::unix::fs::PermissionsExt;
+        let path = e.repo_path.join(".hmux/recheck-needed");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        run_git(&e.repo_path, &["add", "."]);
+        run_git(&e.repo_path, &["commit", "-q", "-m", "recheck script"]);
+    }
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap().id;
+    Some((e, run))
+}
+
+fn move_base(e: &Env) {
+    std::fs::write(e.repo_path.join("base.txt"), "base\n").unwrap();
+    run_git(&e.repo_path, &["add", "base.txt"]);
+    run_git(&e.repo_path, &["commit", "-q", "-m", "base side"]);
+}
+
+fn approve_to_done(e: &Env) {
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(e, 1).state, TicketState::Done);
+}
+
+fn check_count(e: &Env, run: i64) -> usize {
+    e.eng.with_db(|db| db.checks(run)).unwrap().len()
+}
+
+fn skip_reasons(e: &Env) -> Vec<String> {
+    e.eng
+        .detail(P, 1)
+        .unwrap()
+        .events
+        .iter()
+        .filter(|ev| ev.kind == "checks_skipped")
+        .map(|ev| {
+            ev.payload["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn a_harmless_base_move_skips_the_recheck() {
+    let Some((e, run)) = recheck_board(Some("echo 'skip: docs only'"), "when_base_moved") else {
+        return;
+    };
+    move_base(&e);
+    approve_to_done(&e);
+    assert_eq!(check_count(&e, run), 1);
+    assert_eq!(skip_reasons(&e), ["docs only"]);
+}
+
+#[test]
+fn a_base_move_that_matters_rechecks() {
+    let Some((e, run)) = recheck_board(Some("echo 'run: x'"), "when_base_moved") else {
+        return;
+    };
+    move_base(&e);
+    approve_to_done(&e);
+    assert_eq!(check_count(&e, run), 2);
+    assert!(skip_reasons(&e).is_empty());
+}
+
+#[test]
+fn a_recheck_script_that_fails_or_is_missing_rechecks() {
+    for script in [Some("echo 'skip: x'; exit 1"), None] {
+        let Some((e, run)) = recheck_board(script, "when_base_moved") else {
+            return;
+        };
+        move_base(&e);
+        approve_to_done(&e);
+        assert_eq!(check_count(&e, run), 2, "{script:?}");
+    }
+}
+
+#[test]
+fn an_unmoved_base_is_not_rechecked() {
+    let Some((e, run)) = recheck_board(Some("echo 'run: x'"), "when_base_moved") else {
+        return;
+    };
+    approve_to_done(&e);
+    assert_eq!(check_count(&e, run), 1);
+    assert!(skip_reasons(&e).is_empty());
+}
+
+#[test]
+fn a_base_merged_in_before_submit_is_not_rechecked() {
+    let Some(e) = started(json!({"check_command": "true"})) else {
+        return;
+    };
+    move_base(&e);
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    run_git(&run.worktree_path, &["merge", "-q", "--no-edit", "main"]);
+    to_review(&e, 1, "b.txt", "b\n");
+    approve_to_done(&e);
+    assert_eq!(check_count(&e, run.id), 1);
+}
+
+#[test]
+fn always_rechecks_and_never_does_not() {
+    for (mode, checks) in [("always", 2), ("never", 1)] {
+        let Some((e, run)) = recheck_board(Some("echo 'skip: x'"), mode) else {
+            return;
+        };
+        move_base(&e);
+        approve_to_done(&e);
+        assert_eq!(check_count(&e, run), checks, "{mode}");
+        assert!(skip_reasons(&e).is_empty(), "{mode}");
+    }
+}
+
+#[test]
+fn an_unchecked_catch_up_is_rechecked() {
+    let Some((e, run)) = recheck_board(Some("echo 'skip: x'"), "when_base_moved") else {
+        return;
+    };
+    e.eng.with_db(|db| db.clear_checked_sha(run)).unwrap();
+    move_base(&e);
+    approve_to_done(&e);
+    assert_eq!(check_count(&e, run), 2);
 }

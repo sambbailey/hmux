@@ -11,7 +11,7 @@
 # twice. Output and screenshots are copied to target/proof-results/.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-# One full run on the machine at a time.
+# Full runs queue on the machine.
 if [ -z "${HMUX_PROOF_QUEUED:-}" ]; then
   export HMUX_PROOF_QUEUED=1
   exec "$here/../full-run.sh" "$0" "$@"
@@ -66,7 +66,7 @@ status=0
 # No host folder is mounted: the source goes in on stdin, results are copied out.
 # --init reaps the processes the checks kill.
 git archive HEAD | "$engine" run --init -i --name "$name" \
-  -v hmux-proof-target:/cache/target \
+  -v "hmux-proof-target$("$here/../slot-suffix.sh")":/cache/target \
   -v hmux-ci-cargo-registry:/home/ci/.cargo/registry \
   -v hmux-ci-cargo-git:/home/ci/.cargo/git \
   -e CARGO_BUILD_JOBS="${HMUX_CI_JOBS:-3}" \

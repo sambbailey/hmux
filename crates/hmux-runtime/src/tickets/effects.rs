@@ -866,7 +866,10 @@ impl TicketEngine {
         };
         let what = live_checks::turn_name(&label, project);
         let slot = checks::slot(&what, || {
-            let holder = full_run::holder(&checks::lock_path())
+            // With more slots than one it would be a guess.
+            let holder = (checks::full_run_limit() == 1)
+                .then(|| full_run::holder(&checks::lock_path()))
+                .flatten()
                 .and_then(|(_, what)| live_checks::holder_name(&what, &label, project, folder_of));
             show(ChecksState::Waiting, holder);
             self.at_checks(project, id, run.id)
@@ -889,6 +892,7 @@ impl TicketEngine {
         };
         let cwd = self.run_cwd(project, run);
         let started_ms = self.host().now_ms();
+        let head = super::git::rev(&cwd, "HEAD").ok();
         let out = checks::run_in(
             Some(&turn),
             cfg.base_branch.as_deref(),
@@ -917,6 +921,12 @@ impl TicketEngine {
             ended_ms: self.host().now_ms(),
         };
         self.with_db(|db| db.add_check(&rec))?;
+        // A commit made while they ran means neither one was checked.
+        if let Some(head) = head.filter(|_| passed) {
+            if super::git::rev(&cwd, "HEAD").is_ok_and(|now| now == head) {
+                self.with_db(|db| db.set_checked_sha(run.id, &head))?;
+            }
+        }
         Ok(Some((passed, tail, shown)))
     }
 

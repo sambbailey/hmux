@@ -7,8 +7,9 @@ set -eu
 # can be built with them.
 here=$(cd "$(dirname "$0")" && pwd)
 export CARGO_BUILD_JOBS=3
-# The check command's build cache, shared by every worktree.
-export CARGO_TARGET_DIR="${HMUX_CHECKS_TARGET:-$HOME/Library/Caches/hmux-checks/target}"
+# The check command's build cache, shared by every worktree; the full-run slot's
+# own, as runs at the same time never share one.
+export CARGO_TARGET_DIR="${HMUX_CHECKS_TARGET:-$HOME/Library/Caches/hmux-checks/target}$(sh "$here/../slot-suffix.sh")"
 
 # The cache may hold another worktree's build, which cargo would reuse.
 sh "$here/../touch-sources.sh"

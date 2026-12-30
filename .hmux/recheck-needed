@@ -1,0 +1,6 @@
+#!/bin/sh
+# Called by the hmux ticket board before a merge, in the ticket's worktree after
+# the base was merged into it: `recheck-needed <checked sha> <base sha>`.
+# Exit 0 with a last line `skip: <reason>` merges without running the checks
+# again; anything else runs them.
+exec "$(git rev-parse --show-toplevel)/scripts/check-sides.sh" --recheck "$@"
