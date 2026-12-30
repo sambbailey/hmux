@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>T-55 · Waiting for checks, running checks (options)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark) and docs/design mocks (light). */
+.dark{--pane-bg:#0a0a0b;--sidebar-bg:#0f0f11;--surface:#141417;--hairline:#1c1c20;--border:#232328;--text:#ededef;--text-2:#a1a1a8;--text-3:#7c7c85;--selected:#1a1a1e;--st-running:#ededef;--brand-claude:#c96f50;color-scheme:dark}
+.light{--pane-bg:#fff;--sidebar-bg:#f7f7f8;--surface:#fff;--hairline:#ececef;--border:#e2e2e6;--text:#1b1b1f;--text-2:#4d4d55;--text-3:#66666e;--selected:#ececef;--st-running:#1b1b1f;--brand-claude:#b85c3e;color-scheme:light}
+*{box-sizing:border-box}body{margin:0;background:var(--pane-bg);color:var(--text);font:13px/1.45 'Geist Sans',Geist,sans-serif}
+.page{padding:28px 32px 48px;max-width:1240px}h1{font-size:15px;font-weight:600;margin:0 0 4px}h2{font-size:13px;font-weight:600;margin:30px 0 2px}
+.cap{color:var(--text-3);font-size:12px;margin:0 0 10px;max-width:100ch}.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:14px}
+.mono{font-family:'Geist Mono',monospace;font-variant-numeric:tabular-nums}
+.frame{display:grid;grid-template-columns:240px minmax(0,1fr);border:1px solid var(--hairline);border-radius:12px;overflow:hidden;background:var(--pane-bg);color:var(--text)}
+.side{background:var(--sidebar-bg);padding:8px;border-right:1px solid var(--hairline)}.hd{font-size:12px;color:var(--text-3);height:28px;padding:4px 12px}
+.row{--cut:var(--sidebar-bg);display:flex;align-items:center;gap:8px;height:32px;padding:0 10px 0 12px;border-radius:8px;color:var(--text-2)}.row.sel{--cut:var(--selected);background:var(--selected);color:var(--text)}
+.nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tid{color:var(--text-3);font-size:11.5px;margin-right:6px}.t{flex:none;font-size:11px;color:var(--text-3)}
+.k{position:relative;flex:none;width:14px;height:14px;color:var(--brand-claude)}.k svg{display:block}
+.d{flex:none;width:6px;height:6px;border-radius:50%;background:var(--st-running)}.k .d{position:absolute;right:-3px;bottom:-3px;box-shadow:0 0 0 2px var(--cut)}
+.d.work{background:var(--brand-claude);animation:th 1.6s ease-in-out infinite}.d.run{animation:pu 1.8s ease-in-out infinite}
+.d.wait{width:7px;height:7px;border:1.5px solid var(--text-3);background:var(--cut,transparent)}
+@keyframes th{50%{opacity:.4;transform:scale(.7)}}@keyframes pu{50%{opacity:.3}}@media(prefers-reduced-motion:reduce){.d{animation:none!important}}
+.main{min-width:0;padding:0 14px 14px}.sl{font-size:12px;color:var(--text-3);min-height:34px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden}.sl .mono{font-size:11px}
+.card{display:flex;flex-direction:column;gap:5px;margin-top:8px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:12px}
+.card b{font-size:13px;font-weight:600}.r{display:flex;align-items:center;gap:7px;color:var(--text-3);min-width:0}.r .nm{flex:0 1 auto}.r .e{margin-left:auto;flex:none;font-size:11px}
+</style></head><body class="dark"><div class="page">
+<h1>T-55 · Waiting for checks, running checks</h1>
+<p class="cap"><b>Picked: option C.</b> In every option T-55 waits, T-54 runs its checks and T-56's agent is at work. Both agents have ended their turn. Selected tab: T-55; under it the status line of T-54's tab, then both cards. The words are the same in all three; the ticket page's bar uses them too. When the holder is not known, “· after T-54” is left out. Dark, then light. Narrow the window to see it stacked.</p>
+<div id="o"></div></div><script>
+const S='<svg width="14" height="14" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M5 5l14 14M19 5 5 19" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>';
+const row=(id,n,d,t,s)=>`<div class="row${s?' sel':''}"><span class="k">${S}<span class="d ${d}"></span></span><span class="nm"><span class="tid mono">${id}</span>${n}</span><span class="t mono">${t}</span></div>`;
+const card=(id,n,d,l,t)=>`<div class="card"><b>${n}</b><div class="r"><span style="color:var(--text-2)">Claude</span><span class="e mono">${id}</span></div><div class="r"><span class="d ${d}"></span><span class="nm">${l}</span><span class="e mono">${t}</span></div></div>`;
+const O=[
+['A · Words only','Dots stay as for a working agent. The sidebar shows a time and nothing else; the words are in its tooltip.','work','work','run','run','2:10','3:05'],
+['B · Words and dot','Waiting has the still, hollow dot already used for the usage limit. Running checks has a plain pulsing dot; orange stays for an agent at work.','wait','run','wait','run','2:10','3:05'],
+['C · Words, dot and a word in the sidebar (recommended)','As B, and the sidebar says which it is before the time, as it already does for “quiet 9m”.','wait','run','wait','run','queued 2:10','checks 3:05']];
+const f=(o,th)=>`<div class="frame ${th}"><div class="side"><div class="hd">Tickets</div>${row('T-55','Say when checks wait',o[2],o[6],1)}${row('T-54','Remote files',o[3],o[7])}${row('T-56','Schedules','work','12:41')}</div>
+<div class="main"><div class="sl">Waiting to run checks · after T-54 <span class="mono">· 2:10</span></div><div class="sl">Running checks <span class="mono">· 3:05</span></div>
+${card('T-55','Say when checks wait',o[4],'Waiting to run checks · after T-54','2:10')}${card('T-54','Remote files',o[5],'Running checks','3:05')}</div></div>`;
+document.getElementById('o').innerHTML=O.map(o=>`<h2>${o[0]}</h2><p class="cap">${o[1]}</p><div class="pair">${f(o,'dark')}${f(o,'light')}</div>`).join('');
+</script></body></html>
