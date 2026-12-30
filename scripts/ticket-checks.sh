@@ -26,6 +26,8 @@ export CARGO_TARGET_DIR="${HMUX_CHECKS_TARGET:-$HOME/Library/Caches/hmux-checks/
 
 step() { printf '\n== %s\n' "$*"; "$@"; }
 
+# The cache may hold another worktree's build, which cargo would reuse.
+step scripts/touch-sources.sh
 step cargo fmt --all -- --check
 step cargo clippy --workspace --all-targets -- -D warnings
 
