@@ -80,6 +80,7 @@ pub enum HostCall {
     },
     /// How many confirms were pending.
     ConfirmsChanged(usize),
+    AgentsChanged,
     NeedsYou {
         agent: String,
         on: bool,
@@ -515,6 +516,10 @@ impl TicketHost for FakeHost {
 
     fn board_changed(&self, _project: &str) {
         self.rec(HostCall::BoardChanged);
+    }
+
+    fn agents_changed(&self) {
+        self.rec(HostCall::AgentsChanged);
     }
 
     fn set_model(&self, agent_id: &str, model: &str) -> anyhow::Result<()> {

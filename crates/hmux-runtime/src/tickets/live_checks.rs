@@ -1,9 +1,12 @@
 //! The checks now waiting for their turn or running. Kept in memory only:
 //! after a restart `reconcile` submits them again, or blocks the ticket.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Serialize;
+
+use super::engine::{lock, TicketEngine};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -77,6 +80,94 @@ pub fn holder_name(
     // `hmux full-run` writes `<command> in <folder>`.
     let (_, dir) = what.rsplit_once(" in /")?;
     folder_name(dir)
+}
+
+/// One check now waiting or running.
+#[derive(Debug, Clone)]
+pub(super) struct Entry {
+    pub(super) project: String,
+    pub(super) ticket: u32,
+    pub(super) run: i64,
+    pub(super) agent: String,
+    pub(super) checks: ChecksDto,
+}
+
+/// The checks of this engine, oldest first. An old check can still be running
+/// after its ticket was submitted again, so each has its own number.
+#[derive(Debug, Default)]
+pub(super) struct Registry {
+    next: u64,
+    map: BTreeMap<u64, Entry>,
+}
+
+/// A check in the registry; removed on drop.
+pub(super) struct LiveCheck {
+    eng: TicketEngine,
+    key: u64,
+}
+
+impl TicketEngine {
+    fn checks_changed(&self, project: &str) {
+        self.host().board_changed(project);
+        self.host().agents_changed();
+    }
+
+    pub(super) fn add_check_entry(&self, entry: Entry) -> LiveCheck {
+        let project = entry.project.clone();
+        let key = {
+            let mut live = lock(&self.inner.live_checks);
+            live.next += 1;
+            let key = live.next;
+            live.map.insert(key, entry);
+            key
+        };
+        self.checks_changed(&project);
+        LiveCheck {
+            eng: self.clone(),
+            key,
+        }
+    }
+
+    /// The checks of one ticket, or of all, without the database locked.
+    pub(super) fn check_entries(&self, ticket: Option<(&str, u32)>) -> Vec<Entry> {
+        lock(&self.inner.live_checks)
+            .map
+            .values()
+            .filter(|e| ticket.is_none_or(|(p, id)| e.project == p && e.ticket == id))
+            .cloned()
+            .collect()
+    }
+}
+
+impl LiveCheck {
+    /// Show `checks` from here on. Says so only when the words change: a new
+    /// holder keeps the time the wait began.
+    pub(super) fn set(&self, mut checks: ChecksDto) {
+        let project = {
+            let mut live = lock(&self.eng.inner.live_checks);
+            let Some(e) = live.map.get_mut(&self.key) else {
+                return;
+            };
+            if e.checks.state == checks.state {
+                if e.checks.holder == checks.holder {
+                    return;
+                }
+                checks.since_ms = e.checks.since_ms;
+            }
+            e.checks = checks;
+            e.project.clone()
+        };
+        self.eng.checks_changed(&project);
+    }
+}
+
+impl Drop for LiveCheck {
+    fn drop(&mut self) {
+        let gone = lock(&self.eng.inner.live_checks).map.remove(&self.key);
+        if let Some(e) = gone {
+            self.eng.checks_changed(&e.project);
+        }
+    }
 }
 
 #[cfg(test)]

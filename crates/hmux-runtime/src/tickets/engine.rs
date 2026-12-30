@@ -21,6 +21,7 @@ use super::config::{self, AgentTicketMode, BoardConfig, PermissionMode};
 use super::confirm::Confirms;
 use super::db::Db;
 use super::host::TicketHost;
+use super::live_checks::{self, ChecksDto, ChecksState};
 use super::machine::{self, block_kind, Input, BLOCK_ASK, BLOCK_ERROR};
 use super::stops::{self, EndedBy, StopKind};
 use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
@@ -96,8 +97,8 @@ pub(super) struct Inner {
     pub(super) trigger_zone: Mutex<Option<TimeZone>>,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
-    /// Tickets (project, id) waiting their turn to run checks.
-    pub(super) queued: Mutex<HashSet<(String, u32)>>,
+    /// The checks now waiting for their turn or running.
+    pub(super) live_checks: Mutex<live_checks::Registry>,
     /// What each ticket's planner last read of its text, so it never writes
     /// over words of the owner's it has not seen. Lost on restart: the planner
     /// is then shown the text again before its next edit.
@@ -231,7 +232,7 @@ impl TicketEngine {
                 limit_seen: AtomicBool::new(false),
                 trigger_zone: Mutex::new(None),
                 plan_open: Mutex::new(()),
-                queued: Default::default(),
+                live_checks: Default::default(),
                 plan_seen: Mutex::new(HashMap::new()),
                 resetting: Mutex::new(HashSet::new()),
                 rsched: Mutex::new(()),
@@ -1476,7 +1477,27 @@ impl TicketEngine {
 
     /// The ticket's checks are waiting for another ticket's to finish.
     pub fn checks_queued(&self, project: &str, id: u32) -> bool {
-        lock(&self.inner.queued).contains(&(project.to_string(), id))
+        self.checks_of(project, id)
+            .is_some_and(|c| c.state == ChecksState::Waiting)
+    }
+
+    /// Where the ticket's checks stand, while it is at them.
+    pub fn checks_of(&self, project: &str, id: u32) -> Option<ChecksDto> {
+        self.check_entries(Some((project, id)))
+            .into_iter()
+            .rev()
+            .find(|e| self.at_checks(&e.project, e.ticket, e.run))
+            .map(|e| e.checks)
+    }
+
+    /// The same for every ticket's agent, by agent id.
+    pub fn agent_checks(&self) -> HashMap<String, ChecksDto> {
+        // Oldest first, so the newest check of an agent wins.
+        self.check_entries(None)
+            .into_iter()
+            .filter(|e| self.at_checks(&e.project, e.ticket, e.run))
+            .map(|e| (e.agent, e.checks))
+            .collect()
     }
 
     /// Block until no worker thread is running (test hook).

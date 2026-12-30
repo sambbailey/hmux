@@ -199,6 +199,8 @@ pub trait TicketHost: Send + Sync {
     /// The pending chat confirms changed; `pending` is the full list.
     fn confirms_changed(&self, pending: &[ConfirmRequest]);
     fn board_changed(&self, project: &str);
+    /// Something shown on agents' tabs changed beside their status.
+    fn agents_changed(&self) {}
     /// Mark the tab as needing the user (on) or not (off).
     fn set_needs_you(&self, agent_id: &str, on: bool);
     fn now_ms(&self) -> u64;
@@ -810,6 +812,10 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
     fn board_changed(&self, project: &str) {
         self.app
             .emit("board-changed", json!({ "workspaceId": project }));
+    }
+
+    fn agents_changed(&self) {
+        self.app.emit("workspaces-changed", json!({}));
     }
 
     fn set_needs_you(&self, agent_id: &str, on: bool) {

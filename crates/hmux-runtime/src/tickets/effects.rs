@@ -9,8 +9,8 @@ const MERGE_RETRY: std::time::Duration =
 #[cfg(test)]
 const MERGE_RETRY: std::time::Duration = std::time::Duration::from_millis(20);
 
-use hmux_core::full_run::Slot;
-use std::cell::Cell;
+use hmux_core::full_run::{self, Slot};
+use std::cell::OnceCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,6 +23,7 @@ use super::checks;
 use super::config::{self, BoardConfig};
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
+use super::live_checks::{self, ChecksDto, ChecksState, Entry, LiveCheck};
 use super::machine::{self, Effect, Input};
 use super::machine::{SUB_MERGING, SUB_RUNNING_CHECKS};
 use super::prompt::{self, PromptVars};
@@ -800,7 +801,8 @@ impl TicketEngine {
             .with_db(|db| db.active_run(project, id))?
             .ok_or_else(|| anyhow!("no active run"))?;
         let cfg = snapshot(&run).ok_or_else(|| anyhow!("run config snapshot unreadable"))?;
-        let Some((passed, tail)) = self.check_once(project, &run, &cfg)? else {
+        // Held until the result is applied, so no state is missing in between.
+        let Some((passed, tail, _shown)) = self.check_once(project, &run, &cfg)? else {
             return Ok(());
         };
         let input = if passed {
@@ -811,48 +813,71 @@ impl TicketEngine {
         self.apply(project, id, input).map(|_| ())
     }
 
-    /// Whether `run` still waits for its checks: a stop or reset leaves the queue.
-    fn wants_checks(&self, project: &str, run: &Run) -> bool {
-        let id = run.ticket_id;
+    /// Whether the run is its ticket's live one and the ticket is at its
+    /// checks: a stop or reset leaves the queue.
+    pub(super) fn at_checks(&self, project: &str, id: u32, run_id: i64) -> bool {
         self.with_db(|db| {
             let t = db.ticket(project, id)?;
             let live = db.active_run(project, id)?.map(|r| r.id);
             let sub = t.and_then(|t| t.sub_status);
             let at_checks = matches!(sub.as_deref(), Some(SUB_RUNNING_CHECKS | SUB_MERGING));
-            Ok::<_, anyhow::Error>(at_checks && live == Some(run.id))
+            Ok::<_, anyhow::Error>(at_checks && live == Some(run_id))
         })
         .unwrap_or(false)
     }
 
-    /// This ticket's turn to run checks, waiting for one already running.
-    fn check_turn(&self, project: &str, run: &Run) -> Option<Slot> {
-        let key = (project.to_string(), run.ticket_id);
-        let waiting = Cell::new(false);
-        let what = format!("hmux checks for T-{} of {project}", run.ticket_id);
+    /// This ticket's turn to run checks, waiting for one already running, and
+    /// what the screen shows of it meanwhile.
+    fn check_turn(&self, project: &str, run: &Run) -> Option<(Slot, LiveCheck)> {
+        let id = run.ticket_id;
+        let label = self
+            .with_db(|db| db.ticket(project, id))
+            .ok()
+            .flatten()
+            .map_or_else(|| format!("T-{id}"), |t| t.label());
+        let folder_of = |other: &str| {
+            let dir = self.host().project_dir(other)?;
+            Some(dir.file_name()?.to_string_lossy().into_owned())
+        };
+        let shown = OnceCell::new();
+        let show = |state, holder| {
+            let checks = ChecksDto {
+                state,
+                holder,
+                since_ms: self.host().now_ms(),
+            };
+            let live: &LiveCheck = shown.get_or_init(|| {
+                self.add_check_entry(Entry {
+                    project: project.to_string(),
+                    ticket: id,
+                    run: run.id,
+                    agent: run.agent_id.clone(),
+                    checks: checks.clone(),
+                })
+            });
+            live.set(checks);
+        };
+        let what = live_checks::turn_name(&label, project);
         let slot = checks::slot(&what, || {
-            if !waiting.replace(true) {
-                lock(&self.inner.queued).insert(key.clone());
-                self.host().board_changed(project);
-            }
-            self.wants_checks(project, run)
-        });
-        if waiting.get() {
-            lock(&self.inner.queued).remove(&key);
-            self.host().board_changed(project);
-        }
-        slot
+            let holder = full_run::holder(&checks::lock_path())
+                .and_then(|(_, what)| live_checks::holder_name(&what, &label, project, folder_of));
+            show(ChecksState::Waiting, holder);
+            self.at_checks(project, id, run.id)
+        })?;
+        show(ChecksState::Running, None);
+        Some((slot, shown.into_inner()?))
     }
 
     /// Run the check command once in the run's worktree and record it.
-    /// Returns (passed, output tail for the agent), or `None` when the ticket
-    /// stopped wanting checks while it waited its turn.
+    /// Returns (passed, output tail for the agent, the shown state), or `None`
+    /// when the ticket stopped wanting checks while it waited its turn.
     pub(super) fn check_once(
         &self,
         project: &str,
         run: &Run,
         cfg: &BoardConfig,
-    ) -> Result<Option<(bool, String)>> {
-        let Some(turn) = self.check_turn(project, run) else {
+    ) -> Result<Option<(bool, String, LiveCheck)>> {
+        let Some((turn, shown)) = self.check_turn(project, run) else {
             return Ok(None);
         };
         let cwd = self.run_cwd(project, run);
@@ -883,7 +908,7 @@ impl TicketEngine {
             ended_ms: self.host().now_ms(),
         };
         self.with_db(|db| db.add_check(&rec))?;
-        Ok(Some((passed, tail)))
+        Ok(Some((passed, tail, shown)))
     }
 
     /// Where the agent works: the worktree plus the project's subdir.
