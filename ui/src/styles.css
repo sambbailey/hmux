@@ -1660,3 +1660,24 @@ hmx-backlog-page [data-view='start'] hmx-message-box .box:not(.expanded) textare
 .rows .hmx-ask-option .pick { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
 /* The iPhone: one under another, full width. */
 .hmx-ask-options.stack { display: flex; flex-direction: column; gap: 18px; margin-bottom: 14px; }
+
+/* A mention's chip (hmx-mention), in the message box and in a sent message. 20px high, so its line is as tall as the others. */
+.hmx-mention {
+  display: inline-flex; align-items: center; gap: 6px; height: 20px; max-width: min(260px, 100%); margin: 0 1px; padding: 0 6px;
+  vertical-align: top; position: relative; top: calc((20px * var(--text-scale, 1) - 20px) / 2); box-sizing: border-box;
+  border-radius: 4px; background: var(--wash-5); box-shadow: inset 0 0 0 1px var(--border); color: var(--text);
+  font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); line-height: 20px; white-space: nowrap; cursor: default;
+  --icon-cut: var(--pop-bg);
+}
+.hmx-mention > .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hmx-mention > .ic { position: relative; flex: none; display: grid; place-items: center; width: 14px; height: 14px; }
+.hmx-mention > .ic.none { display: none; }
+.hmx-mention > .ic > button {
+  position: absolute; inset: 0; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--text); opacity: 0; cursor: default;
+}
+.hmx-mention.rm:hover, .hmx-mention.sel { background: var(--hover-strong); }
+.hmx-mention.rm:hover > .ic.none { display: grid; }
+.hmx-mention.rm:hover > .ic > button { opacity: 1; }
+.hmx-mention.rm:hover > .ic > :not(button) { visibility: hidden; }
+.hmx-mention-run { white-space: nowrap; }
