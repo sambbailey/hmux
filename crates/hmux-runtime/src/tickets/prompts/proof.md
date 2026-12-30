@@ -24,7 +24,7 @@ Tests the diff makes weaker:
 3. Call `proof_start`. It builds the ticket's version and starts it, or tells you why it could not.
 
 4. Explore the app and write scripts with `proof_try`: one script per criterion.
-   - A browser script is the body of an async function with `page`, `expect`, `screen`, `reload` and `url`. Use real clicks and typing.
+   - A browser script is the body of an async function with `page`, `expect`, `screen`, `reload` and `url`. The page is already open at `url`. Use real clicks and typing.
    - `expect(ok, what)` is how a script checks. A script that never calls it proves nothing.
    - Check that the result was saved and is still there after `await reload()`.
    - Give each new input or action at least one wrong or empty input.
