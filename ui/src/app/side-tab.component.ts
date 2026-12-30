@@ -108,9 +108,9 @@ export function labelledTab(e: Event): HTMLElement | null {
     }
   `,
   styles: `
-    /* A list may set its tabs in (--tab-in) and part icon and name (--tab-gap). */
+    /* A list may set its tabs in (--tab-in), part icon and name (--tab-gap) and say what fill they lie on (--tab-ground). */
     :host {
-      --icon-cut: var(--sidebar-bg);
+      --icon-cut: var(--tab-ground, var(--sidebar-bg));
       position: relative; flex: none; box-sizing: border-box; min-width: 0; display: flex; align-items: center; gap: var(--tab-gap, 8px);
       min-height: 32px; padding: 0 30px 0 calc(12px + var(--tab-in, 0px)); border-radius: 8px; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1));
       transition: background-color 120ms var(--ease), color 120ms var(--ease);
