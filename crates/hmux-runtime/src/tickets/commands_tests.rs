@@ -259,6 +259,7 @@ fn changes_since_review_uses_reviewed_sha() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
     };
     let rid = eng.with_db(|db| db.insert_run(&run)).unwrap();
     run.id = rid;
@@ -330,6 +331,7 @@ fn commits_list_and_commit_changes() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
 
@@ -771,6 +773,7 @@ fn moved_base_does_not_inflate_diff_or_stats() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
     eng.with_db(|db| {
@@ -831,6 +834,7 @@ fn run_for(ticket_id: u32, branch: &str, base_sha: &str, config: &str, wt: &Path
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
     }
 }
 
@@ -1007,6 +1011,7 @@ fn ticket_dto_carries_review_round_and_cap() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
     };
     let d = ticket_dto(&t, Some(&run), false, None);
     assert_eq!((d.review_round, d.review_max_rounds), (2, 3));
@@ -1036,6 +1041,7 @@ fn review_queue_position_counts_only_runs_without_a_reviewer() {
         conflict_attempts: 0,
         submitted_sha: None,
         recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
     };
     let runs = vec![run(1, Some("r")), run(2, None), run(3, None)];
     assert_eq!(review_queue_position(&runs, 1), None);

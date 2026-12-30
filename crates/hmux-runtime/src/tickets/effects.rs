@@ -676,6 +676,7 @@ impl TicketEngine {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            level_scale: hmux_core::must_ask::LEVEL_SCALE,
         };
         // The ticket may have been reset (or otherwise moved) while we were
         // busy. Check and insert under one lock so a reset either sees the run

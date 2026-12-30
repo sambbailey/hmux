@@ -1523,6 +1523,7 @@ mod tests {
             conflict_attempts: 0,
             submitted_sha: None,
             recoveries: Default::default(),
+            level_scale: hmux_core::must_ask::LEVEL_SCALE,
         }
     }
 
