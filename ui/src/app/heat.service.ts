@@ -1,7 +1,7 @@
 import { Injectable, signal } from '@angular/core';
 import type { AgentDto, Heat, HeatDto } from './api.service';
 import { formatDuration } from './elapsed';
-import { effectiveKind, limitWaitMs } from './status';
+import { effectiveKind, limitWaitMs, checksOf } from './status';
 
 interface Entry {
   /** Null: ended, kept so an older fetch does not bring it back. */
@@ -45,7 +45,7 @@ export class HeatService {
 
   /** The heat a tab shows: only while it runs, and never a teammate's or reviewer's. */
   tabHeat(a: AgentDto): Heat | null {
-    if (a.status !== 'running' || limitWaitMs(a) !== null || effectiveKind(a) === 'shell' || a.parentId || a.reviewOf) return null;
+    if (a.status !== 'running' || checksOf(a) || limitWaitMs(a) !== null || effectiveKind(a) === 'shell' || a.parentId || a.reviewOf) return null;
     return this.heat(a.id);
   }
 
