@@ -892,7 +892,11 @@ pub fn ticket_reorder(eng: &TicketEngine, project: &str, ids: &[u32]) -> Result<
 ///
 /// A full board leaves the ticket in Backlog (queued) and returns the message
 /// to show; the scheduler starts it when a slot frees. Proposed/wait flags are
-/// cleared either way so the scheduler will pick it up.
+/// cleared on `Started` and `Queued` so the scheduler will pick it up.
+///
+/// `Held` (the epic is not running) changes nothing, except that a parked
+/// sub-task with an approved plan is un-parked: plan approval starts it through
+/// here, and it must be able to start with its epic. Its wait stays.
 pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<StartOutcome> {
     // A planned ticket starts through plan approval, which records it first.
     if let Some(t) = eng.with_db(|db| db.ticket(project, id))? {
@@ -911,6 +915,22 @@ pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<StartO
         Ok::<_, anyhow::Error>((t, db.auto_plan(project, id)?))
     })?;
     let outcome = eng.start_if_free(project, id)?;
+    if matches!(outcome, StartOutcome::Held(_)) {
+        if let (Some(t), _) = before {
+            if t.proposed && t.plan_approved_ms.is_some() {
+                let now = eng.host().now_ms();
+                eng.with_db(|db| {
+                    db.transition(project, id, |t| {
+                        t.proposed = false;
+                        t.updated_ms = now;
+                        Ok(vec![])
+                    })
+                })?;
+                eng.after(project);
+            }
+        }
+        return Ok(outcome);
+    }
     // Started by hand: the ticket needs no plan any more, so it can wait for
     // a slot without the scheduler refusing it.
     if let (Some(t), plan) = before {

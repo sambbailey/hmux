@@ -3286,6 +3286,55 @@ fn subtasks_wait_for_epic_in_progress() {
 }
 
 #[test]
+fn refused_start_on_a_waiting_subtask_changes_nothing() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("A", 1)).unwrap();
+    let mut b = nsub("B", 1);
+    b.starts_after = Some(2);
+    e.eng.create(P, b).unwrap();
+    e.eng.idle();
+    let before = state(&e, 3);
+    let events = e.eng.detail(P, 3).unwrap().events;
+
+    let out = crate::tickets::commands::ticket_start(&e.eng, P, 3).unwrap();
+    e.eng.idle();
+    assert_eq!(
+        out,
+        StartOutcome::Held("Waiting for the epic to start".into())
+    );
+    let after = state(&e, 3);
+    assert_eq!(after.starts_after, before.starts_after);
+    assert_eq!(after.proposed, before.proposed);
+    assert_eq!(after.updated_ms, before.updated_ms);
+    assert_eq!(after.state, before.state);
+    assert_eq!(e.eng.detail(P, 3).unwrap().events, events);
+
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    assert_eq!(state(&e, 3).state, TicketState::Backlog);
+    assert_eq!(state(&e, 3).starts_after, Some(2));
+}
+
+#[test]
+fn refused_start_keeps_a_parked_subtask_parked() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    let mut a = nsub("A", 1);
+    a.proposed = true;
+    e.eng.create(P, a).unwrap();
+    e.eng.idle();
+    crate::tickets::commands::ticket_start(&e.eng, P, 2).unwrap();
+    e.eng.idle();
+    assert!(state(&e, 2).proposed);
+}
+
+#[test]
 fn subtask_worktree_cut_from_epic_branch() {
     let Some(e) = env(json!({"max_concurrent": 3})) else {
         return;
