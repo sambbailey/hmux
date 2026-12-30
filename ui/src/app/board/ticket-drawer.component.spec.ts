@@ -646,4 +646,26 @@ describe('eventLine for Proof', () => {
     expect(line('proof_failed', { error: 'e' })).toEqual({ label: 'Proof couldn’t run', detail: 'e' });
     expect(line('approve', { without_proof: true }).label).toBe('Approved without proof');
   });
+
+  it('puts all but Start in the more group', async () => {
+    const texts = (el: HTMLElement) => [...el.querySelectorAll('hmx-ticket-bar .items button')].map((b) => b.textContent!.trim());
+    const running = await setup(ticket());
+    expect(texts(running.el)).toEqual(['Copy debug report', 'Reset', 'Delete']);
+    TestBed.resetTestingModule();
+    const { el } = await setup(ticket({ state: 'backlog', proposed: true, agentId: null, branch: null }));
+    expect(texts(el)).toEqual(['Mark ready', 'Edit', 'Delete']);
+    expect(btn(el, 'Start')!.closest('.acts')).not.toBeNull();
+    expect(btn(el, 'Start')!.closest('.items')).toBeNull();
+  });
+
+  it('leads the details with the title for a narrow page', async () => {
+    const { el, f } = await setup(ticket());
+    const title = el.querySelector('.page .rail > .rtitle')!;
+    expect(title.textContent).toBe('Fix it');
+    expect(el.querySelector('.rail')!.firstElementChild).toBe(title);
+    btn(el, 'Delete')!.click();
+    f.detectChanges();
+    expect(el.querySelector('hmx-confirm-dialog')).not.toBeNull();
+    expect(el.querySelector('.page hmx-confirm-dialog')).toBeNull();
+  });
 });
