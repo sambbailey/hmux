@@ -429,14 +429,11 @@ mod tests {
 
     /// An adapter that echoes every stdin line.
     fn echo_spec(dir: &Path) -> LaunchSpec {
-        use std::os::unix::fs::PermissionsExt;
         let p = dir.join("echo-adapter.sh");
-        std::fs::write(
+        hmux_test_util::write_executable(
             &p,
             "#!/bin/sh\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; done\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         LaunchSpec {
             program: p,
             args: vec![],
@@ -537,10 +534,8 @@ mod tests {
     #[test]
     fn adapter_gets_exactly_the_spec_env_and_the_env_file_is_consumed() {
         let Some(f) = fx() else { return };
-        use std::os::unix::fs::PermissionsExt;
         let p = f.dir.path().join("env-adapter.sh");
-        std::fs::write(&p, "#!/bin/sh\nprintf 'VAR=%s\\nTMUX=%s\\nTERM_PROGRAM=%s\\nPANE=%s\\nEND\\n' \"$HMUX_TEST_VAR\" \"${TMUX-unset}\" \"${TERM_PROGRAM-unset}\" \"${TMUX_PANE-unset}\"\nexec cat\n").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hmux_test_util::write_executable(&p, "#!/bin/sh\nprintf 'VAR=%s\\nTMUX=%s\\nTERM_PROGRAM=%s\\nPANE=%s\\nEND\\n' \"$HMUX_TEST_VAR\" \"${TMUX-unset}\" \"${TERM_PROGRAM-unset}\" \"${TMUX_PANE-unset}\"\nexec cat\n");
         let spec = LaunchSpec {
             program: p,
             args: vec![],
@@ -609,10 +604,8 @@ mod tests {
 
     /// An adapter that exits after its first line.
     fn one_line_spec(dir: &Path) -> LaunchSpec {
-        use std::os::unix::fs::PermissionsExt;
         let p = dir.join("one-line-adapter.sh");
-        std::fs::write(&p, "#!/bin/sh\nread l\nexit 0\n").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hmux_test_util::write_executable(&p, "#!/bin/sh\nread l\nexit 0\n");
         LaunchSpec {
             program: p,
             args: vec![],
@@ -729,14 +722,12 @@ mod tests {
 
     /// `f`'s host over a tmux that never answers `verb`; everything else works.
     fn hung_on(f: &Fx, verb: &str) -> Host {
-        use std::os::unix::fs::PermissionsExt;
         let bin = f.dir.path().join(format!("tmux-hung-{verb}"));
         let real = f.tmux.bin().display();
         let script = format!(
             "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = {verb} ] && exec sleep 30; done\nexec '{real}' \"$@\"\n"
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hmux_test_util::write_executable(&bin, script);
         let conf = hmux_core::paths::Paths::at(f.dir.path()).tmux_conf;
         let mut tmux = Tmux::with_bin(f.tmux.socket_name(), conf, bin);
         tmux.set_timeout(Duration::from_secs(1));

@@ -386,15 +386,12 @@ mod tests {
 
     #[test]
     fn login_path_not_blocked_by_background_child() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let sh = dir.path().join("fakeshell.sh");
-        std::fs::write(
+        hmux_test_util::write_executable(
             &sh,
             "#!/bin/sh\nsleep 20 &\nprintf '__HMUX_PATH__=/fake/bin__HMUX_END__'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let start = Instant::now();
         let got = query_login_path_with(sh.to_str().unwrap(), &[], LOGIN_PATH_TIMEOUT);
         assert!(
@@ -407,11 +404,9 @@ mod tests {
 
     #[test]
     fn login_path_times_out_on_hung_shell() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let sh = dir.path().join("hang.sh");
-        std::fs::write(&sh, "#!/bin/sh\nsleep 20\n").unwrap();
-        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hmux_test_util::write_executable(&sh, "#!/bin/sh\nsleep 20\n");
         let start = Instant::now();
         let got = query_login_path_with(sh.to_str().unwrap(), &[], Duration::from_millis(500));
         assert!(
