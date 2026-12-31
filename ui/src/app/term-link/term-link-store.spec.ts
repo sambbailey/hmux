@@ -57,6 +57,13 @@ describe('TermLinks', () => {
     expect(store.offers(shell)).toBe(false);
   });
 
+  it('switched off, one its agent opened is still that agent’s: `hmux term` goes on, so Hand back must show', async () => {
+    const { store } = await make();
+    const linked = (opened: boolean): AgentDto => ({ ...shell, link: { agentId: 'c1', name: 'Fix login', guide: false, opened } });
+    store.wanted.set(false);
+    expect([store.linked(linked(false)), store.linked(linked(true))]).toEqual([false, true]);
+  });
+
   it('asks the remote a terminal is on whether it can, whatever this Mac can do', async () => {
     const { store, terminalUses } = await make(async (c) => (c === 'old' ? Promise.reject(new Error('unknown command')) : []), ws({ connectionId: 'old' }));
     expect(store.offers(shell)).toBe(false);

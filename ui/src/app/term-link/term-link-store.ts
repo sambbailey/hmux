@@ -35,9 +35,9 @@ export class TermLinks {
     return u?.by === 'agent' ? u.name : null;
   }
 
-  /** It is linked, and its agent can use it now. */
+  /** It is linked, and its agent can use it now: one it opened also with the switch off, through `hmux term`. */
   linked(a: AgentDto): boolean {
-    return !!a.link && isPlainTerminal(a) && this.allowed(a);
+    return !!a.link && isPlainTerminal(a) && (this.allowed(a) || a.link.opened);
   }
 
   /** It can be linked to an agent. */

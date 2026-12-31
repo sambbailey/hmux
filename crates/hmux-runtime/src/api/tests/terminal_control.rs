@@ -213,6 +213,22 @@ fn look_first_then_type() {
     r.wait_line("b2");
 }
 
+/// It may be on another machine now: a plain terminal that was in an SSH
+/// session is back on this Mac.
+#[test]
+fn after_a_restart_the_agent_looks_first() {
+    let r = Rig::held();
+    dispatch(&r.h, "restart_agent", json!({ "agentId": r.term.0 })).unwrap();
+    assert_eq!(r.text("echo no"), Err(Denied::LookFirst));
+    r.look().unwrap();
+    r.text("true").unwrap();
+    // The owner's hold is no command's: it stays.
+    control::take_over(&r.h, &r.term);
+    dispatch(&r.h, "restart_agent", json!({ "agentId": r.term.0 })).unwrap();
+    r.look().unwrap();
+    assert_eq!(r.text("echo no"), Err(Denied::TakenOver));
+}
+
 #[test]
 fn guide_refuses_input_but_shows() {
     let r = Rig::held();

@@ -25,7 +25,7 @@ use crate::eventlog;
 use crate::host::Host;
 use crate::simulators::SimUserBy;
 use crate::term_screen::{
-    asks_secret, like_a_prompt, prompt_of, rest, typed_by_person, typing_hidden, Rest,
+    asks_secret, git_prompt, like_a_prompt, prompt_of, rest, typed_by_person, typing_hidden, Rest,
 };
 use crate::term_wait::{self, Ended, Now, Shown, Wait};
 
@@ -168,6 +168,8 @@ struct Use {
     /// The screen when the agent last pressed Enter, and when that was.
     entered: Option<(u64, Instant)>,
     watched: bool,
+    /// How often it was restarted, for the waits from before.
+    runs: u64,
 }
 
 struct Wake {
@@ -236,6 +238,8 @@ impl Use {
             too_soon: self.too_soon(s),
             owner_types: guide || self.owner_holds(),
             secret: self.secret,
+            started: self.started,
+            runs: self.runs,
         };
         wait.step(s, &now)
     }
@@ -250,7 +254,7 @@ impl Use {
     /// last command is none, nor is an empty line.
     fn note_prompt(&mut self, s: &TermScreen) {
         let p = prompt_of(s);
-        if !s.alternate && !p.is_empty() && !p.ends_with([':', '?', ')', ']']) {
+        if !s.alternate && !p.is_empty() && (git_prompt(&p) || !p.ends_with([':', '?', ')', ']'])) {
             self.prompt = Some(p);
         }
     }
@@ -277,6 +281,24 @@ impl TermControl {
 
     fn get(&self, term: &str) -> Option<Arc<Slot>> {
         lock(&self.table).slots.get(term).cloned()
+    }
+
+    /// `term` starts afresh, maybe on another machine: what its agent saw and
+    /// typed there is no more. Only the owner's hold stays. Call it before the
+    /// old session goes, and once the new one is there.
+    pub(crate) fn restarted(&self, term: &str) {
+        let Some(slot) = self.get(term) else {
+            return;
+        };
+        let mut u = lock(&slot.state);
+        let old = std::mem::take(&mut *u);
+        *u = Use {
+            hold: old.hold.filter(|h| h.owner),
+            wake: old.wake,
+            watched: old.watched,
+            runs: old.runs + 1,
+            ..Use::default()
+        };
     }
 
     fn owner_recent(&self, term: &str) -> bool {
@@ -591,11 +613,17 @@ pub(crate) fn new_wait<H: Host>(
         let empty = TermScreen::default();
         Shown::of(&empty, None, Instant::now())
     });
-    Ok(Wait::new(text, &from, u.prompt.as_deref()))
+    let mut wait = Wait::new(text, &from, u.prompt.as_deref());
+    wait.runs = u.runs;
+    Ok(wait)
 }
 
-fn exists<H: Host>(host: &H, term: &AgentId) -> bool {
-    lock(&host.state().store).agent(term).is_some()
+/// Why `term` has no screen; None when it may have one again.
+fn lost<H: Host>(host: &H, term: &AgentId) -> Option<Ended> {
+    match lock(&host.state().store).agent(term) {
+        None => Some(Ended::Gone),
+        Some(t) => (t.status == Status::Stopped).then_some(Ended::Stopped),
+    }
 }
 
 /// One look of a blocking `wait`. It counts as a call. `secrets`: a question
@@ -609,13 +637,14 @@ pub(crate) fn step<H: Host>(
 ) -> Result<Option<Ended>, Denied> {
     let link = match link_of(host, agent, term) {
         Ok(l) => l,
-        Err(_) if !exists(host, term) => return Ok(Some(Ended::Gone)),
+        Err(_) if lost(host, term) == Some(Ended::Gone) => return Ok(Some(Ended::Gone)),
         Err(d) => return Err(d),
     };
     let control = &host.state().term_control;
     let slot = control.slot(term, agent);
     let Ok(s) = read(host, term, ABOVE) else {
-        return Ok(Some(Ended::Gone));
+        // Between a stop and a start there is none for a moment.
+        return Ok(lost(host, term));
     };
     let now = control.now();
     let mut u = lock(&slot.state);
@@ -924,7 +953,7 @@ fn watch<H: Host>(host: &H, term: &AgentId, slot: &Arc<Slot>) {
         // Not under the lock: the owner's typing would wait for tmux.
         let screen = read(&host, &term, ABOVE);
         let link = link_of(&host, &slot.agent_id, &term);
-        let there = exists(&host, &term);
+        let lost = screen.as_ref().err().and_then(|_| lost(&host, &term));
         let now = host.state().term_control.now();
         let (mut over, mut alert) = (None, false);
         let mut u = lock(&slot.state);
@@ -940,9 +969,8 @@ fn watch<H: Host>(host: &H, term: &AgentId, slot: &Arc<Slot>) {
         }
         if let Some(mut w) = u.wake.take() {
             let ended = match (&link, &screen) {
-                _ if !there => Some(Ended::Gone),
                 (Ok(l), Ok(s)) => u.over(&mut w.wait, s, l.guide),
-                _ => None,
+                _ => lost,
             };
             match ended {
                 Some(e) => over = Some((w.name, e)),

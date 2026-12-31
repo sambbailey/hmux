@@ -13,6 +13,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// What asks for something only the owner may type, in any case.
 const SECRET: &str = r"(?i)password|passphrase|passcode|\bPIN\b|verification code|one-time code";
+/// The questions of sudo and ssh, whole: inside a full-screen program (a remote
+/// tmux) only these count, not a file with the word in it.
+const SECRET_IN_FULL: &str =
+    r"^(?:\[sudo\] password for \S+|\S+'s password|Enter passphrase for .+):$";
 /// The end of a shell's prompt: what follows was typed there.
 const SHELL_ENDS: [&str; 4] = ["$ ", "# ", "% ", "❯ "];
 /// A shown line is taken as it stands after this long without a change.
@@ -71,12 +75,18 @@ fn open_line(s: &TermScreen) -> Option<&str> {
         .then_some(line)
 }
 
+/// It ends with the branch, as oh-my-zsh's own theme does.
+pub fn git_prompt(line: &str) -> bool {
+    line.contains(" git:(") && line.ends_with([')', '✗'])
+}
+
 /// The cursor stands after what ends most shells' prompts. Not after `50%`.
 pub fn like_a_prompt(s: &TermScreen) -> bool {
     let line = if s.alternate { None } else { open_line(s) };
     line.is_some_and(|l| {
         let percent = l.strip_suffix('%');
         l.ends_with(['$', '#', '❯', '>'])
+            || git_prompt(l)
             || percent.is_some_and(|l| !l.ends_with(|c: char| c.is_ascii_digit()))
     })
 }
@@ -84,14 +94,16 @@ pub fn like_a_prompt(s: &TermScreen) -> bool {
 /// It asks for a password, a passphrase or a code.
 pub fn asks_secret(s: &TermScreen) -> bool {
     static ASKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(SECRET).expect("a valid pattern"));
-    if s.alternate {
-        return false;
-    }
+    static IN_FULL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(SECRET_IN_FULL).expect("a valid pattern"));
     let Some(line) = open_line(s) else {
         return false;
     };
     // sudo may show a `*` for each key.
     let line = line.trim_end_matches(['*', '•']).trim_end();
+    if s.alternate {
+        return IN_FULL.is_match(line);
+    }
     line.ends_with([':', '?'])
         && ASKS
             .find(line)
@@ -267,6 +279,40 @@ mod tests {
             ..after("Password: ")
         };
         assert!(!asks_secret(&full));
+    }
+
+    #[test]
+    fn a_command_asks_inside_a_full_screen_program() {
+        // A remote tmux: its panes are on the alternate screen.
+        let full = |t: &str| TermScreen {
+            alternate: true,
+            ..after(t)
+        };
+        for t in [
+            "$ sudo dnf up\n[sudo] password for sam: ",
+            "[sudo] password for sam: ***",
+            "sam@box's password: ",
+            "Enter passphrase for key '/home/sam/.ssh/id_ed25519': ",
+        ] {
+            assert!(asks_secret(&full(t)), "{t}");
+        }
+        for t in [
+            "password: ",
+            "db_password:",
+            "# [sudo] password for sam: no",
+        ] {
+            assert!(!asks_secret(&full(t)), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_git_branch_ends_a_prompt() {
+        for t in ["➜  x git:(main) ", "➜  x git:(feat/a) ✗ "] {
+            assert!(like_a_prompt(&after(t)), "{t}");
+        }
+        for t in ["Continue (y/n) ", "3 tests ✗ "] {
+            assert!(!like_a_prompt(&after(t)), "{t}");
+        }
     }
 
     #[test]

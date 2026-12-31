@@ -214,6 +214,62 @@ fn the_connection_drops() {
     assert!(over.contains(&first(&said)), "{said}");
 }
 
+/// The one the command ended at only has more in it than the one before.
+#[test]
+fn a_prompt_that_starts_like_the_last_one() {
+    let w = Waits::new();
+    w.run("mkdir -p src src-tauri; cd src; PS1='> \\W'");
+    w.r.wait("the new prompt", |s| s.lines.iter().any(|l| l == "> src"));
+    w.ok("term_look", json!({}));
+    w.run("cd ../src-tauri");
+    let (said, _) = w.wait(json!({"timeout_seconds": 40}));
+    let over = "The command has probably finished (a guess).";
+    assert_eq!(first(&said), over, "{said}");
+}
+
+#[test]
+fn a_prompt_with_the_git_branch_at_its_end() {
+    let w = Waits::new();
+    w.run("PS1='> x git:(main) '");
+    w.r.wait("the new prompt", |s| {
+        s.lines.iter().any(|l| l == "> x git:(main)")
+    });
+    w.ok("term_look", json!({}));
+    w.run("true");
+    let (said, _) = w.wait(json!({"timeout_seconds": 40}));
+    assert_eq!(first(&said), "The command has finished.");
+}
+
+const ENDED: &str = "What ran in this terminal has ended: it was stopped or restarted.";
+
+#[test]
+fn stopping_the_terminal_wakes_its_agent() {
+    let w = Waits::new();
+    w.run("sleep 60");
+    w.wait(json!({"wake": true}));
+    dispatch(&w.r.h, "stop_agent", json!({ "agentId": w.r.term.0 })).unwrap();
+    wait_for("the wake", || !w.owed().is_empty());
+    assert!(w.owed()[0].contains(ENDED), "{:?}", w.owed());
+    assert!(!w.waiting());
+}
+
+#[test]
+fn restarting_the_terminal_ends_a_wait() {
+    let w = Waits::new();
+    w.run("sleep 60");
+    w.wait(json!({"wake": true}));
+    dispatch(&w.r.h, "restart_agent", json!({ "agentId": w.r.term.0 })).unwrap();
+    wait_for("the wake", || !w.owed().is_empty());
+    assert!(w.owed()[0].contains(ENDED), "{:?}", w.owed());
+    w.ok("term_look", json!({}));
+    w.run("sleep 60");
+    later(&w, 500, |h, term| {
+        dispatch(&h, "restart_agent", json!({ "agentId": term })).unwrap();
+    });
+    let (said, _) = w.wait(json!({"timeout_seconds": 40}));
+    assert_eq!(first(&said), ENDED);
+}
+
 #[test]
 fn the_terminal_closes() {
     let w = Waits::new();

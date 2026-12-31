@@ -1555,6 +1555,9 @@ impl AppState {
             return self.set_status_direct(agent_id, Status::Idle, "restart", sink);
         }
         self.detach(agent_id);
+        self.term_control.restarted(agent_id);
+        // Again at the end, whatever that is, with the store unlocked.
+        let _again = Again(|| self.term_control.restarted(agent_id));
         let id = AgentId(agent_id.to_string());
         let mut store = lock(&self.store);
         self.may_start()?;
@@ -1984,6 +1987,15 @@ impl AppState {
             spec.command
         ));
         Ok(id)
+    }
+}
+
+/// Runs its function when it goes.
+struct Again<F: Fn()>(F);
+
+impl<F: Fn()> Drop for Again<F> {
+    fn drop(&mut self) {
+        (self.0)()
     }
 }
 
