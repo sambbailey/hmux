@@ -326,7 +326,7 @@ fn plan_tools() -> Vec<Value> {
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What the sub-task does (optional)."},
                 "acceptance": {"type": "string", "description": "How to tell it is done (optional)."},
-                "after": {"type": "string", "description": "A sibling sub-task (\"T-3.1\") that must be Done before this one starts (optional)."},
+                "after": after_prop("For a sub-task only siblings."),
                 "parallel": {"type": "boolean", "description": "true lets it start without waiting for the previous sub-task (optional)."}
             }, "required": ["title"]}
         }),
@@ -404,9 +404,20 @@ fn plan_tools() -> Vec<Value> {
     ]
 }
 
+/// `after`: what must be finished before a ticket starts. `tail` is what is
+/// particular to the tool.
+fn after_prop(tail: &str) -> Value {
+    json!({
+        "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+        "description": format!("What must be finished before this one starts: a ticket (\"T-3\" or \"T-3.1\", finished when Done) or a local git branch (finished when merged into the base branch), or a list of them; it starts when all are finished (optional). {tail}")
+    })
+}
+
 /// `after` on the tools that edit a ticket.
 fn after_edit_prop() -> Value {
-    json!({"type": "string", "description": "A ticket (\"T-3\" or \"T-3.1\") that must be Done before this one starts; \"none\" stops it waiting (optional). For a sub-task it must be a sibling."})
+    after_prop(
+        "\"none\" stops it waiting. A list replaces the old one. For a sub-task only siblings.",
+    )
 }
 
 fn planned_prop() -> Value {
@@ -613,14 +624,14 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_create",
-            format!("Create a ticket in Backlog. If it has to wait for another ticket, pass after: it then starts once that one is Done, so never ask the user to come back and say when. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. For a plan, put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover what the ticket builds. A sub-task waits for the previous one unless you pass after or parallel. hmux plans the ticket before it can start, and asks the user only about decisions above their level. If the user already settled the plan with you, set planned_with_user so it is not planned twice. {SPLIT_RULES}"),
+            format!("Create a ticket in Backlog. If it has to wait for other tickets or for branches, pass after: it then starts once all of them are finished, so never ask the user to come back and say when. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. For a plan, put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover what the ticket builds. A sub-task waits for the previous one unless you pass after or parallel. hmux plans the ticket before it can start, and asks the user only about decisions above their level. If the user already settled the plan with you, set planned_with_user so it is not planned twice. {SPLIT_RULES}"),
             json!({
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
                 "acceptance": {"type": "string", "description": "How to tell it is done (optional)."},
                 "kind": {"type": "string", "enum": ["task", "epic"], "description": "task (default) or epic: an epic is split into sub-tasks that a lead agent runs on one shared branch. Sub-tasks cannot be epics."},
                 "parent_id": {"type": "integer", "description": "Make this a sub-task of that open epic (its ticket number). Only epics take sub-tasks, one level deep."},
-                "after": {"type": "string", "description": "A ticket (\"T-3\" or \"T-3.1\") that must be Done before this one starts (optional). For a sub-task it must be a sibling."},
+                "after": after_prop("For a sub-task only siblings."),
                 "parallel": {"type": "boolean", "description": "Sub-tasks only: true lets it start without waiting for the previous sub-task (optional)."},
                 "planned_with_user": planned_prop()
             }),
@@ -1068,7 +1079,7 @@ fn reply_of(data: Option<&Value>) -> Reply {
 
 /// Sent when a chat with the board tools connects. Some clients show only tool
 /// names until a tool is looked up, so what the board can do must be said here.
-const BOARD_INSTRUCTIONS: &str = "This workspace has a ticket board. If work has to wait for a ticket, offer to create a ticket that starts after it (board_create with after: \"T-3\"), or set after on an existing Backlog ticket with board_update. It then starts by itself when the board starts tickets automatically. Never tell the user to come back and say when. A ticket can wait for one ticket, not for a branch. For work that repeats, the board has schedules (board_schedule_list, board_schedule_create). A workspace linked to another machine has a board there too: board_list names it, and every board tool takes machine to use it. New tickets go where the user's \"New tickets run on\" setting says, unless you pass machine.";
+const BOARD_INSTRUCTIONS: &str = "This workspace has a ticket board. If work has to wait for a ticket or a local branch, offer to create a ticket that starts after it (board_create with after: \"T-3\", \"my-branch\", or a list of both), or set after on an existing Backlog ticket with board_update. It then starts by itself when the board starts tickets automatically. Never tell the user to come back and say when. For work that repeats, the board has schedules (board_schedule_list, board_schedule_create). A workspace linked to another machine has a board there too: board_list names it, and every board tool takes machine to use it. New tickets go where the user's \"New tickets run on\" setting says, unless you pass machine. A branch counts as finished once its commits are merged into the base branch; hmux checks that itself, so never start an agent to wait for a merge.";
 
 /// The `initialize` result for a tab offered `tools`, told to queue full test
 /// runs when `queue`.
@@ -2152,6 +2163,8 @@ mod tests {
             let text = text.as_str().unwrap_or_default();
             assert!(text.contains("board_create with after"), "{role}: {text}");
             assert!(text.contains("board_update"), "{role}: {text}");
+            assert!(text.contains("branch"), "{role}: {text}");
+            assert!(!text.contains("not for a branch"), "{role}: {text}");
         }
         for (role, features) in [
             ("lead", ""),
@@ -2166,6 +2179,26 @@ mod tests {
         let create = tools.iter().find(|t| t["name"] == "board_create").unwrap();
         let text = create["description"].as_str().unwrap();
         assert!(text.contains("pass after"), "{text}");
+    }
+
+    #[test]
+    fn after_takes_one_or_a_list() {
+        let board = listed("lead", "board");
+        let plan = listed("lead", "plan");
+        for (tools, name) in [
+            (&board, "board_create"),
+            (&board, "board_update"),
+            (&plan, "plan_ticket_update"),
+            (&plan, "plan_add_subtask"),
+        ] {
+            let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+            let after = &tool["inputSchema"]["properties"]["after"];
+            assert_eq!(after["anyOf"][0]["type"], "string", "{name}");
+            assert_eq!(after["anyOf"][1]["type"], "array", "{name}");
+            let text = after["description"].as_str().unwrap();
+            assert!(text.contains("local git branch"), "{name}: {text}");
+            assert!(text.contains("siblings"), "{name}: {text}");
+        }
     }
 
     #[test]
