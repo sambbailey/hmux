@@ -13,12 +13,24 @@ use super::TicketState;
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfirmAction {
     Start,
-    Resume { note: Option<String> },
-    Move { to: TicketState },
-    SendBack { notes: String },
+    Resume {
+        note: Option<String>,
+    },
+    Move {
+        to: TicketState,
+    },
+    SendBack {
+        notes: String,
+    },
     Approve,
     Reset,
     Delete,
+    /// Something done to a schedule, not to a ticket. `kind` is `create`,
+    /// `update`, `run` or `delete`; `detail` is what the owner reads first.
+    Schedule {
+        kind: &'static str,
+        detail: String,
+    },
 }
 
 impl ConfirmAction {
@@ -32,6 +44,12 @@ impl ConfirmAction {
             ConfirmAction::Approve => "approving",
             ConfirmAction::Reset => "resetting",
             ConfirmAction::Delete => "deleting",
+            ConfirmAction::Schedule { kind, .. } => match *kind {
+                "create" => "adding",
+                "update" => "changing",
+                "run" => "running",
+                _ => "deleting",
+            },
         }
     }
 
@@ -45,6 +63,7 @@ impl ConfirmAction {
             ConfirmAction::Approve => "approve",
             ConfirmAction::Reset => "reset",
             ConfirmAction::Delete => "delete",
+            ConfirmAction::Schedule { kind, .. } => kind,
         }
     }
 }

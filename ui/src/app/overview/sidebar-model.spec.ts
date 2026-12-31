@@ -121,6 +121,14 @@ describe('buildSidebar', () => {
     expect(m.needs.map((n) => [n.key, n.title])).toEqual([[`${LOCAL}:t`, 'Asked']]);
   });
 
+  it('a planner’s question or plan is one card, not also its tab asking', () => {
+    const list = [ws('w', [agent('p', { planOf: 'T-3', status: 'needs_you' }), agent('r', { planOf: 'T-4', status: 'needs_you' })])];
+    const question: Asked = { connection: LOCAL, q: { key: 'plan:w:3:1', agentId: 'p', askedMs: NOW - 2 * MIN, workspaceId: 'w', workspaceName: 'w', from: 'T-3', kind: 'question', message: 'Where?', ticketId: 3, fields: [] } };
+    const approval = ticketAsk('ready:w:4:ab', 4, 'r');
+    const m = build(list, [], [question, approval]);
+    expect(m.needs.map((n) => n.key)).toEqual([`${LOCAL}:plan:w:3:1`, `${LOCAL}:ready:w:4:ab`]);
+  });
+
   it('a ticket that waits for your merge is a card, with or without a tab', () => {
     const m = build([ws('w', [agent('a', { status: 'done' })])], [at(95, { agentId: 'a', state: 'review', waitsForOwner: true }), at(96, { agentId: 'gone', state: 'review', waitsForOwner: true })]);
     expect(m.needs).toMatchObject([{ key: `merge:${LOCAL}:w:95`, title: 'Ticket 95', ask: { kind: 'merge' } }, { agent: null, ask: { kind: 'merge' } }]);

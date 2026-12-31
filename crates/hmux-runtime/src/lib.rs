@@ -45,6 +45,7 @@ pub mod ollama;
 pub mod phone_alerts;
 pub mod project_commands;
 pub mod pty_stream;
+pub mod servers;
 pub mod session_title;
 pub mod sim_control;
 mod sim_input;

@@ -524,6 +524,12 @@ describe('TicketDrawerComponent', () => {
       expect(value(el, 'Changes')).toContain('−38');
     });
 
+    it('Changes come from the details, as the board has none for a running ticket', async () => {
+      const t = ticket({ branch: 'b', diffStat: null });
+      const { el } = await setup(t, { ticket: { ...t, diffStat: [3, 20, 5] } });
+      expect(value(el, 'Changes')).toBe('3 files +20−5');
+    });
+
     it('leaves out rows with nothing to show', async () => {
       const { el } = await setup(ticket({ state: 'backlog', branch: null, agentId: null }));
       expect(labels(el)).toEqual(['Status']);

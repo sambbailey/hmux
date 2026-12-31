@@ -20,6 +20,13 @@ pub enum HostCall {
         name: String,
         cwd: PathBuf,
     },
+    RestorePicks {
+        agent: String,
+        mode: String,
+        model: Option<String>,
+        effort: Option<String>,
+    },
+    Resume(String),
     CreateMergerTab {
         agent: String,
         cwd: PathBuf,
@@ -282,6 +289,15 @@ impl TicketHost for FakeHost {
         self.worktree_root.join(".proofs")
     }
 
+    fn restore_picks(&self, agent_id: &str, cfg: &BoardConfig) {
+        self.rec(HostCall::RestorePicks {
+            agent: agent_id.to_string(),
+            mode: cfg.permission_mode.acp_id().to_string(),
+            model: cfg.agent_model(),
+            effort: cfg.effort.clone(),
+        });
+    }
+
     fn create_ticket_tab(
         &self,
         _project: &str,
@@ -485,6 +501,18 @@ impl TicketHost for FakeHost {
         Ok(())
     }
 
+    fn may_tell(&self, _agent_id: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn tell(&self, agent_id: &str, text: &str) -> anyhow::Result<()> {
+        self.prompt(agent_id, text, &[])
+    }
+
+    fn message_waits(&self, _agent_id: &str) -> bool {
+        false
+    }
+
     fn agent_busy(&self, agent_id: &str) -> bool {
         self.busy.lock().unwrap().contains(agent_id)
     }
@@ -505,6 +533,7 @@ impl TicketHost for FakeHost {
     }
 
     fn resume(&self, agent_id: &str) -> bool {
+        self.rec(HostCall::Resume(agent_id.to_string()));
         !self.gone.lock().unwrap().contains(agent_id) && self.dead.lock().unwrap().remove(agent_id)
     }
 

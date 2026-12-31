@@ -47,6 +47,11 @@ pub fn repo_root(dir: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Whether `dir` is in a git checkout, without running git.
+pub fn in_repo(dir: &Path) -> bool {
+    dir.ancestors().any(|d| d.join(".git").exists())
+}
+
 /// `dir` relative to the repo root (empty when it is the root or not inside it).
 pub fn subdir_of(repo: &Path, dir: &Path) -> PathBuf {
     if let Ok(rel) = dir.strip_prefix(repo) {

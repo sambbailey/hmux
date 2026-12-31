@@ -96,6 +96,8 @@ export function labelledTab(e: Event): HTMLElement | null {
         <span class="meta pill" aria-hidden="true">!</span>
       } @else if (time(); as t) {
         <span class="meta elapsed mono" [class.until]="t.kind === 'until'" [class.quiet]="t.kind === 'quiet'" [class.review-elapsed]="under()" aria-hidden="true">@if (t.kind === 'until') {<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>}{{ t.text }}</span>
+      } @else if (agent()?.server) {
+        <span class="meta ssh mono" aria-hidden="true">ssh</span>
       } @else if (mate()?.done) {
         <svg class="meta check" aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
       }
@@ -137,7 +139,7 @@ export function labelledTab(e: Event): HTMLElement | null {
     .tid { flex: none; margin-right: 6px; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .meta { flex: none; }
-    .elapsed, .sub-badge { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); font-variant-numeric: tabular-nums; }
+    .elapsed, .sub-badge, .ssh { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); font-variant-numeric: tabular-nums; }
     .elapsed.quiet { color: var(--st-needs-you); }
     .elapsed.until { display: inline-flex; align-items: center; gap: 4px; }
     .bg-badge { display: inline-flex; align-items: center; gap: 3px; }
@@ -148,7 +150,7 @@ export function labelledTab(e: Event): HTMLElement | null {
     .mate-dot[data-status='running'] { opacity: 1; animation: mate-pulse 1.8s ease-in-out infinite; }
     /* The time stands at the edge; the × takes its place while the tab is pointed at. */
     :host(.tight:not(.rail)) { padding-right: 10px; }
-    :host(.tight:hover:has(> .close)) :is(.elapsed, .pill) { visibility: hidden; }
+    :host(.tight:hover:has(> .close)) :is(.elapsed, .pill, .ssh) { visibility: hidden; }
     /* × and a command's ⟳ lie over the tab's right end while it is pointed at, on its own fill. */
     .close, .restart {
       position: absolute; top: 50%; right: 6px; translate: 0 -50%; display: grid; place-items: center; width: 18px; height: 18px; padding: 0;
@@ -170,7 +172,7 @@ export function labelledTab(e: Event): HTMLElement | null {
     :host(.rail.reviewer) { display: none; }
     :host(.rail) .tab-btn { position: absolute; inset: 0; height: auto; opacity: 0; }
     :host(.rail) hmx-burner-row { position: relative; }
-    :host(.rail) :is(.elapsed, .sub-badge, .restart) { display: none; }
+    :host(.rail) :is(.elapsed, .sub-badge, .ssh, .restart) { display: none; }
     :host(.rail) .pill { position: absolute; top: 2px; right: 1px; min-width: 14px; padding: 0 3px; font-size: 9px; line-height: 14px; }
     :host(.rail:hover) .pill { opacity: 0; }
     :host(.rail) .by { position: absolute; right: 4px; bottom: 3px; }

@@ -315,6 +315,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     core.arm_recovery(death);
     core.set_system_dark(window_theme::system_is_dark(app.handle()));
     boot::start_about_you(TauriHost(app.handle().clone()), &core, FLAVOR);
+    boot::start_servers(TauriHost(app.handle().clone()), &core);
     // Claude tabs live in tmux on the same socket as terminal tabs, so they outlive hmux.
     let hook = std::env::current_exe()
         .ok()
@@ -658,6 +659,12 @@ pub fn run() {
             commands::add_command,
             commands::edit_commands_file,
             commands::commands_file,
+            commands::servers_list,
+            commands::servers_add,
+            commands::servers_edit,
+            commands::servers_remove,
+            commands::servers_try_again,
+            commands::servers_open,
             commands::app_version,
             commands::server_connection,
             commands::server_retry,

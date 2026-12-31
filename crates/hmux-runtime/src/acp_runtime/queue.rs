@@ -166,6 +166,30 @@ impl AcpRuntime {
         Ok(())
     }
 
+    /// Deliver a message the owner typed, once the board has heard of it. It
+    /// starts the adapter if needed and lifts a stop's hold on the tab.
+    pub(crate) fn send_typed(
+        &self,
+        agent_id: &str,
+        text: &str,
+        files: &[String],
+        mentions: &[String],
+    ) -> Result<(), AcpError> {
+        // The owner wrote here (only typed messages come this way, never a wake).
+        self.owner_wrote(agent_id);
+        // Before the prompt, which carries the note saying who may be asked.
+        self.grant_asks(agent_id, mentions);
+        self.prompt_with_files(agent_id, text, files)
+    }
+
+    /// Whether an owner's message waits here, not yet taken in.
+    pub(crate) fn owner_message_waits(&self, agent_id: &str) -> bool {
+        self.tabs().get(agent_id).is_some_and(|t| {
+            t.queued.is_some() && t.queued_origin == Origin::Owner
+                || t.queue.iter().any(|q| q.origin == Origin::Owner)
+        })
+    }
+
     /// Messages waiting for the turn to end, oldest first.
     pub fn queue(&self, agent_id: &str) -> Vec<AcpQueued> {
         self.tabs()

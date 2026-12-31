@@ -64,6 +64,8 @@ export interface AgentDto {
   runName?: string;
   /** How that command's latest run ended; absent while it runs or when it was stopped from hmux. */
   runEnd?: RunEnd;
+  /** The saved server this Terminal tab is on, and ssh's exit code once its shell ended (255: the connection was lost). */
+  server?: { id: string; exit?: number };
   /** Unix ms of the last status change; drives the running timer. */
   statusChangedMs?: number;
   /** A Terminal agent is running Claude Code right now (see `effectiveKind`). */
@@ -498,6 +500,38 @@ export interface HeatDto {
   heat: Heat | null;
   silentMs: number;
 }
+/** The connection hmux keeps to a saved server. */
+export type ServerState =
+  | { kind: 'idle' | 'connecting' | 'connected' | 'signIn' }
+  | { kind: 'hostKeyChanged' | 'offline'; message: string };
+/** `afterFirstUse`: only once a shell was opened there. */
+export type StayConnected = 'always' | 'afterFirstUse';
+export interface SavedServer {
+  id: string;
+  name: string;
+  host: string;
+  user?: string;
+  /** Where its shells start; absent: the home folder. */
+  folder?: string;
+  stayConnected: StayConnected;
+}
+export interface ServerDto extends SavedServer {
+  state: ServerState;
+  /** Shells running there, in every workspace. */
+  openTabs: number;
+}
+export interface ServersDto {
+  servers: ServerDto[];
+  /** Hosts of the ssh config that are not saved yet. */
+  available: string[];
+}
+export interface ServerInput {
+  name: string;
+  /** `user@host`, `host` or an ssh alias. */
+  address: string;
+  folder?: string;
+  stayConnected: StayConnected;
+}
 /** What a working subagent did last, for the list its lead's burners open. */
 export interface ActivityRow {
   id: string;
@@ -514,6 +548,8 @@ export interface AgentStatusEvent {
   claudeActive?: boolean;
   /** How the tab's saved command ended, once it has. */
   runEnd?: RunEnd;
+  /** How its shell on a saved server ended, once it has. */
+  serverExit?: number;
 }
 /** An in-app alert for an agent that finished or needs you, or a command that ended (`agent-toast`). */
 export interface AgentToastEvent {
@@ -1323,12 +1359,13 @@ export interface BoardChangedEvent {
 export interface BoardConfigChangedEvent {
   workspaceId: string | null;
 }
-export type BoardConfirmAction = 'start' | 'resume' | 'move' | 'send_back' | 'approve' | 'reset' | 'delete';
+export type BoardConfirmAction = 'start' | 'resume' | 'move' | 'send_back' | 'approve' | 'reset' | 'delete' | 'create' | 'update' | 'run';
 /** A Claude chat tab's board action waiting for the owner's Allow. */
 export interface BoardConfirmDto {
   id: number;
   agentId: string;
   workspaceId: string;
+  /** 0 for a schedule, which `ticketLabel` then names. */
   ticketId: number;
   /** `T-18.1` for a sub-task; absent from an older remote. */
   ticketLabel?: string;
@@ -1336,7 +1373,7 @@ export interface BoardConfirmDto {
   action: BoardConfirmAction;
   /** Move only: the target state. */
   to?: TicketState | null;
-  /** Send back: the notes; resume: the note, if any. */
+  /** Send back: the notes; resume: the note, if any; a schedule: what changes. */
   notes?: string | null;
   expiresMs: number;
 }
@@ -2085,6 +2122,33 @@ export class HmuxApi {
   }
   onAgentRemoved(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on<AgentIdEvent>('agent-removed', cb);
+  }
+  // Saved servers.
+  servers(): Promise<ServersDto> {
+    return this.t.call<ServersDto>('servers_list');
+  }
+  /** Rejects with the reason (a taken name, a bad address). */
+  serversAdd(input: ServerInput): Promise<SavedServer> {
+    return this.t.call<SavedServer>('servers_add', { input });
+  }
+  /** With another address, the shells there end. */
+  serversEdit(id: string, input: ServerInput): Promise<SavedServer> {
+    return this.t.call<SavedServer>('servers_edit', { id, input });
+  }
+  /** Closes its tabs too. */
+  serversRemove(id: string): Promise<void> {
+    return this.t.call('servers_remove', { id });
+  }
+  serversTryAgain(id: string): Promise<void> {
+    return this.t.call('servers_try_again', { id });
+  }
+  /** A new Terminal tab with a shell on the server. */
+  serversOpen(workspaceId: string, id: string): Promise<AgentDto> {
+    return this.t.call<AgentDto>('servers_open', { workspaceId, id });
+  }
+  /** The list or a connection changed: fetch again. */
+  onServersChanged(cb: () => void): Promise<Unlisten> {
+    return this.on<unknown>('servers-changed', () => cb());
   }
   // About you.
   aboutYou(): Promise<AboutYouDto> {
