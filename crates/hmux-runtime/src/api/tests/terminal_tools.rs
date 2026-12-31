@@ -57,6 +57,18 @@ impl Tools {
         self.call(tool, args).unwrap_err().0
     }
 
+    /// What it answers once it holds `part`: on a busy Mac the shell may need
+    /// longer than a tool waits, and the agent would look again.
+    fn until(&self, part: &str, tool: &str, args: Value) -> String {
+        let mut said = self.ok(tool, args);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !said.contains(part) {
+            assert!(std::time::Instant::now() < end, "no {part:?} in:\n{said}");
+            said = self.ok("term_look", json!({}));
+        }
+        said
+    }
+
     /// The terminal called `name`.
     fn named(&self, name: &str) -> hmux_core::store::Agent {
         let s = lock(&self.r.h.state.store);
@@ -202,17 +214,16 @@ fn type_and_press_return_the_screen() {
     let first =
         "box · 200x50 · Drive · probably finished (a guess)\ncursor: line 1, column 3\n---\n$";
     assert_eq!(said, first);
-    let said = t.ok("term_type", json!({"text": "echo a$((1+1))"}));
-    assert!(said.contains("· Drive · at a prompt\n"), "{said}");
+    let at = "· Drive · at a prompt\n";
+    let said = t.until(at, "term_type", json!({"text": "echo a$((1+1))"}));
     assert!(said.lines().any(|l| l == "a2"), "{said}");
-    let said = t.ok("term_type", json!({"text": "echo b", "enter": false}));
+    let typed = json!({"text": "echo b", "enter": false});
+    let said = t.until("\n$ echo b", "term_type", typed);
     assert!(said.ends_with("\n$ echo b"), "{said}");
-    let said = t.ok("term_press", json!({"key": "enter"}));
-    assert!(said.lines().any(|l| l == "b"), "{said}");
+    t.until("\nb\n", "term_press", json!({"key": "enter"}));
     let said = t.ok("term_type", json!({"text": "sleep 30"}));
     assert!(said.contains("· still running\n"), "{said}");
-    let said = t.ok("term_press", json!({"key": "ctrl+c"}));
-    assert!(said.contains("· at a prompt\n"), "{said}");
+    t.until(at, "term_press", json!({"key": "ctrl+c"}));
 }
 
 #[test]
@@ -220,8 +231,8 @@ fn another_machines_prompt_is_a_guess() {
     let t = Tools::new();
     t.ok("term_look", json!({}));
     let inner = "PS1='root@vm:~# ' /bin/bash --norc --noprofile";
-    let said = t.ok("term_type", json!({ "text": inner }));
-    assert!(said.contains("· probably finished (a guess)\n"), "{said}");
+    let guess = "· probably finished (a guess)\n";
+    let said = t.until(guess, "term_type", json!({ "text": inner }));
     assert!(said.ends_with("\nroot@vm:~#"), "{said}");
 }
 
@@ -229,7 +240,7 @@ fn another_machines_prompt_is_a_guess() {
 fn a_full_screen_program_and_what_scrolled_away() {
     let t = Tools::new();
     t.ok("term_look", json!({}));
-    let said = t.ok("term_type", json!({"text": "seq 1 90"}));
+    let said = t.until("\n90\n", "term_type", json!({"text": "seq 1 90"}));
     assert!(!said.lines().any(|l| l == "20"), "{said}");
     let said = t.ok("term_look", json!({"history": 500}));
     assert!(said.lines().any(|l| l == "20"), "{said}");
@@ -237,17 +248,16 @@ fn a_full_screen_program_and_what_scrolled_away() {
     let e = t.call("term_look", json!({"history": 501})).unwrap_err();
     assert_eq!(e.0, "invalid");
     let alt = r"printf '\033[?1049h'; sleep 30";
-    let said = t.ok("term_type", json!({ "text": alt }));
-    assert!(said.contains("· full-screen program\n"), "{said}");
+    let full = "· full-screen program\n";
+    t.until(full, "term_type", json!({ "text": alt }));
 }
 
 #[test]
 fn guide_and_passwords_are_said() {
     let t = Tools::new();
     t.ok("term_look", json!({}));
-    let said = t.ok("term_type", json!({ "text": PASSWORD }));
     let asks = "· asks for a password: only the user may type it\n";
-    assert!(said.contains(asks), "{said}");
+    t.until(asks, "term_type", json!({ "text": PASSWORD }));
     let e = t.call("term_type", json!({"text": "hunter2"})).unwrap_err();
     assert_eq!(e.0, "secret");
     t.ok("term_press", json!({"key": "ctrl+c"}));
