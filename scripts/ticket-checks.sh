@@ -6,7 +6,8 @@
 # Runs only the side that changed since the base branch: ui/ the UI steps,
 # crates/ and src-tauri/ the Rust steps, docs/ neither. Everything when unsure,
 # or on the base branch itself (see scripts/check-sides.sh); `--all` forces
-# everything. Do a full run (`scripts/ticket-checks.sh --all`) before a push.
+# everything. The daemon's tests run again as the dev and qa flavours only with
+# `--all`. Do a full run (`scripts/ticket-checks.sh --all`) before a push.
 #
 # Usage: scripts/ticket-checks.sh [--all]
 set -eu
@@ -18,6 +19,8 @@ case "$#:${1:-}" in
     exit 2
     ;;
 esac
+
+flavours=${1:-}
 
 # Full runs queue on the machine.
 if [ -z "${HMUX_CHECKS_QUEUED:-}" ]; then
@@ -80,8 +83,12 @@ run_rust() {
 
   # Every test runs; the few that failed get one more run, alone.
   step scripts/rust-tests.sh --workspace
-  step scripts/rust-tests.sh -p hmux-daemon --features dev
-  step scripts/rust-tests.sh -p hmux-daemon --features qa
+  if [ "$flavours" = --all ]; then
+    step scripts/rust-tests.sh -p hmux-daemon --features dev
+    step scripts/rust-tests.sh -p hmux-daemon --features qa
+  else
+    printf '\n== skipped the dev and qa daemon tests: they run with --all\n'
+  fi
 }
 
 run_ui() {

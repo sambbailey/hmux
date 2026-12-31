@@ -24,7 +24,7 @@ Never stop processes by name (`pkill`, `killall`): other tickets' runs would be 
 
 To reproduce a flaky test, repeat that test. Never start busy loops or other artificial load: other tickets share this machine.
 
-`scripts/ticket-checks.sh` runs only the side that changed since the base branch: `ui/` the UI steps, `crates/` and `src-tauri/` the Rust steps, `docs/` neither. Everything else, a file the other side's tests read, and the base branch itself run everything; `--all` forces it. `npm test`, `scripts/ci-local.sh` and CI always run everything. Do a full run (`scripts/ticket-checks.sh --all`) before a push.
+`scripts/ticket-checks.sh` runs only the side that changed since the base branch: `ui/` the UI steps, `crates/` and `src-tauri/` the Rust steps, `docs/` neither. Everything else, a file the other side's tests read, and the base branch itself run everything; `--all` forces it, and only `--all` also runs the daemon's tests as the dev and qa flavours. `npm test`, `scripts/ci-local.sh` and CI always run everything. Do a full run (`scripts/ticket-checks.sh --all`) before a push.
 
 Broken-copy tests in Proof use `scripts/proof/test.sh <command>`.
 
