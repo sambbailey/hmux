@@ -36,6 +36,7 @@ pub mod stops;
 pub mod tools;
 pub mod trigger;
 mod trigger_run;
+pub(crate) mod waiting;
 
 #[cfg(test)]
 #[path = "tests/fake_host.rs"]
