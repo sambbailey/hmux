@@ -98,15 +98,18 @@ impl Drop for WorkerGuard {
 impl TicketEngine {
     /// Tell a reviewer or merger what a restart cut off, and to finish.
     pub(super) fn tell_lost(&self, agent_id: &str, then: &str) {
-        let Some(lost) = self.host().take_lost(agent_id) else {
-            return;
-        };
-        if let Err(e) = self
-            .host()
-            .prompt(agent_id, &format!("{lost}\n\n{then}"), &[])
-        {
+        if let Err(e) = self.try_tell_lost(agent_id, then) {
             eventlog::log(format!("telling {agent_id} what it lost failed: {e:#}"));
         }
+    }
+
+    /// `tell_lost` for a caller that must know the prompt failed.
+    pub(super) fn try_tell_lost(&self, agent_id: &str, then: &str) -> Result<()> {
+        let Some(lost) = self.host().take_lost(agent_id) else {
+            return Ok(());
+        };
+        self.host()
+            .prompt(agent_id, &format!("{lost}\n\n{then}"), &[])
     }
 
     /// Execute effects in order; the first failure aborts the rest.

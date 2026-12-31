@@ -1350,23 +1350,25 @@ impl TicketEngine {
 
     /// Map an agent (tab) event onto its ticket. Non-ticket agents are ignored.
     pub fn on_agent_event(&self, agent_id: &str, mut ev: AgentEvent) {
-        if self.on_planner_event(agent_id, ev.clone())
-            || self.on_checker_event(agent_id, ev.clone())
-        {
-            return;
-        }
-        if matches!(
+        // As it arrived: lost work that may wake no more is no turn of a chat's.
+        let ended = matches!(
             ev,
             AgentEvent::TurnEnded | AgentEvent::Exited { .. } | AgentEvent::OwnerStopped
-        ) {
-            self.release_planning_chat(agent_id);
-        }
+        );
         match ev {
             AgentEvent::TurnEnded => {
                 lock(&self.inner.lost_wakes).remove(agent_id);
             }
             AgentEvent::WorkLost if !self.may_wake(agent_id) => ev = AgentEvent::TurnEnded,
             _ => {}
+        }
+        if self.on_planner_event(agent_id, ev.clone())
+            || self.on_checker_event(agent_id, ev.clone())
+        {
+            return;
+        }
+        if ended {
+            self.release_planning_chat(agent_id);
         }
         let run = match self.with_db(|db| db.run_by_agent(agent_id)) {
             Ok(Some(r)) => r,
