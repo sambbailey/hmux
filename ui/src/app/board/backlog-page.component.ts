@@ -61,13 +61,13 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
       }
       @if (view() === 'ticket' || (view() === 'planning' && unfolded())) {
         <div class="scroll">
-          <hmx-ticket-fields class="doc" [workspaceId]="workspaceId()" [text]="session().text()" [screenshots]="session().screenshots()" [naming]="naming()" [ticket]="ticket()" [subtasks]="subtasks()"
+          <hmx-ticket-fields class="doc" [workspaceId]="workspaceId()" [text]="session().text()" [screenshots]="session().screenshots()" [naming]="naming()" [ticket]="shownTicket()" [subtasks]="subtasks()"
             (changed)="edit($event.field, $event.value)" (focused)="onField($event)" (screenshotsChange)="session().setScreenshots($event)" (openMock)="openMock()" />
         </div>
       }
       @if (agent(); as a) {
         <hmx-chat-pane #chat class="talk" [agent]="a" [active]="true" [embedded]="true" [boxOnly]="view() === 'ticket'" [placeholder]="hasPlan() ? 'Ask for a change…' : null"
-          (sent)="messaged()" (draftChange)="onDraft($event)" (scrolledUp)="scrolledUp.set($event)">
+          [mock]="mockPath() !== null" (openMock)="openMock()" (sent)="messaged()" (draftChange)="onDraft($event)" (scrolledUp)="scrolledUp.set($event)">
           <ng-container [ngTemplateOutlet]="note" />
         </hmx-chat-pane>
       } @else {
@@ -145,6 +145,19 @@ export class BacklogPageComponent {
   private readonly fields = viewChild(TicketFieldsComponent);
   private readonly box = viewChild<MessageBoxComponent>('box');
   private readonly chat = viewChild<ChatPaneComponent>('chat');
+
+  /** The saved mock as `ticketDetail` last gave it: the board's ticket never has one. */
+  private readonly mockOf = signal<{ ws: string; id: number; path: string } | null>(null);
+  /** This page's ticket's mock; null while unknown or for another ticket. */
+  protected readonly mockPath = computed<string | null>(() => {
+    const m = this.mockOf();
+    return m && m.ws === this.workspaceId() && m.id === this.id() ? m.path : null;
+  });
+  /** The board's ticket with its mock, for the fields' Open mock link. */
+  protected readonly shownTicket = computed<TicketDto | null>(() => {
+    const t = this.ticket();
+    return t ? { ...t, mockPath: this.mockPath() } : null;
+  });
 
   protected readonly session = computed(() => {
     const ws = this.workspaceId();
@@ -377,7 +390,8 @@ export class BacklogPageComponent {
     if (id === null) return;
     try {
       const d = await this.api.ticketDetail(ws, id);
-      if (id !== this.id()) return;
+      if (id !== this.id() || ws !== this.workspaceId()) return;
+      this.mockOf.set(d.ticket.mockPath ? { ws, id, path: d.ticket.mockPath } : null);
       this.detailPlanner.set(d.planAgent ?? null);
       this.detailLoaded.set(true);
       if (d.ticket.subtaskIds?.length) {
@@ -547,7 +561,9 @@ export class BacklogPageComponent {
 
   protected openMock(): void {
     const id = this.id();
-    if (id !== null) this.api.openTicketMock(this.workspaceId(), id).catch((e: unknown) => this.error.set(errText(e)));
+    if (id === null) return;
+    this.error.set('');
+    this.api.openTicketMock(this.workspaceId(), id).catch((e: unknown) => this.error.set(errText(e)));
   }
 
   /** ⌘↵ presses the primary button from anywhere on the page, but never over an unsent message. */
