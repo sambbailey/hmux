@@ -157,7 +157,7 @@ export class AgentIconComponent {
     if (a.status === 'stopped') return 'stopped';
     if (this.kind() === 'shell') return 'shell';
     const checks = checksOf(a);
-    if (checks) return checks.state === 'waiting' ? 'limited' : 'checks';
+    if (checks) return checks.state === 'running' ? 'checks' : 'limited';
     if (limitWaitMs(a) !== null) return 'limited';
     return ['running', 'needs_you', 'done', 'idle'].includes(a.status) ? a.status : 'idle';
   });

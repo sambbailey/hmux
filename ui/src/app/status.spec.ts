@@ -50,6 +50,13 @@ describe('a ticket at its checks', () => {
     expect(checksTab(running, 186_000)).toBe('checks 3:05');
   });
 
+  it('says when it waits for disk space', () => {
+    const disk = { state: 'disk' as const, sinceMs: 1_000 };
+    expect(checksLabel(disk)).toBe('Checks waiting for disk space');
+    expect(checksTab(disk, 131_000)).toBe('disk 2:10');
+    expect(agentStatusLabel({ status: 'done', checks: disk })).toBe('Checks waiting for disk space');
+  });
+
   it('counts as running, whether the turn goes on or has ended', () => {
     for (const status of ['running', 'done', 'idle']) {
       expect(checksOf({ status, checks: running })).toBe(running);

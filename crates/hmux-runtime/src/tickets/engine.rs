@@ -112,6 +112,8 @@ pub(super) struct Inner {
     /// Epics whose reset cascade is running. Their sub-tasks do not start
     /// meanwhile, so the cascade needs no lock held across host calls.
     pub(super) resetting: Mutex<HashSet<(String, u32)>>,
+    /// Worktree volumes low on space (see `disk_guard`).
+    pub(super) disk: Mutex<super::disk_guard::DiskMap>,
     /// Live Proof agents by (project, ticket).
     pub(super) proofs: Mutex<HashMap<(String, u32), Arc<super::proof_agent::Session>>>,
     /// Same for reviewer slots (`schedule_reviewers`).
@@ -273,6 +275,7 @@ impl TicketEngine {
                 check_turns: Mutex::default(),
                 resetting: Mutex::new(HashSet::new()),
                 proofs: Mutex::default(),
+                disk: Mutex::default(),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),
                 #[cfg(test)]
@@ -1137,7 +1140,8 @@ impl TicketEngine {
                 Err(e) => eventlog::log(format!("resume {project}/T-{id} failed: {e:#}")),
             }
         }
-        if !q.cfg.auto_start {
+        // A low disk holds new starts only: the ones above are work under way.
+        if !q.cfg.auto_start || self.disk_low(project) {
             return started;
         }
         let mut open_epics = q.tickets.iter().filter(|t| super::is_open_epic(t)).count();

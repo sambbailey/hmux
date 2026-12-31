@@ -192,6 +192,17 @@ pub trait TicketHost: Send + Sync {
     fn recovering(&self) -> bool {
         false
     }
+    /// Bytes free on the volume of `path` (see `disk_guard`).
+    fn free_bytes(&self, path: &Path) -> Option<u64> {
+        hmux_core::disk::free_bytes(path)
+    }
+    /// The disk limits: stop and go levels.
+    fn disk_limits(&self) -> hmux_core::disk::Limits {
+        hmux_core::disk::limits()
+    }
+    /// Alert the owner about the whole board, not one tab: a banner and a
+    /// notification center entry.
+    fn alert_owner(&self, title: String, body: String);
     /// Everything was stopped: nothing starts (see `stop_all`).
     fn quiet(&self) -> bool {
         false
@@ -946,6 +957,11 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
     fn board_changed(&self, project: &str) {
         self.app
             .emit("board-changed", json!({ "workspaceId": project }));
+    }
+
+    fn alert_owner(&self, title: String, body: String) {
+        let mut sink = AppSink(self.app.clone());
+        crate::hooks_runtime::deliver_alert(&self.state().core, title, body, &mut sink);
     }
 
     fn agents_changed(&self) {

@@ -704,7 +704,7 @@ fn alert_red_usage(state: &CoreState, usage: &Usage, sink: &mut impl EventSink) 
     let alerts = update_alerted(state, |alerted| usage_alert::due(alerted, usage, now));
     for alert in alerts {
         let (title, body) = usage_alert::text(&alert, now, local_time);
-        deliver_usage_alert(state, title, body, sink);
+        deliver_alert(state, title, body, sink);
     }
 }
 
@@ -729,13 +729,18 @@ fn update_alerted<T>(state: &CoreState, change: impl FnOnce(&mut usage_alert::Al
     out
 }
 
-/// A usage banner and its notification center entry.
-fn deliver_usage_alert(state: &CoreState, title: String, body: String, sink: &mut impl EventSink) {
+/// A banner for the owner (usage, a full disk) and its notification center entry.
+pub(crate) fn deliver_alert(
+    state: &CoreState,
+    title: String,
+    body: String,
+    sink: &mut impl EventSink,
+) {
     let settings = state.settings();
     let banners = settings.banners;
     let sound = banners && settings.sound && state.sound_gate.allow(std::time::Instant::now());
     eventlog::log(format!(
-        "usage alert \"{title}\" \"{body}\" banner={banners} sound={sound}"
+        "alert \"{title}\" \"{body}\" banner={banners} sound={sound}"
     ));
     if banners {
         state.notifier.notify(Banner {
@@ -804,7 +809,7 @@ fn alert_run_out(state: &CoreState, sink: &mut impl EventSink) {
     });
     for out in due {
         let (title, body) = usage_alert::run_out_text(&out, now, local_time);
-        deliver_usage_alert(state, title, body, sink);
+        deliver_alert(state, title, body, sink);
     }
 }
 

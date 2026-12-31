@@ -215,3 +215,42 @@ fn a_waiting_run_starts_when_the_number_goes_up() {
         "# mine\nHMUX_FULL_RUNS=2\n"
     );
 }
+
+fn disk_room(args: &[&str], envs: &[(&str, &str)]) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_hmux-cli"))
+        .arg("disk-room")
+        .args(args)
+        .env("HMUX_MACHINE_CONF", "/nonexistent/machine.conf")
+        .env_remove("HMUX_DISK_STOP_GB")
+        .envs(envs.iter().copied())
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn disk_room_is_supported_and_off_at_zero() {
+    assert_eq!(disk_room(&["--supported"], &[]).0, Some(0));
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().to_str().unwrap();
+    assert_eq!(disk_room(&[path], &[("HMUX_DISK_STOP_GB", "0")]).0, Some(0));
+}
+
+/// A stop level of 500 GB makes almost any disk low, without filling one.
+#[test]
+fn disk_room_says_so_when_low() {
+    let d = tempfile::tempdir().unwrap();
+    let free = hmux_core::disk::free_bytes(d.path()).unwrap();
+    if free > 500 * hmux_core::disk::GB {
+        println!("more than 500 GB free; skipping");
+        return;
+    }
+    let path = d.path().to_str().unwrap();
+    let (code, out) = disk_room(&[path], &[("HMUX_DISK_STOP_GB", "500")]);
+    assert_eq!(code, Some(75), "{out}");
+    assert!(out.starts_with("hmux: waiting for disk space: "), "{out}");
+    assert!(out.contains("full checks start at 505 GB"), "{out}");
+}

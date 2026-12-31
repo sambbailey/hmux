@@ -132,6 +132,8 @@ pub struct TicketDto {
     pub checks: Option<ChecksDto>,
     /// Backlog only: held by the plan's usage limit until then (Unix seconds).
     pub limited_until: Option<u64>,
+    /// Backlog only: it would start by itself but for a low disk.
+    pub waiting_for_disk: bool,
     /// Where Proof stands: `queued`, `proving`, or in Review and Done how the
     /// last one ended (`proved`, `partly`, `held`, `failed`, `gave_up`,
     /// `nothing_to_run`).
@@ -389,6 +391,7 @@ fn ticket_dto(
         checks_queued: false,
         checks: None,
         limited_until: None,
+        waiting_for_disk: false,
         kind: t.kind.as_str().to_string(),
         parent_id: t.parent_id,
         subtask_ids: Vec::new(),
@@ -709,6 +712,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         Ok((cfg, rows))
     })?;
     let limited = eng.host().limited_until();
+    let disk_low = eng.disk_low_now(project);
     let moving = eng.with_db(|db| db.moves(project))?;
     // No git here: it would hold back every board. Diffs are stored ones, kept fresh behind.
     eng.refresh_diffs(project);
@@ -747,6 +751,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                     && !(t.proposed || unapproved || *waiting)
                     && !autoplan::unplanned(t, auto.as_ref());
                 dto.limited_until = limited.filter(|_| would_start);
+                dto.waiting_for_disk = disk_low && would_start;
                 dto.plan_stage = stage.0.to_string();
                 dto.naming = stage.1;
                 dto.model_pick = model_pick_dto(&cfg, t);

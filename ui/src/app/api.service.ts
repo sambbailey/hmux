@@ -46,7 +46,8 @@ export interface RunOn {
 }
 /** A ticket's checks while they wait for a turn or run. An older remote sends none. */
 export interface ChecksDto {
-  state: 'waiting' | 'running';
+  /** `disk`: waiting for disk space, before taking a turn. */
+  state: 'waiting' | 'running' | 'disk';
   /** Who has the turn a waiting check waits for, when known. */
   holder?: string;
   /** When the wait, or the run, began (Unix ms). */
@@ -1121,6 +1122,8 @@ export interface TicketDto {
   reviewQueuePosition?: number | null;
   /** Backlog only: held by the plan's usage limit until then (Unix seconds). */
   limitedUntil?: number | null;
+  /** Backlog only: it would start by itself but for a low disk. */
+  waitingForDisk?: boolean;
   /** `epic` tickets are split into sub-tasks and run by a lead; absent means `task`. */
   kind?: 'task' | 'epic';
   /** Sub-task only: the epic it belongs to. */

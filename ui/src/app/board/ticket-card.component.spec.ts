@@ -50,6 +50,13 @@ describe('TicketCardComponent', () => {
     expect(line(at - 3 * 86_400_000)).toBe('Waiting for limit · Sat 16:10');
   });
 
+  it('a Backlog ticket held by a low disk says so, plainly', () => {
+    const el = render({ state: 'backlog', agentId: null, waitingForDisk: true });
+    expect(el.querySelector('.line')?.textContent).toBe('Waiting for disk space');
+    expect(el.querySelector('.line')?.className).not.toContain('err');
+    expect(render({ state: 'backlog', agentId: null }).textContent).not.toContain('disk');
+  });
+
   it('says nothing about the limit otherwise', () => {
     expect(render({ progress: 'writing tests' }).textContent).not.toContain('limit');
   });
@@ -269,7 +276,7 @@ describe('TicketCardComponent planning', () => {
 });
 
 describe('TicketCardComponent checks queue', () => {
-  const at = (state: 'waiting' | 'running', holder?: string) => ({ state, holder, sinceMs: 100_000 - 65_000 });
+  const at = (state: 'waiting' | 'running' | 'disk', holder?: string) => ({ state, holder, sinceMs: 100_000 - 65_000 });
   const read = (el: HTMLElement) => [el.querySelector('.line')?.textContent, el.querySelector('.time')?.textContent ?? null, el.querySelector('.dot')?.getAttribute('data-status')];
 
   it('says where the checks stand and for how long', () => {
@@ -317,6 +324,12 @@ describe('TicketCardComponent checks queue', () => {
     it('says the review passed while the checks go on', () => {
       expect(card({ subStatus: 'running checks', checks: at('running') })).toMatchObject({ read: ['Review passed · checks running', '1:05', 'checks'], who: 'Claude' });
       expect(card({ subStatus: 'running checks', checks: at('waiting') }).read[0]).toBe('Review passed · checks waiting');
+    });
+
+    it('says the checks wait for disk space, with the waiting dot', () => {
+      expect(card({ checks: at('disk') }).read).toEqual(['Reviewing · checks waiting for disk space', '1:05', 'limited']);
+      expect(card({ subStatus: 'running checks', checks: at('disk') }).read[0]).toBe('Review passed · checks waiting for disk space');
+      expect(card({ subStatus: 'merging', checks: at('disk') }).read).toEqual(['Checks waiting for disk space', '1:05', 'limited']);
     });
 
     it('keeps the round in the tooltip', () => {

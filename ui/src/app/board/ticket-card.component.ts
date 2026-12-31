@@ -16,7 +16,8 @@ export function reviewAndChecks(t: TicketDto): string | null {
   const both = t.subStatus === 'checking and reviewing';
   if (t.state !== 'review' || (!both && t.subStatus !== 'running checks')) return null;
   const review = !both ? 'Review passed' : t.reviewQueuePosition ? `In review queue #${t.reviewQueuePosition}` : 'Reviewing';
-  return `${review} · ${t.checks?.state === 'running' ? 'checks running' : 'checks waiting'}`;
+  const checks = t.checks?.state === 'running' ? 'checks running' : t.checks?.state === 'disk' ? 'checks waiting for disk space' : 'checks waiting';
+  return `${review} · ${checks}`;
 }
 
 /** How hmux's own planning of a ticket reads on its card and page. */
@@ -43,7 +44,7 @@ export function autoPlanWords(t: Pick<TicketDto, 'autoPlan' | 'waiting' | 'start
 /** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
 export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan' | 'checks'> & { subStatus?: string | null }): string {
   if (planStuck(t.autoPlan)) return 'needs_you';
-  if (t.checks && t.state !== 'blocked') return t.checks.state === 'waiting' ? 'limited' : 'checks';
+  if (t.checks && t.state !== 'blocked') return t.checks.state === 'running' ? 'checks' : 'limited';
   switch (t.state) {
     case 'in_progress': return 'running';
     case 'blocked': return 'needs_you';
@@ -186,7 +187,9 @@ export class TicketCardComponent {
   });
   protected readonly limitLine = computed(() => {
     const at = this.limitMs();
-    return at === null ? '' : `Waiting for limit · ${formatWhen(at, this.now())}`;
+    if (at !== null) return `Waiting for limit · ${formatWhen(at, this.now())}`;
+    const t = this.ticket();
+    return t.state === 'backlog' && t.waitingForDisk ? 'Waiting for disk space' : '';
   });
   protected readonly dot = computed(() => {
     if (this.ticket().proof === 'queued') return 'idle';

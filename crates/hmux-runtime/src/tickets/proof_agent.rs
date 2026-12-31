@@ -284,7 +284,7 @@ impl TicketEngine {
     /// Claim each ticket waiting in `proving` and let it wait for this
     /// machine's turn.
     pub(super) fn schedule_proofs(&self, project: &str) {
-        if self.host().quiet() || self.held_by_limit() {
+        if self.host().quiet() || self.held_by_limit() || self.disk_low(project) {
             return;
         }
         let claimed = {

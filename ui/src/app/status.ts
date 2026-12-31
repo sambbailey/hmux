@@ -41,12 +41,14 @@ export function shownStatus(a: Pick<AgentDto, 'status' | 'checks'>): string {
 
 export function checksLabel(c: ChecksDto): string {
   if (c.state === 'running') return 'Running checks';
+  if (c.state === 'disk') return 'Checks waiting for disk space';
   return c.holder ? `Waiting to run checks · after ${c.holder}` : 'Waiting to run checks';
 }
 
-/** The short form for a tab: `queued 2:10` or `checks 3:05`. */
+/** The short form for a tab: `queued 2:10`, `disk 2:10` or `checks 3:05`. */
 export function checksTab(c: ChecksDto, now: number): string {
-  return `${c.state === 'waiting' ? 'queued' : 'checks'} ${formatElapsed(now - c.sinceMs)}`;
+  const word = c.state === 'waiting' ? 'queued' : c.state === 'disk' ? 'disk' : 'checks';
+  return `${word} ${formatElapsed(now - c.sinceMs)}`;
 }
 
 /** When the usage limit an agent waits for lifts (ms), or null when it isn't waiting. */

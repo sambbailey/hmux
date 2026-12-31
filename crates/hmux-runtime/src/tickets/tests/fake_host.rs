@@ -109,6 +109,10 @@ pub enum HostCall {
         agent: String,
         why: String,
     },
+    AlertOwner {
+        title: String,
+        body: String,
+    },
 }
 
 pub type PromptHook = Box<dyn Fn(&str) + Send>;
@@ -133,6 +137,8 @@ pub struct FakeHost {
     pub tmux_died: std::sync::atomic::AtomicBool,
     /// When the usage limit lifts, while it is hit.
     pub limited_until: Mutex<Option<u64>>,
+    /// Bytes free on every volume: plenty unless a test says otherwise.
+    pub free: Mutex<Option<u64>>,
     /// When everything was stopped, while the project is held.
     pub held_since: Mutex<Option<u64>>,
     busy: Mutex<HashSet<String>>,
@@ -182,6 +188,7 @@ impl FakeHost {
             texts: Default::default(),
             tmux_died: Default::default(),
             limited_until: Mutex::new(None),
+            free: Mutex::new(Some(1_000 * hmux_core::disk::GB)),
             held_since: Mutex::new(None),
             busy: Mutex::new(HashSet::new()),
             lost: Default::default(),
@@ -233,6 +240,11 @@ impl FakeHost {
 
     pub fn set_now(&self, ms: u64) {
         self.clock.store(ms, Ordering::SeqCst);
+    }
+
+    /// Set the bytes free on every volume.
+    pub fn set_free_gb(&self, gb: u64) {
+        *self.free.lock().unwrap() = Some(gb * hmux_core::disk::GB);
     }
 
     pub fn calls(&self) -> Vec<HostCall> {
@@ -583,6 +595,18 @@ impl TicketHost for FakeHost {
 
     fn limited_until(&self) -> Option<u64> {
         *self.limited_until.lock().unwrap()
+    }
+
+    fn free_bytes(&self, _path: &Path) -> Option<u64> {
+        *self.free.lock().unwrap()
+    }
+
+    fn disk_limits(&self) -> hmux_core::disk::Limits {
+        hmux_core::disk::Limits::default()
+    }
+
+    fn alert_owner(&self, title: String, body: String) {
+        self.rec(HostCall::AlertOwner { title, body });
     }
 
     fn recovering(&self) -> bool {

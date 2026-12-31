@@ -22,7 +22,7 @@ impl TicketEngine {
     /// than `reviewer_max_concurrent` reviewers hold a slot. A ticket without
     /// a slot stays `reviewing` (queued) until one frees up.
     pub(super) fn schedule_reviewers(&self, project: &str) {
-        if self.host().quiet() || self.held_by_limit() {
+        if self.host().quiet() || self.held_by_limit() || self.disk_low(project) {
             return;
         }
         let claimed = self.claim_reviewer_slots(project);

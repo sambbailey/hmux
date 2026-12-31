@@ -11,6 +11,7 @@ pub mod config;
 pub mod confirm;
 pub mod db;
 mod diff_stats;
+mod disk_guard;
 mod earlier_answers;
 pub mod effects;
 pub mod engine;

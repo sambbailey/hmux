@@ -15,6 +15,12 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// How often a check waiting for disk space looks again.
+#[cfg(not(test))]
+const DISK_POLL: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const DISK_POLL: Duration = Duration::from_millis(20);
+
 use anyhow::{anyhow, bail, Result};
 use hmux_core::store::AgentWorktree;
 use serde_json::json;
@@ -863,7 +869,40 @@ impl TicketEngine {
 
     /// This ticket's turn to run checks, waiting for one already running, and
     /// what the screen shows of it meanwhile.
-    fn check_turn(&self, project: &str, run: &Run, turn: Option<u64>) -> Option<(Slot, LiveCheck)> {
+    /// Show `state` as where the run's checks stand; the entry is made on
+    /// first use and lives as long as `shown`.
+    fn show_check(
+        &self,
+        shown: &OnceCell<LiveCheck>,
+        project: &str,
+        run: &Run,
+        state: ChecksState,
+        holder: Option<String>,
+    ) {
+        let checks = ChecksDto {
+            state,
+            holder,
+            since_ms: self.host().now_ms(),
+        };
+        let live: &LiveCheck = shown.get_or_init(|| {
+            self.add_check_entry(Entry {
+                project: project.to_string(),
+                ticket: run.ticket_id,
+                run: run.id,
+                agent: run.agent_id.clone(),
+                checks: checks.clone(),
+            })
+        });
+        live.set(checks);
+    }
+
+    fn check_turn(
+        &self,
+        project: &str,
+        run: &Run,
+        turn: Option<u64>,
+        shown: &OnceCell<LiveCheck>,
+    ) -> Option<Slot> {
         let id = run.ticket_id;
         let label = self
             .with_db(|db| db.ticket(project, id))
@@ -874,24 +913,6 @@ impl TicketEngine {
             let dir = self.host().project_dir(other)?;
             Some(dir.file_name()?.to_string_lossy().into_owned())
         };
-        let shown = OnceCell::new();
-        let show = |state, holder| {
-            let checks = ChecksDto {
-                state,
-                holder,
-                since_ms: self.host().now_ms(),
-            };
-            let live: &LiveCheck = shown.get_or_init(|| {
-                self.add_check_entry(Entry {
-                    project: project.to_string(),
-                    ticket: id,
-                    run: run.id,
-                    agent: run.agent_id.clone(),
-                    checks: checks.clone(),
-                })
-            });
-            live.set(checks);
-        };
         let what = live_checks::turn_name(&label, project);
         let slot = checks::slot(&what, || {
             // With more slots than one it would be a guess.
@@ -899,18 +920,59 @@ impl TicketEngine {
                 .then(|| full_run::holder(&checks::lock_path()))
                 .flatten()
                 .and_then(|(_, what)| live_checks::holder_name(&what, &label, project, folder_of));
-            show(ChecksState::Waiting, holder);
+            self.show_check(shown, project, run, ChecksState::Waiting, holder);
             self.at_checks(project, id, run.id)
                 && turn.is_none_or(|n| self.check_turn_is(project, id, n))
         })?;
-        show(ChecksState::Running, None);
-        Some((slot, shown.into_inner()?))
+        self.show_check(shown, project, run, ChecksState::Running, None);
+        Some(slot)
+    }
+
+    /// Wait, holding no full-run turn, while the project's disk is low.
+    /// False when the ticket stopped wanting these checks meanwhile.
+    fn wait_for_disk(
+        &self,
+        project: &str,
+        run: &Run,
+        shown: &OnceCell<LiveCheck>,
+        wanted: &dyn Fn() -> bool,
+    ) -> bool {
+        if !self.disk_low(project) {
+            return true;
+        }
+        self.show_check(shown, project, run, ChecksState::Disk, None);
+        let _rest = self.rest();
+        loop {
+            std::thread::sleep(DISK_POLL);
+            if !wanted() {
+                return false;
+            }
+            if !self.disk_low(project) {
+                return true;
+            }
+        }
+    }
+
+    /// Whether a finished check only waited for disk space: the script said
+    /// so, or it ran out of space while the disk is below the stop level.
+    fn waited_for_disk(&self, project: &str, out: &checks::CheckOutcome) -> bool {
+        let said = out.exit_code == Some(hmux_core::disk::WAIT_EXIT)
+            && out
+                .output_tail
+                .lines()
+                .any(|l| l.starts_with(hmux_core::disk::WAIT_LINE));
+        let failed = out.exit_code != Some(0) || out.timed_out;
+        said || (failed
+            && hmux_core::disk::is_full_text(&out.output_tail)
+            && self.disk_below_stop(project))
     }
 
     /// Run the check command once in the run's worktree and record it.
     /// Returns (passed, output tail for the agent, the shown state), or `None`
     /// when the ticket stopped wanting checks while it waited its turn, or
     /// `turn` stopped being its checks' number while they waited or ran.
+    /// While the disk is low it waits; a run that only waited for disk space
+    /// is not recorded and is run again once there is room.
     pub(super) fn check_once(
         &self,
         project: &str,
@@ -920,25 +982,45 @@ impl TicketEngine {
     ) -> Result<Option<(bool, String, LiveCheck)>> {
         let id = run.ticket_id;
         let current = || turn.is_none_or(|n| self.check_turn_is(project, id, n));
-        let Some((slot, shown)) = self.check_turn(project, run, turn) else {
+        let wanted = || self.at_checks(project, id, run.id) && current();
+        let shown = OnceCell::new();
+        let cwd = self.run_cwd(project, run);
+        let (out, started_ms, head) = loop {
+            if !self.wait_for_disk(project, run, &shown, &wanted) {
+                return Ok(None);
+            }
+            let Some(slot) = self.check_turn(project, run, turn, &shown) else {
+                return Ok(None);
+            };
+            let started_ms = self.host().now_ms();
+            let head = super::git::rev(&cwd, "HEAD").ok();
+            let out = checks::run_in(
+                Some(&slot),
+                cfg.base_branch.as_deref(),
+                &cfg.check_command,
+                &cwd,
+                Duration::from_secs(cfg.check_timeout_secs),
+                TAIL_BYTES,
+                &[],
+                &|| !current(),
+            );
+            if out.stopped {
+                return Ok(None);
+            }
+            if self.waited_for_disk(project, &out) {
+                eventlog::log(format!(
+                    "checks of {project}/T-{id} wait for disk space: {}",
+                    out.output_tail.lines().last().unwrap_or("")
+                ));
+                self.disk_was_full(project);
+                drop(slot);
+                continue;
+            }
+            break (out, started_ms, head);
+        };
+        let Some(shown) = shown.into_inner() else {
             return Ok(None);
         };
-        let cwd = self.run_cwd(project, run);
-        let started_ms = self.host().now_ms();
-        let head = super::git::rev(&cwd, "HEAD").ok();
-        let out = checks::run_in(
-            Some(&slot),
-            cfg.base_branch.as_deref(),
-            &cfg.check_command,
-            &cwd,
-            Duration::from_secs(cfg.check_timeout_secs),
-            TAIL_BYTES,
-            &[],
-            &|| !current(),
-        );
-        if out.stopped {
-            return Ok(None);
-        }
         let passed = out.exit_code == Some(0) && !out.timed_out;
         let tail = if out.timed_out {
             format!(

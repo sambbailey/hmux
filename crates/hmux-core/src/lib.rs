@@ -7,6 +7,7 @@ pub mod claude_sessions;
 pub mod claude_window;
 pub mod control;
 pub mod data_lock;
+pub mod disk;
 pub mod env;
 pub mod flavor;
 pub mod full_run;

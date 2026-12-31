@@ -9,6 +9,8 @@
 # everything. The daemon's tests run again as the dev and qa flavours only with
 # `--all`. Do a full run (`scripts/ticket-checks.sh --all`) before a push.
 #
+# Below the disk's stop level it runs nothing and exits 75 (see below).
+#
 # Usage: scripts/ticket-checks.sh [--all]
 set -eu
 
@@ -26,6 +28,13 @@ flavours=${1:-}
 if [ -z "${HMUX_CHECKS_QUEUED:-}" ]; then
   export HMUX_CHECKS_QUEUED=1
   exec "$(dirname "$0")/full-run.sh" "$0" "$@"
+fi
+
+# Not on a full disk (docs/machine-settings.md, HMUX_DISK_STOP_GB): exit 75 with
+# a line starting `hmux: waiting for disk space`, which the board takes as a
+# wait, not a failure. An hmux without `disk-room` is not asked.
+if command -v hmux >/dev/null 2>&1 && hmux disk-room --supported >/dev/null 2>&1; then
+  hmux disk-room "$HOME/Library/Caches" || exit 75
 fi
 
 # Low priority, and how many build jobs: by day 4 at nice 15, more in this

@@ -13,6 +13,7 @@ HMUX_CHECKS_NIGHT_NICE=5
 HMUX_CHECKS_NIGHT_START=23:00
 HMUX_CHECKS_NIGHT_END=07:00
 HMUX_FULL_RUNS=1
+HMUX_DISK_STOP_GB=20
 ```
 
 | key | default | valid | meaning |
@@ -24,6 +25,7 @@ HMUX_FULL_RUNS=1
 | `HMUX_CHECKS_NIGHT_START` | none | `HH:MM` | first minute of the window |
 | `HMUX_CHECKS_NIGHT_END` | none | `HH:MM` | first minute after it |
 | `HMUX_FULL_RUNS` | 1 | 1 to 8 | full test runs that may go at once |
+| `HMUX_DISK_STOP_GB` | 20 | 0 to 500 | below this many GB free the board starts nothing new by itself and full checks wait; they go again at 5 GB more; 0 turns it off |
 
 - `KEY=value` lines. Spaces around the key and the value are ignored, a line
   starting with `#` is a comment, and the last line for a key wins.

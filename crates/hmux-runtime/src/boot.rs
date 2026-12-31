@@ -204,6 +204,7 @@ pub fn start_session_watch<H: Host>(host: H) {
             tmux_recovery::tick(&host);
             if let Some(engine) = host.ticket_engine() {
                 engine.limit_tick();
+                engine.disk_tick();
                 engine.trigger_tick();
             }
         });
