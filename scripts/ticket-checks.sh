@@ -79,9 +79,9 @@ run_rust() {
   step cargo clippy --workspace --all-targets -- -D warnings
 
   # Every test runs; the few that failed get one more run, alone.
-  step scripts/test-retry.sh cargo test --workspace
-  step scripts/test-retry.sh cargo test -p hmux-daemon --features dev
-  step scripts/test-retry.sh cargo test -p hmux-daemon --features qa
+  step scripts/rust-tests.sh --workspace
+  step scripts/rust-tests.sh -p hmux-daemon --features dev
+  step scripts/rust-tests.sh -p hmux-daemon --features qa
 }
 
 run_ui() {
