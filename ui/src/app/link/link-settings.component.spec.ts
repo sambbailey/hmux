@@ -9,6 +9,7 @@ import { WorkspaceStore } from '../workspace-store';
 import { LinkSettingsComponent } from './link-settings.component';
 import { LinkService, LinkState } from './link.service';
 import { SharedSettingsService } from './shared-settings.service';
+import { TicketMoveService } from './ticket-move.service';
 import { MOCK_LINK } from './mock-link';
 import { linkState } from './testing';
 
@@ -48,6 +49,7 @@ describe('LinkSettingsComponent', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: LinkService, useValue: { ...links, state: () => state, online: () => online } },
+        { provide: TicketMoveService, useValue: { settle: async () => {} } },
         { provide: SharedSettingsService, useValue: { ...shared, left: () => left } },
         { provide: RemotesService, useValue: { remotes, status } },
         { provide: WorkspaceStore, useValue: { workspaces } },
@@ -142,7 +144,7 @@ describe('LinkSettingsComponent', () => {
     expect(text).toContain('5 tickets have not been brought in.');
     expect(links.unlink).not.toHaveBeenCalled();
     ([...el.querySelectorAll('hmx-confirm-dialog button')].at(-1) as HTMLButtonElement).click();
-    expect(links.unlink).toHaveBeenCalledWith('w1');
+    await vi.waitFor(() => expect(links.unlink).toHaveBeenCalledWith('w1'));
   });
 
   const linkedTo = (over: object = {}) => workspaces.set([{ ...local, link: { ...MOCK_LINK, remoteName: 'devbox', ...over } }, theirs]);

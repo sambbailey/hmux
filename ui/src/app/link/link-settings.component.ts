@@ -8,6 +8,7 @@ import { WorkspaceStore } from '../workspace-store';
 import { LinkOptions, LinkService } from './link.service';
 import { SettingDiff } from './shared-settings';
 import { SharedSettingsService } from './shared-settings.service';
+import { TicketMoveService } from './ticket-move.service';
 
 function errText(e: unknown): string {
   return typeof e === 'string' ? e : ((e as { message?: string })?.message ?? String(e));
@@ -275,7 +276,10 @@ export class LinkSettingsComponent {
 
   protected async unlink(): Promise<void> {
     this.confirming.set(false);
-    await this.tried(() => this.links.unlink(this.workspaceId()));
+    const id = this.workspaceId();
+    // Finish what can be finished first; unlinking releases the rest.
+    if (this.online()) await this.injector.get(TicketMoveService).settle(id).catch(() => {});
+    await this.tried(() => this.links.unlink(id));
   }
 
   protected async options(o: LinkOptions): Promise<void> {

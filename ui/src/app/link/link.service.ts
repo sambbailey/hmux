@@ -426,7 +426,7 @@ export class LinkService {
 }
 
 /** The remote doesn't know the call. */
-function olderRemote(e: unknown): boolean {
+export function olderRemote(e: unknown): boolean {
   return (e as { code?: string })?.code === 'not_found' || text(e).includes('no such method');
 }
 
