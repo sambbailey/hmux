@@ -164,7 +164,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
       @if (ticket().branch; as b) {
         <div class="field"><span class="fk">Branch</span><span class="fv mono" [title]="b">{{ b }}</span></div>
       }
-      @if (ticket().diffStat; as d) {
+      @if (diffStat(); as d) {
         <div class="field"><span class="fk">Changes</span><span class="fv mono">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }} <span class="add">+{{ d[1] }}</span> <span class="del">−{{ d[2] }}</span></span></div>
       }
       @if (check(); as c) {
@@ -223,6 +223,11 @@ export class ReviewDrawerComponent {
   readonly parent = input<TicketDto | null>(null);
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
+  /** Fresh from the details; the board's is the last one stored, and only for Review. */
+  protected readonly diffStat = computed(() => {
+    const d = this.detail()?.ticket;
+    return (d?.id === this.ticket().id ? d.diffStat : null) ?? this.ticket().diffStat;
+  });
   /** Commits on the branch; the list itself opens under Changes on demand. */
   protected readonly commitCount = signal(0);
   protected readonly showCommits = signal(false);
