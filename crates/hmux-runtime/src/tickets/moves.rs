@@ -390,6 +390,16 @@ pub fn moves(eng: &TicketEngine, project: &str) -> Result<Vec<MoveRow>> {
 /// End this side of a move. A row already past `end` is returned as it is, so
 /// every call can be repeated.
 pub fn move_end(eng: &TicketEngine, project: &str, key: &str, end: MoveEnd) -> Result<MoveRow> {
+    if end == MoveEnd::Refuse {
+        // One lock for the look and the write: an arrival still running can't slip between.
+        let now = eng.host().now_ms();
+        let row = eng.with_db(|db| db.refuse_move(project, key, now))?;
+        if row.status == "refused" {
+            let _ = std::fs::remove_dir_all(incoming(eng, key));
+            eng.after(project);
+        }
+        return Ok(row);
+    }
     let (out, inn) = eng.with_db(|db| {
         Ok::<_, anyhow::Error>((
             db.move_row(project, key, "out")?,
@@ -403,16 +413,7 @@ pub fn move_end(eng: &TicketEngine, project: &str, key: &str, end: MoveEnd) -> R
             o => inn.or(o),
         },
         MoveEnd::Settle | MoveEnd::Drop => inn.or(out),
-        MoveEnd::Refuse => inn.or_else(|| {
-            Some(MoveRow {
-                key: key.to_string(),
-                dir: "in".into(),
-                // Stored below.
-                status: "new".into(),
-                machine: String::new(),
-                ticket_id: None,
-            })
-        }),
+        MoveEnd::Refuse => unreachable!("ended above"),
     };
     let row = row.ok_or_else(|| anyhow!("no such move"))?;
     let held = row.status == "held";
@@ -427,7 +428,6 @@ pub fn move_end(eng: &TicketEngine, project: &str, key: &str, end: MoveEnd) -> R
             delete_if_there(eng, project, row.ticket_id)?;
             "refused"
         }
-        (MoveEnd::Refuse, _) if row.status == "new" => "refused",
         _ => {
             if row.status == "refused" {
                 let _ = std::fs::remove_dir_all(incoming(eng, key));
@@ -440,7 +440,7 @@ pub fn move_end(eng: &TicketEngine, project: &str, key: &str, end: MoveEnd) -> R
         ..row
     };
     let now = eng.host().now_ms();
-    eng.with_db(|db| db.set_move(project, &row, now))?;
+    let row = eng.with_db(|db| db.end_held(project, &row, now))?;
     if row.status == "refused" {
         let _ = std::fs::remove_dir_all(incoming(eng, key));
     }

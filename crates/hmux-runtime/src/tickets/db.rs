@@ -863,6 +863,34 @@ impl Db {
         write_move(&self.conn, project, row, now_ms)
     }
 
+    /// Take back an arrival that hasn't happened: `insert_moved` with this key
+    /// fails from now on. An arrival that got here first is returned as it is.
+    pub fn refuse_move(&mut self, project: &str, key: &str, now_ms: u64) -> Result<MoveRow> {
+        if let Some(row) = load_move(&self.conn, project, key, "in")? {
+            return Ok(row);
+        }
+        let row = MoveRow {
+            key: key.to_string(),
+            dir: "in".into(),
+            status: "refused".into(),
+            machine: String::new(),
+            ticket_id: None,
+        };
+        write_move(&self.conn, project, &row, now_ms)?;
+        Ok(row)
+    }
+
+    /// Store how a held move ended. One that already ended is returned as it is.
+    pub fn end_held(&mut self, project: &str, row: &MoveRow, now_ms: u64) -> Result<MoveRow> {
+        if let Some(old) = load_move(&self.conn, project, &row.key, &row.dir)? {
+            if old.status != "held" {
+                return Ok(old);
+            }
+        }
+        write_move(&self.conn, project, row, now_ms)?;
+        Ok(row.clone())
+    }
+
     /// The held move of this ticket, or of its epic.
     pub fn held_move(&self, project: &str, id: u32) -> Result<Option<MoveRow>> {
         Ok(self
@@ -3465,6 +3493,37 @@ mod tests {
             .unwrap();
         assert_eq!(again, 2);
         assert_eq!(db.tickets("A").unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_move_that_is_no_longer_held_is_not_overwritten() {
+        let mut db = Db::open_in_memory().unwrap();
+        let all = [moved(1, nt("one"))];
+        let id = db
+            .insert_moved("A", &incoming("k"), &all, 1, |_| Ok(()))
+            .unwrap();
+        let row = db.refuse_move("A", "k", 2).unwrap();
+        assert_eq!((row.status.as_str(), row.ticket_id), ("held", Some(id)));
+        assert_eq!(db.move_row("A", "k", "in").unwrap(), Some(row.clone()));
+
+        let as_status = |status: &str| MoveRow {
+            status: status.into(),
+            ..row.clone()
+        };
+        assert_eq!(
+            db.end_held("A", &as_status("settled"), 3).unwrap().status,
+            "settled"
+        );
+        assert_eq!(
+            db.end_held("A", &as_status("refused"), 4).unwrap().status,
+            "settled"
+        );
+
+        assert_eq!(db.refuse_move("A", "new", 5).unwrap().status, "refused");
+        let e = db
+            .insert_moved("A", &incoming("new"), &all, 6, |_| Ok(()))
+            .unwrap_err();
+        assert!(e.to_string().contains("taken back"), "{e}");
     }
 
     #[test]

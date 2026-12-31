@@ -449,7 +449,8 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
   });
   /** Boards whose tickets merge with nothing run. */
   protected readonly unchecked = computed(() => {
-    const w = this.project();
+    // Any machine's: an unlinked remote's board is set here too.
+    const w = this.store.workspaces().find((x) => x.id === this.ws());
     if (!w || w.isHome || w.isRepo === false) return [];
     const blank = (c: Record<string, unknown> | null) => !!c && !String(c['check_command'] ?? '').trim();
     const out = blank(this.cfg()) ? ['No check command: tickets here merge without hmux running any checks.'] : [];

@@ -120,6 +120,14 @@ describe('RunsOnComponent', () => {
     expect(editor.carryMessage).toHaveBeenCalledWith({ ws: 'w1', id: 4 }, { ws: 'r1', id: 1004 }, null);
   });
 
+  it('opens the moved ticket even when the message can’t follow', async () => {
+    const { press, editor, text } = await setup();
+    editor.carryMessage.mockRejectedValueOnce(new Error('gone'));
+    await press(1);
+    expect(editor.moved()).toEqual({ from: { ws: 'w1', id: 4 }, to: { ws: 'r1', id: 1004 } });
+    expect(text('[role="alert"]')).toBe('gone');
+  });
+
   it('asks first when a planning chat or a tie is lost', async () => {
     const { press, moves, el, settle } = await setup({
       planner: 'p1',

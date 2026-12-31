@@ -203,8 +203,12 @@ export class RunsOnComponent {
     const there = await this.moves.move(ws, id, to);
     const from = { ws, id };
     const next = { ws: there.workspaceId, id: there.id };
-    await this.editor.carryMessage(from, next, chat);
-    // Kept on a service: this page may be gone already, its ticket having left the board.
-    this.editor.moved.set({ from, to: next });
+    try {
+      await this.editor.carryMessage(from, next, chat);
+    } finally {
+      // The ticket has moved, whatever became of the message.
+      // Kept on a service: this page may be gone already, its ticket having left the board.
+      this.editor.moved.set({ from, to: next });
+    }
   }
 }

@@ -74,6 +74,27 @@ describe('TicketEditorService', () => {
     expect(api.ticketCreate).not.toHaveBeenCalled();
   });
 
+  it('carries a moved ticket’s message when its picture can’t be read', async () => {
+    api.imagePreview.mockRejectedValueOnce(new Error('gone'));
+    const drafts = TestBed.inject(ChatDrafts);
+    saved();
+    drafts.set(tabs.keyOf(WS, 7), 'look at this');
+    drafts.setFiles(tabs.keyOf(WS, 7), ['/here/a.png', '/here/notes.txt']);
+    await editor.carryMessage({ ws: WS, id: 7 }, { ws: 'far', id: 1004 });
+    expect(drafts.get(tabs.keyOf('far', 1004))).toBe('look at this');
+    expect(drafts.files(tabs.keyOf('far', 1004))).toEqual(['/here/notes.txt']);
+  });
+
+  it('keeps the blank page when a screenshot can’t be copied, and says so', async () => {
+    api.imagePreview.mockRejectedValueOnce(new Error('gone'));
+    blank().setScreenshots(['/here/a.png']);
+    TestBed.inject(ChatDrafts).set(tabs.keyOf(WS, NEW_TICKET), 'look at this');
+    await expect(editor.carryBlank(WS, 'far')).rejects.toThrow('Couldn’t copy a picture');
+    expect(board.draft(WS).screenshots).toEqual(['/here/a.png']);
+    expect(TestBed.inject(ChatDrafts).get(tabs.keyOf(WS, NEW_TICKET))).toBe('look at this');
+    expect(TestBed.inject(ChatDrafts).get(tabs.keyOf('far', NEW_TICKET))).toBe('');
+  });
+
   it('a blank page with no words creates nothing', async () => {
     const s = blank();
     s.set('title', '  ');

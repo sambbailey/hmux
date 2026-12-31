@@ -506,6 +506,17 @@ describe('BoardSettingsComponent', () => {
       expect(warnings((await open({ isHome: true })).el)).toEqual([]);
     });
 
+    it('warns for a remote workspace that is not linked, until a command is saved', async () => {
+      const { el, f } = await open({ connectionId: 'r1' });
+      expect(warnings(el)).toEqual([here]);
+      const input = row(el, 'check_command').querySelector('input')!;
+      input.value = 'npm test';
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new Event('blur'));
+      await settle(f);
+      expect(warnings(el)).toEqual([]);
+    });
+
     it('warns for the remote too, and shows one Run at once per machine', async () => {
       far.set({ check_command: '  ', max_concurrent: 3 });
       const { el, f } = await open({ link: { ...MOCK_LINK, remoteName: 'devbox' } });
