@@ -331,6 +331,10 @@ impl Drop for World {
 /// `hmux-hook`, built now: cargo does not build another package's program for
 /// this test, and what is there may be old or a placeholder.
 fn built_hook() -> PathBuf {
+    hmux_test_util::built_program(|| Some(build_hook())).unwrap()
+}
+
+fn build_hook() -> PathBuf {
     let mut cargo = Command::new(env!("CARGO"));
     cargo
         .args(["build", "-q", "-p", "hmux-hook", "-j", "4"])

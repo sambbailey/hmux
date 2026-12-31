@@ -46,3 +46,14 @@ HMUX_FULL_RUNS=1
   to `~/Library/Caches/hmux-checks/target`) or container volume, about 20 GB each.
 - **Every hmux on the machine must be up to date** (apps, daemons and the `hmux`
   command). An older one only knows slot 1, and would queue behind it.
+
+## cargo-nextest
+
+Optional. Where `cargo nextest --version` works, the checks run the Rust tests
+with it (`scripts/rust-tests.sh`), which is faster; version 0.9.155 was
+measured (`docs/qa/2026-12-30-t46-timings.md`). To install it, download the
+binary archive for your system and its `.sha256` file from the GitHub release
+`cargo-nextest-0.9.155` of `nextest-rs/nextest`, check it
+(`shasum -a 256 -c <file>.sha256`), and unpack `cargo-nextest` into
+`~/.cargo/bin`. Deleting `~/.cargo/bin/cargo-nextest` goes back to `cargo test`.
+

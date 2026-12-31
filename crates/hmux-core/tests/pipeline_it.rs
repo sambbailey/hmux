@@ -64,27 +64,10 @@ fn spawn(c: &mut Command) -> Child {
 fn hook_bin() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut c = Command::new(cargo);
-        c.args(["build", "-q", "-p", "hmux-hook", "--message-format=json"])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .stdout(Stdio::piped());
-        if !cfg!(debug_assertions) {
-            c.arg("--release");
-        }
-        let out = c.output().expect("run cargo build -p hmux-hook");
-        assert!(out.status.success(), "cargo build -p hmux-hook failed");
-        let bin = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-            .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "hmux-hook")
-            .find_map(|m| m["executable"].as_str().map(PathBuf::from))
-            .expect("cargo reported no hmux-hook executable");
-        assert!(bin.is_file(), "{} missing", bin.display());
-        // The build usually relinks the binary, and the first exec of a
-        // freshly linked binary is slowed by macOS's security scan. Pay that
-        // once here (no HMUX_AGENT_ID → instant no-op) so no test's timed
-        // section does.
+        let bin = hmux_test_util::built_program(|| Some(build_hook())).unwrap();
+        // The first exec of a freshly linked binary is slowed by macOS's
+        // security scan. Pay that once here (no HMUX_AGENT_ID → instant no-op)
+        // so no test's timed section does.
         let st = spawn(
             Command::new(&bin)
                 .arg("Stop")
@@ -98,6 +81,27 @@ fn hook_bin() -> &'static Path {
         assert!(st.success(), "warm-up exec of hmux-hook failed");
         bin
     })
+}
+
+fn build_hook() -> PathBuf {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let mut c = Command::new(cargo);
+    c.args(["build", "-q", "-p", "hmux-hook", "--message-format=json"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdout(Stdio::piped());
+    if !cfg!(debug_assertions) {
+        c.arg("--release");
+    }
+    let out = c.output().expect("run cargo build -p hmux-hook");
+    assert!(out.status.success(), "cargo build -p hmux-hook failed");
+    let bin = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "hmux-hook")
+        .find_map(|m| m["executable"].as_str().map(PathBuf::from))
+        .expect("cargo reported no hmux-hook executable");
+    assert!(bin.is_file(), "{} missing", bin.display());
+    bin
 }
 
 fn fake_claude() -> PathBuf {
