@@ -22,3 +22,4 @@ Browser mock: `npx ng serve`, then `?mock=1&link=ready` or `link=offline`. The m
 12. **Older remote** (a server from before this change): settings it doesn't know are left out, its tickets show, Runs on says to update hmux there.
 13. **Unlinked** workspaces look and behave as before.
 14. **Chat tickets** (not run). In a linked workspace, ask a Mac chat to create a ticket with **New tickets run on** set to This Mac, then to the remote, then with the remote's server stopped: each reply names the right machine. Then have it create, edit, start, answer, approve and send back a remote ticket, and open the ticket: Activity has a line "… by a chat on the linked Mac" for each.
+15. **Unlink while cut** (not run). Both directions: cut a move as in check 4, unlink with the remote's server stopped, then start the server. The ticket is on exactly one machine, is not "Arriving from …", and can be edited, started and deleted there.
