@@ -1034,7 +1034,44 @@ impl TicketEngine {
         );
     }
 
+    /// A reviewer's plan that may no longer approve itself (unattended went
+    /// off, or agent tickets are held) waits for the owner. True when it does.
+    pub(super) fn set_reviewer_plan_aside(&self, project: &str, id: u32) -> bool {
+        let done = self.with_db(|db| {
+            let (Some(mut a), Some(t)) = (db.auto_plan(project, id)?, db.ticket(project, id)?)
+            else {
+                return Ok(None);
+            };
+            if !matches!(t.created_by, CreatedBy::Reviewer(_)) || !unplanned(&t, Some(&a)) {
+                return Ok(None);
+            }
+            let cfg = config::in_force(db, project)?;
+            if approves_itself(&t, &cfg, parked(&db.events(project, id)?)) {
+                return Ok(None);
+            }
+            a.phase = Phase::Ready;
+            let checker = a.checker.take();
+            db.set_auto_plan(project, id, &a)?;
+            Ok::<_, anyhow::Error>(Some(checker))
+        });
+        match done {
+            Ok(Some(checker)) => {
+                self.close_checker(checker);
+                self.after(project);
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                eventlog::log(format!("auto plan {project}/T-{id} failed: {e:#}"));
+                false
+            }
+        }
+    }
+
     pub(super) fn finish_auto_plan(&self, project: &str, id: u32) {
+        if self.set_reviewer_plan_aside(project, id) {
+            return;
+        }
         if let Err(e) = auto_approve(self, project, id) {
             // Refused: the planner's to put right, as a failed turn is.
             let back = self.with_db(|db| {

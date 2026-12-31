@@ -42,6 +42,10 @@ const OVER: &str = "This check is over.";
 
 impl TicketEngine {
     pub(super) fn start_plan_check(&self, project: &str, id: u32) {
+        // No check is spent on a plan that will wait anyway.
+        if self.set_reviewer_plan_aside(project, id) {
+            return;
+        }
         let done = self.with_db(|db| {
             let (Some(mut a), Some(t)) = (db.auto_plan(project, id)?, db.ticket(project, id)?)
             else {

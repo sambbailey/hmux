@@ -352,6 +352,50 @@ fn autoplan_reviewer_ticket_approves_itself_when_unattended() {
 }
 
 #[test]
+fn autoplan_reviewer_plan_waits_when_its_check_passes_attended() {
+    for off in [
+        json!({"unattended": false}),
+        json!({"check_command": ""}),
+        json!({"agent_ticket_mode": "hold"}),
+    ] {
+        let e = env(unattended());
+        let t = reviewer_planned(&e);
+        assert_eq!(e.phase(t), Phase::Checking);
+        commands::board_config_set(&e.eng, Some(P), &off).unwrap();
+        e.eng.idle();
+        e.pass_check(t);
+        let waits = e.ticket(t);
+        assert_eq!(e.phase(t), Phase::Ready, "{off}");
+        assert_eq!(waits.plan_approved_ms, None, "{off}");
+        assert!(waits.proposed, "{off}");
+        assert_eq!(waits.state, TicketState::Backlog, "{off}");
+
+        let on = json!({"unattended": true, "check_command": "true",
+                        "agent_ticket_mode": "auto"});
+        commands::board_config_set(&e.eng, Some(P), &on).unwrap();
+        e.eng.idle();
+        assert_eq!(e.phase(t), Phase::Checking, "{off}");
+    }
+}
+
+#[test]
+fn autoplan_reviewer_check_cut_off_is_not_run_again_attended() {
+    let e = env(unattended());
+    let t = reviewer_planned(&e);
+    let mut a = e.plan(t);
+    a.checker = None;
+    e.eng.with_db(|db| db.set_auto_plan(P, t, &a)).unwrap();
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({"unattended": false})))
+        .unwrap();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(e.phase(t), Phase::Ready);
+    assert_eq!(e.plan(t).checker, None);
+    assert_eq!(e.ticket(t).plan_approved_ms, None);
+}
+
+#[test]
 fn autoplan_held_and_dequeued_reviewer_tickets_wait_when_unattended() {
     for (hold, park) in [(true, false), (false, true)] {
         let mut cfg = unattended();
