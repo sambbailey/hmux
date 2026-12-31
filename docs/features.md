@@ -123,7 +123,7 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 **Running without you**
 
 - **Unattended:** one switch for tickets that run, get reviewed and merge with nobody there.
-- **Schedules:** create tickets every few hours, daily, on weekdays or on chosen days.
+- **Schedules:** create tickets every few hours, daily, on weekdays or on chosen days. Claude can list, add, change, pause, run and delete them from a chat.
 - **Stops log:** each time a ticket stopped, why, for how long and who settled it.
 
 **Settings:** defaults for every workspace, with overrides per workspace. These cover prompts, column names, branch names, merge messages, models, limits and timeouts.
@@ -146,6 +146,7 @@ Full guide: [remote-daemon.md](remote-daemon.md).
 ## iPhone app
 
 - One list of open questions from your connected machines. Answer with a tap or a line of text.
+- Also lists, for every workspace, a planner's open questions and Backlog tickets whose plan waits for your approval: pick or type an answer, approve, or request changes, as on the ticket page. An entry that was answered, approved or revised meanwhile says it is no longer waiting. These alert you and keep the computer awake like any question, and show in the Mac's Overview.
 - Alerts when an agent needs you, but not while you are at the Mac.
 - Needs your own Apple push key and an app signed with your own Apple account.
 - It only answers questions: no chats, terminals or board, by design.
@@ -241,6 +242,7 @@ Which tools an agent has depends on its role and your settings.
 | Teams | `team_message`, `team_roster`, `team_tasks`, `task_add`, `task_claim`, `task_done` |
 | Other agents | `ask_agent`, `reply_agent` |
 | Board, from a chat | `board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`, `board_approve_plan`, `board_message`; asking you first: `board_start`, `board_resume`, `board_move`, `board_send_back`, `board_approve`, `board_reset`, `board_delete` |
+| Schedules, from a chat | `board_schedule_list`, `board_schedule_get`; asking you first: `board_schedule_create`, `board_schedule_update` (turning one off never asks), `board_schedule_run_now`, `board_schedule_delete` |
 | Ticket agent | `ticket_get`, `ticket_progress`, `ticket_step_done`, `ticket_ask`, `ticket_answer`, `ticket_plan_change`, `ticket_create`, `ticket_nothing_to_do`, `ticket_submit_for_review` |
 | Planner | `plan_*` |
 | Reviewer | `review_pass`, `review_send_back`, `review_raise_ticket` |
