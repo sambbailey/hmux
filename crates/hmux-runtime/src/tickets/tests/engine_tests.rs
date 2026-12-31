@@ -2096,8 +2096,157 @@ fn reconcile_marks_dead_runs_blocked() {
 #[test]
 fn reconcile_leaves_live_runs_alone() {
     let Some(e) = started(json!({})) else { return };
+    let before = e.host.calls().len();
     e.eng.reconcile_all();
+    e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert!(!e.host.calls()[before..]
+        .iter()
+        .any(|c| matches!(c, HostCall::Prompt { .. } | HostCall::SetModel { .. })));
+}
+
+/// The picks a run of `agent-1` or another worker on the stronger model gets back.
+fn escalated_picks(agent: &str, mode: &str, effort: Option<&str>) -> HostCall {
+    HostCall::RestorePicks {
+        agent: agent.into(),
+        mode: mode.into(),
+        model: Some(config::BoardConfig::default().advisor_model),
+        effort: effort.map(String::from),
+    }
+}
+
+fn escalate_cfg() -> Value {
+    json!({"reviewer_enabled": true, "advisor_enabled": true, "max_concurrent": 2})
+}
+
+#[test]
+fn a_restart_gives_an_escalated_run_its_picks_back_before_its_tab_resumes() {
+    let Some(e) = started(json!({"on_restart": "auto_resume", "advisor_enabled": true,
+        "permission_mode": "accept_edits", "effort": "high"}))
+    else {
+        return;
+    };
+    e.eng
+        .with_db(|db| {
+            let mut run = db.active_run(P, 1)?.expect("run");
+            let mut cfg: Value = serde_json::from_str(&run.config_json)?;
+            cfg["model"] = json!(config::BoardConfig::default().advisor_model);
+            run.config_json = cfg.to_string();
+            db.update_run(&run)
+        })
+        .unwrap();
+    e.host.mark_dead("agent-1");
+    let before = e.host.calls().len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let calls = e.host.calls()[before..].to_vec();
+    let at = |want: &HostCall| calls.iter().position(|c| c == want);
+    let restored = at(&escalated_picks("agent-1", "acceptEdits", Some("high")));
+    let resumed = at(&HostCall::Resume("agent-1".into()));
+    assert!(restored.is_some() && resumed.is_some(), "{calls:?}");
+    assert!(restored < resumed, "{calls:?}");
+}
+
+#[test]
+fn a_restart_restores_picks_for_blocked_and_reviewed_tickets_too() {
+    let Some((e, _reviewer)) = reviewing(escalate_cfg()) else {
+        return;
+    };
+    e.eng.create(P, nt("Second", false)).unwrap();
+    e.eng.idle();
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 2, |t| {
+                t.state = TicketState::Blocked;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    let workers: Vec<String> = [1, 2]
+        .iter()
+        .map(|&id| {
+            e.eng
+                .with_db(|db| db.active_run(P, id))
+                .unwrap()
+                .expect("run")
+                .agent_id
+        })
+        .collect();
+    e.host.mark_dead(&workers[0]);
+    let before = e.host.calls().len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let calls = e.host.calls()[before..].to_vec();
+    for worker in &workers {
+        assert!(
+            calls
+                .iter()
+                .any(|c| matches!(c, HostCall::RestorePicks { agent, .. } if agent == worker)),
+            "{worker}: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn a_send_back_after_a_restart_moves_the_worker_and_the_next_restart_keeps_it() {
+    let Some((e, _reviewer)) = reviewing(escalate_cfg()) else {
+        return;
+    };
+    let strong = config::BoardConfig::default().advisor_model;
+    let worker = e
+        .eng
+        .with_db(|db| db.active_run(P, 1))
+        .unwrap()
+        .expect("run")
+        .agent_id;
+    e.host.mark_dead(&worker);
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let before = e.host.calls().len();
+    e.eng
+        .input(
+            P,
+            1,
+            Input::ReviewSendBack {
+                notes: "add a test".into(),
+            },
+        )
+        .unwrap();
+    e.eng.idle();
+    let calls = e.host.calls()[before..].to_vec();
+    let moved = calls.iter().position(|c| {
+        *c == HostCall::SetModel {
+            agent: worker.clone(),
+            model: strong.clone(),
+        }
+    });
+    let prompted = calls
+        .iter()
+        .position(|c| matches!(c, HostCall::Prompt { agent, .. } if *agent == worker));
+    assert!(moved.is_some() && prompted.is_some(), "{calls:?}");
+    assert!(moved < prompted, "{calls:?}");
+    let kinds: Vec<String> = e
+        .eng
+        .detail(P, 1)
+        .unwrap()
+        .events
+        .iter()
+        .map(|h| h.kind.clone())
+        .collect();
+    assert!(
+        kinds.contains(&"advisor_escalated".to_string()),
+        "{kinds:?}"
+    );
+    assert!(
+        !kinds.contains(&"advisor_escalation_failed".to_string()),
+        "{kinds:?}"
+    );
+    let before = e.host.calls().len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert!(e.host.calls()[before..].iter().any(|c| matches!(c,
+        HostCall::RestorePicks { agent, model, .. }
+            if *agent == worker && model.as_ref() == Some(&strong))));
 }
 
 #[test]

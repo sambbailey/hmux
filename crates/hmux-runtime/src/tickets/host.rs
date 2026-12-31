@@ -82,6 +82,9 @@ pub trait TicketHost: Send + Sync {
         cwd: &Path,
         cfg: &BoardConfig,
     ) -> anyhow::Result<String>;
+    /// After a restart, give the ticket agent's tab back the mode, model and
+    /// effort of its run. Starts nothing.
+    fn restore_picks(&self, agent_id: &str, cfg: &BoardConfig);
     /// Create the read-only reviewer's ACP tab in `cwd` (the ticket's
     /// worktree), on `cfg.reviewer_model` and `cfg.reviewer_effort`. Returns
     /// the agent (tab) id.
@@ -329,6 +332,15 @@ impl<H: Host> AppTicketHost<H> {
     }
 }
 
+/// What a ticket agent's tab starts its sessions with.
+fn ticket_picks(cfg: &BoardConfig) -> StartPicks {
+    StartPicks {
+        mode: Some(cfg.permission_mode.acp_id().to_string()),
+        model: cfg.agent_model(),
+        effort: cfg.effort.clone(),
+    }
+}
+
 impl<H: Host> TicketHost for AppTicketHost<H> {
     fn chat_mark(&self, agent_id: &str) -> Option<String> {
         let rt = self.rt().ok()?;
@@ -377,18 +389,15 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         cwd: &Path,
         cfg: &BoardConfig,
     ) -> anyhow::Result<String> {
-        let id = self.create_tab(
-            project,
-            name,
-            cwd,
-            StartPicks {
-                mode: Some(cfg.permission_mode.acp_id().to_string()),
-                model: cfg.agent_model(),
-                effort: cfg.effort.clone(),
-            },
-        )?;
+        let id = self.create_tab(project, name, cwd, ticket_picks(cfg))?;
         self.mark_ticket_tabs(&[(id.clone(), label.to_string())])?;
         Ok(id)
+    }
+
+    fn restore_picks(&self, agent_id: &str, cfg: &BoardConfig) {
+        if let Ok(rt) = self.rt() {
+            rt.restore_start_picks(agent_id, ticket_picks(cfg));
+        }
     }
 
     /// The reviewer runs in `cfg.reviewer_permission_mode` (default: asks
@@ -947,7 +956,30 @@ pub(super) fn ticket_alert(
 mod tests {
     use super::*;
     use crate::notify::TicketRef;
+    use crate::tickets::config::PermissionMode;
     use crate::tickets::CreatedBy;
+
+    #[test]
+    fn an_escalated_runs_picks_are_the_escalation_model_with_its_mode_and_effort() {
+        let base = BoardConfig::default();
+        let cfg = BoardConfig {
+            advisor_enabled: true,
+            model: Some(base.advisor_model.clone()),
+            permission_mode: PermissionMode::AcceptEdits,
+            effort: Some("high".into()),
+            ..base.clone()
+        };
+        assert_eq!(
+            ticket_picks(&cfg),
+            StartPicks {
+                mode: Some("acceptEdits".into()),
+                model: Some(base.advisor_model.clone()),
+                effort: Some("high".into()),
+            }
+        );
+        let started = BoardConfig { model: None, ..cfg };
+        assert_eq!(ticket_picks(&started).model, Some(base.advisor_base_model));
+    }
 
     fn ticket(id: u32) -> Ticket {
         Ticket {
