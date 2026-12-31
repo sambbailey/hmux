@@ -143,7 +143,9 @@ describe('TicketMoveService', () => {
           useValue: {
             // As the real service: only a workspace still linked is online.
             online: (id: string) => computed(() => online() && !!workspaces().find((w) => w.id === id)?.link),
-            options, forget,             connected: computed(() => (online() ? ['box'] : [])),
+            options,
+            forget,
+            connected: computed(() => (online() ? ['box'] : [])),
           },
         },
         { provide: WorkspaceStore, useValue: { workspaces } },
