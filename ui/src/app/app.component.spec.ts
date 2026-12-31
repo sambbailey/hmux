@@ -8175,6 +8175,31 @@ describe('AppComponent with a linked workspace', () => {
     expect([app.workspace().id, app.ticketTabOpen()]).toEqual(['w1', 0]);
   });
 
+  const ways = [
+    ['+', (app: any) => app.newTicket()],
+    ['⌘K', (app: any) => app.newTicket({ title: 'x' })],
+    ['⌘K with a plan', (app: any) => app.newTicket({ plan: 'x' })],
+  ] as const;
+  const onRemote = { ...linkedState, workspaces: [{ ...mac, link: { ...link, newOnRemote: true } }, far] };
+  for (const [name, make] of ways) {
+    for (const [case_, state, up, from, to] of [
+      ['by default on this Mac, from the remote’s tab too', linkedState, true, 'far', 'w1'],
+      ['on the remote when set so', onRemote, true, 'w1', 'far'],
+      ['on this Mac while the remote is away', onRemote, false, 'w1', 'w1'],
+    ] as const) {
+      it(`a new ticket from ${name} is made ${case_}`, async () => {
+        localStorage.clear(); // An earlier case's blank page would come back.
+        const { f } = await open({ ...state, selectedWorkspaceId: from } as unknown as StateDto, up, {
+          ticketCreate: vi.fn(async () => ({ id: 9, updatedMs: 1 })), ticketPlanOpen: vi.fn(async () => 'p1'),
+        });
+        const app = f.componentInstance as any;
+        make(app);
+        await settle(f);
+        expect([app.workspace().id, app.ticketTabs.tabs(to).length]).toEqual([to, 1]);
+      });
+    }
+  }
+
   it('a twin kept from memory is not asked for anything until it is fetched again', async () => {
     const { h, el, f, getState } = await open();
     await press(f, '3');

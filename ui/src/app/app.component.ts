@@ -1718,13 +1718,21 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** The blank ticket in its tab (⌘K, the board's buttons), started with a title or straight into planning when given one. */
   newTicket(opts: { title?: string; plan?: string } = {}): void {
-    const ws = this.workspace()?.id;
+    const ws = this.newTicketWs();
     if (!ws || !this.boardAvailable()) return;
     this.closePalette();
     void this.openBlank(ws, opts);
   }
 
+  /** A linked pair makes new tickets where its "New tickets run on" says, on this Mac while the remote is away. */
+  private newTicketWs(): string | null {
+    const home = this.home();
+    if (!home?.link) return this.workspace()?.id ?? null;
+    return home.link.newOnRemote && this.twin() && !this.twinOffline() ? this.twin()!.id : home.id;
+  }
+
   private async openBlank(ws: string, { title, plan }: { title?: string; plan?: string }): Promise<void> {
+    this.switchWorkspace(ws);
     const { text } = this.ticketEditor.session(ws, NEW_TICKET);
     let saved = true;
     // One blank page: what it holds becomes a ticket before new words go on it.
