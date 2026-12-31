@@ -1,3 +1,4 @@
+import { RunsOnComponent } from './runs-on.component';
 import { checksLabel } from '../status';
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto, AskOptionDto } from '../api.service';
@@ -203,7 +204,7 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [NeedsYouComponent, CopyReportComponent, MergeResultComponent, ProofSectionComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ModelPickComponent, ConfirmDialogComponent],
+  imports: [NeedsYouComponent, CopyReportComponent, MergeResultComponent, ProofSectionComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ModelPickComponent, ConfirmDialogComponent, RunsOnComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': '"page"' },
   template: `
@@ -401,6 +402,7 @@ export function stateLabel(state: string): string {
     <aside class="rail" aria-label="Details">
       <h2 class="rtitle">{{ ticket().title }}</h2>
       <div class="field"><span class="fk">Status</span><span class="fv" [class.wrap]="ticket().checks">@if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }{{ label() }}</span></div>
+      <hmx-runs-on [workspaceId]="workspaceId()" [ticketId]="ticket().id" [ticket]="ticket()" />
       @if (ticket().agentId; as a) {
         <div class="field"><span class="fk">Agent</span><span class="fv"><button type="button" class="link" (click)="openTab.emit(a)">Open tab</button></span></div>
       }

@@ -13,6 +13,11 @@ export const AUTOSAVE_MS = 600;
 export type TicketField = 'title' | 'description' | 'acceptance';
 export type TicketWords = Record<TicketField, string>;
 export type EditState = 'blank' | 'saving' | 'saved' | 'failed';
+/** A page that went to the other machine of a linked pair (id 0: the blank page). */
+export interface TicketMoved {
+  from: { ws: string; id: number };
+  to: { ws: string; id: number };
+}
 
 const FIELDS: readonly TicketField[] = ['title', 'description', 'acceptance'];
 /** Where a page's unsent message to Claude is kept; the ticket's number follows (0: the blank page). */
@@ -307,8 +312,11 @@ export class TicketEditorService {
   private readonly board = inject(BoardService);
   private readonly drafts = inject(ChatDrafts);
   private readonly sessions = new Map<string, TicketEditSession>();
+  private readonly api = inject(HmuxApi);
+  /** The last page that changed machine; the app opens it there. */
+  readonly moved = signal<TicketMoved | null>(null);
   private readonly deps: Deps = {
-    api: inject(HmuxApi),
+    api: this.api,
     board: this.board,
     tabs: this.tabs,
     created: (ws, id) => {
@@ -429,6 +437,43 @@ export class TicketEditorService {
     this.drafts.setFiles(key, []);
     this.sessions.delete(key);
     this.tabs.close(ws, id);
+  }
+
+  /** Take the blank page's screenshots and unsent message to the other machine's blank page. */
+  async carryBlank(from: string, to: string): Promise<void> {
+    const shots = await this.copyImages(this.session(from, NEW_TICKET).screenshots(), from, to);
+    await this.carryMessage({ ws: from, id: NEW_TICKET }, { ws: to, id: NEW_TICKET });
+    if (shots.length) {
+      const s = this.session(to, NEW_TICKET);
+      s.setScreenshots([...new Set([...s.screenshots(), ...shots])]);
+    }
+    this.discard(from, NEW_TICKET);
+    this.board.clearDraft(from);
+  }
+
+  /** What was typed to Claude and not sent goes along, its pictures copied across. */
+  async carryMessage(from: { ws: string; id: number }, to: { ws: string; id: number }, planner: string | null = null): Promise<void> {
+    const keys = [...(planner ? [planner] : []), this.tabs.keyOf(from.ws, from.id)];
+    const text = keys.map((k) => this.drafts.get(k)).filter((t) => t.trim()).join('\n\n');
+    const files = keys.flatMap((k) => this.drafts.files(k));
+    if (!text && !files.length) return;
+    const images = new Set(files.filter(isScreenshot));
+    const carried = [...(await this.copyImages([...images], from.ws, to.ws)), ...files.filter((f) => !images.has(f))];
+    // The session first: it is what keeps the message across a relaunch.
+    this.session(to.ws, to.id);
+    const key = this.tabs.keyOf(to.ws, to.id);
+    this.drafts.set(key, [this.drafts.get(key), text].filter((t) => t.trim()).join('\n\n'));
+    this.drafts.setFiles(key, [...this.drafts.files(key), ...carried]);
+  }
+
+  /** Each picture's copy on the other machine; one that can't be read is left out. */
+  private async copyImages(paths: readonly string[], from: string, to: string): Promise<string[]> {
+    const out: string[] = [];
+    for (const path of paths) {
+      const [, mime, data] = /^data:([^;]+);base64,(.*)$/s.exec(await this.api.imagePreview(path, { workspaceId: from })) ?? [];
+      if (data) out.push(await this.api.savePastedImage(data, mime, { workspaceId: to }));
+    }
+    return out;
   }
 
   private keepOnBlank(ws: string, words: Partial<TicketWords>, shots: string[]): void {

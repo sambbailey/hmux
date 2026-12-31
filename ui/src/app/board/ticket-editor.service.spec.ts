@@ -24,6 +24,8 @@ describe('TicketEditorService', () => {
     ticketCreate: vi.fn(),
     ticketUpdate: vi.fn(),
     ticketPark: vi.fn(),
+    imagePreview: vi.fn(async (path: string) => `data:image/png;base64,${btoa(path)}`),
+    savePastedImage: vi.fn(async (data: string) => `/there/${atob(data).split('/').pop()}`),
   };
   let editor: TicketEditorService;
   let board: BoardService;
@@ -59,6 +61,18 @@ describe('TicketEditorService', () => {
     s.sync(dto(over));
     return s;
   };
+
+  it('takes a blank page’s screenshots and unsent message to the other machine', async () => {
+    blank().setScreenshots(['/here/a.png']);
+    TestBed.inject(ChatDrafts).set(tabs.keyOf(WS, NEW_TICKET), 'look at this');
+    await editor.carryBlank(WS, 'far');
+    expect(api.imagePreview).toHaveBeenCalledWith('/here/a.png', { workspaceId: WS });
+    expect(api.savePastedImage).toHaveBeenCalledWith(btoa('/here/a.png'), 'image/png', { workspaceId: 'far' });
+    expect(editor.session('far', NEW_TICKET).screenshots()).toEqual(['/there/a.png']);
+    expect(TestBed.inject(ChatDrafts).get(tabs.keyOf('far', NEW_TICKET))).toBe('look at this');
+    expect(board.draft(WS).screenshots).toEqual([]);
+    expect(api.ticketCreate).not.toHaveBeenCalled();
+  });
 
   it('a blank page with no words creates nothing', async () => {
     const s = blank();

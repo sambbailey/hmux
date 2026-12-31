@@ -8161,6 +8161,20 @@ describe('AppComponent with a linked workspace', () => {
     expect(board(f)!.workspaceId()).toBe('far');
   });
 
+  it('a ticket moved to the other machine opens there, its old tab closed', async () => {
+    const { f, el } = await open(linkedState, true, { boardState: boards() });
+    const app = f.componentInstance as any;
+    app.openTicket('w1', 4);
+    await settle(f);
+    app.ticketEditor.moved.set({ from: { ws: 'w1', id: 4 }, to: { ws: 'far', id: 7 } });
+    await settle(f);
+    expect([app.workspace().id, app.ticketTabOpen()]).toEqual(['far', 7]);
+    expect(app.ticketTabs.tabs('w1')).toEqual([]);
+    app.ticketEditor.moved.set({ from: { ws: 'far', id: 7 }, to: { ws: 'w1', id: 0 } });
+    await settle(f);
+    expect([app.workspace().id, app.ticketTabOpen()]).toEqual(['w1', 0]);
+  });
+
   it('a twin kept from memory is not asked for anything until it is fetched again', async () => {
     const { h, el, f, getState } = await open();
     await press(f, '3');

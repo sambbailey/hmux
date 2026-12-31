@@ -94,7 +94,7 @@ import { BoardService } from './board/board.service';
 import { BoardCountService, activeTicketCount } from './board/board-count.service';
 import { ChatDrafts } from './chat-pane.component';
 import { TicketPageComponent } from './board/ticket-page.component';
-import { TicketEditorService } from './board/ticket-editor.service';
+import { TicketEditorService, TicketMoved } from './board/ticket-editor.service';
 import { NEW_TICKET, TicketTabsService } from './board/ticket-tabs.service';
 import { TabIconComponent } from './tab-icon.component';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
@@ -735,6 +735,11 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     // Looking at a tab or an open ticket reads its notifications (they stay in the center).
     effect(() => this.readOnScreen());
+    // A ticket, or the blank page, sent to the other machine opens there.
+    effect(() => {
+      const m = this.ticketEditor.moved();
+      if (m) untracked(() => this.onTicketMoved(m));
+    });
     // A ticket that left the board takes its tab with it.
     effect(() => {
       const b = this.boardSvc.board();
@@ -2897,6 +2902,16 @@ export class AppComponent implements OnInit, OnDestroy {
     this.settingsOpen.set(false);
     this.switchWorkspace(workspaceId);
     this.openTicketTab(ticketId);
+  }
+
+  private onTicketMoved({ from, to }: TicketMoved): void {
+    this.ticketEditor.moved.set(null);
+    this.ticketEditor.discard(from.ws, from.id);
+    if (to.id !== NEW_TICKET) return this.openTicket(to.ws, to.id);
+    this.switchWorkspace(to.ws);
+    this.setView(false);
+    this.unfoldTwin(to.ws);
+    this.ticketTabs.openNew(to.ws);
   }
 
   /** Banner click or tray: show the agent, switching workspace if needed. */

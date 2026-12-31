@@ -140,6 +140,12 @@ async function setup(opts: Opts = {}) {
 const BOARD = '[@Board](agent:a1/Board)';
 
 describe('BacklogPageComponent', () => {
+  it('a ticket on its way says so, and cannot be started', async () => {
+    const { el } = await setup({ t: ticket({ moving: { machine: 'devbox', out: true } }) });
+    expect(el.querySelector('hmx-ticket-bar')!.textContent).toContain('Moving to devbox');
+    expect(el.querySelector<HTMLButtonElement>('hmx-ticket-bar .primary')!.disabled).toBe(true);
+  });
+
   beforeAll(() => loadMessageEditor());
   beforeEach(() => clearStartPicks());
   afterEach(() => {
