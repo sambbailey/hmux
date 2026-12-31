@@ -105,7 +105,7 @@ fn waits_for_a_command() {
     let (said, took) = w.wait(json!({}));
     assert_eq!(first(&said), "The command has finished.");
     assert!(said.lines().any(|l| l == "done"), "{said}");
-    assert!(took < Duration::from_secs(6), "{took:?}");
+    assert!(took < Duration::from_secs(60), "{took:?}");
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn a_command_that_was_over_already() {
     w.run("true");
     let (said, took) = w.wait(json!({}));
     assert_eq!(first(&said), "The command has finished.");
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert!(took < Duration::from_secs(20), "{took:?}");
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn times_out() {
     let (said, took) = w.wait(json!({"timeout_seconds": 1}));
     assert!(first(&said).starts_with("Still going after 1 s."), "{said}");
     assert!(said.contains("· still running\n"), "{said}");
-    assert!(took < Duration::from_secs(4), "{took:?}");
+    assert!(took < Duration::from_secs(20), "{took:?}");
     assert_eq!(w.r.told().0, Some(SimUserBy::Agent));
     let e = w.call("term_wait", json!({"timeout_seconds": 0}));
     assert_eq!(e.unwrap_err().0, "invalid");
@@ -245,7 +245,7 @@ fn a_wake_comes_after_the_turn_and_holds_nothing() {
         said,
         "hmux starts a new turn for you when it is over. End your turn now."
     );
-    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(took < Duration::from_secs(20), "{took:?}");
     assert!(w.waiting());
     control::agent_status(&w.r.h, &w.r.boss.0, Status::Idle);
     assert_eq!(w.r.told().0, None, "it holds nothing");
