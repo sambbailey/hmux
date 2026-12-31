@@ -28,7 +28,7 @@ export interface SelectOption {
 @Component({
   selector: 'hmx-select',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '(document:pointerdown)': 'onDocPointer($event)' },
+  host: { '(document:pointerdown)': 'onDocPointer($event)', '[class.left]': "align() === 'left'" },
   template: `
     <button
       #trigger
@@ -91,6 +91,7 @@ export interface SelectOption {
       position: absolute; top: calc(100% + 4px); right: 0; min-width: 100%; width: max-content; max-width: 320px;
       max-height: 320px; overflow-y: auto; padding: 4px; outline: none;
     }
+    :host(.left) .panel { left: 0; right: auto; }
     .row {
       display: flex; align-items: center; gap: 12px; min-height: 30px; padding: 0 10px; border-radius: 6px;
       color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1));
@@ -105,6 +106,8 @@ export class SelectComponent {
   readonly options = input.required<SelectOption[]>();
   readonly value = input<string>('');
   readonly ariaLabel = input<string>('');
+  /** Which edge of the pill the panel lines up with. */
+  readonly align = input<'left' | 'right'>('right');
   readonly disabled = input<boolean>(false);
   readonly changed = output<string>();
   /** The highlighted option moved by keyboard while open: its value (not committed). */

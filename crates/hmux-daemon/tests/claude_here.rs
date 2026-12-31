@@ -42,8 +42,11 @@ const SSHD: &str = "/usr/sbin/sshd";
 const SSH: &str = "/usr/bin/ssh";
 const KEYGEN: &str = "/usr/bin/ssh-keygen";
 const APP: &str = "app-e2e";
-/// The Mac's beat over ssh, in place of 15 s; the remote waits for three.
-const BEAT_MS: u64 = 700;
+/// The Mac's beat over ssh, in place of the app's 15 s. The remote drops a link
+/// after three of them without a byte, and that must be longer than a loaded Mac
+/// may hold a process up.
+const BEAT_MS: u64 = 2_500;
+const SILENCE: Duration = Duration::from_millis(BEAT_MS * 3);
 /// The scripted command. It tells whose environment it runs in.
 const WORK: &str = r#"echo made > made.txt; pwd; echo "home=$HOME shell=$SHELL""#;
 /// In a prompt: it must never be on a command line.
@@ -534,7 +537,9 @@ struct Mac {
 impl Mac {
     fn new(world: &World) -> Mac {
         let (tx, ends) = mpsc::channel();
+        let log = world.path("mac/log");
         let on_end: OnEnd = Arc::new(move |_, _, _, end| {
+            note(&log, json!({"kind": "end", "why": format!("{end:?}")}));
             let _ = tx.send(end);
         });
         let runner = Runner::new(world.path("mac/data"), world.path("mac/hmux-hook"), on_end)
@@ -651,6 +656,115 @@ fn noted(log: &Path, kind: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Told when the test fails, while its processes still run: enough to see which
+/// side hung. Nothing here may panic.
+struct OnFailure {
+    /// The test's folder.
+    dir: PathBuf,
+    /// The adapter's.
+    log: PathBuf,
+    /// The Runner's, for this tab.
+    relay: PathBuf,
+}
+
+impl Drop for OnFailure {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        say(&format!("FAILED, report:\n{}", self.report()));
+    }
+}
+
+/// The last `n` lines, or all of them.
+fn tail(text: &str, n: usize) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].to_vec()
+}
+
+fn or_none(lines: Vec<&str>) -> String {
+    if lines.is_empty() {
+        "(none)".into()
+    } else {
+        lines.join("\n")
+    }
+}
+
+impl OnFailure {
+    fn report(&self) -> String {
+        let mut out = Vec::new();
+        let mut part = |name: &str, body: String| out.push(format!("== {name}\n{body}"));
+        let notes = read(&self.log.join("notes.jsonl"));
+        part("adapter notes", or_none(notes.lines().collect()));
+        let mut stderrs: Vec<PathBuf> = fs::read_dir(&self.log)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "stderr"))
+            .collect();
+        stderrs.sort();
+        let stderrs: Vec<String> = stderrs
+            .iter()
+            .map(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                format!("-- {name}\n{}", or_none(read(p).lines().collect()))
+            })
+            .collect();
+        part(
+            "MCP servers' stderr",
+            or_none(stderrs.iter().map(String::as_str).collect()),
+        );
+        // `>` is from the adapter, `<` is hmux's answer.
+        let relay = read(&self.relay.join("log.jsonl"));
+        part(
+            "permission lines in the relay's log",
+            or_none(relay.lines().filter(|l| l.contains("optionId")).collect()),
+        );
+        let events = read(&self.dir.join("remote/data/events.log"));
+        part("daemon events", or_none(tail(&events, 40)));
+        let files: Vec<String> = ["made.txt", "sleep.pid"]
+            .iter()
+            .map(|name| {
+                let file = self.dir.join("remote/project").join(name);
+                match fs::metadata(file).and_then(|m| m.modified()) {
+                    Ok(at) => {
+                        let ms = at.duration_since(std::time::UNIX_EPOCH);
+                        let ms = ms.unwrap_or_default().as_millis() as u64;
+                        let at = hmux_runtime::eventlog::iso8601(ms);
+                        format!("{name}: modified {at}")
+                    }
+                    Err(_) => format!("{name}: (none)"),
+                }
+            })
+            .collect();
+        part("remote command", files.join("\n"));
+        part("processes", self.processes());
+        let sshd = read(&self.dir.join("ssh/sshd.log"));
+        part("sshd", or_none(tail(&sshd, 20)));
+        out.join("\n")
+    }
+
+    /// Those that name the test's folder, and all they started.
+    fn processes(&self) -> String {
+        let mine = self.dir.display().to_string();
+        let mut found = std::collections::BTreeMap::new();
+        for p in processes() {
+            if p.command.contains(&mine) {
+                for q in descendants(p.pid as u32) {
+                    found.insert(q.pid, q);
+                }
+                found.insert(p.pid, p);
+            }
+        }
+        let lines: Vec<String> = found
+            .values()
+            .map(|p| format!("{} {} {} {}", p.pid, p.ppid, p.pgid, p.command))
+            .collect();
+        or_none(lines.iter().map(String::as_str).collect())
+    }
+}
+
 #[test]
 fn a_remote_tab_runs_its_claude_here() {
     let began = Instant::now();
@@ -673,6 +787,12 @@ fn a_remote_tab_runs_its_claude_here() {
     // 1. The first message asks this Mac for a Claude, and is answered by it.
     client.prompt(&agent, &format!("hello {MARK}"));
     let wanted = mac.run(&mut client, &agent, scripted_adapter(&log));
+    // Declared after `world` and `mac`: dropped before them.
+    let _told = OnFailure {
+        dir: world.dir.path().into(),
+        log: log.clone(),
+        relay: PathBuf::from(&wanted.dir),
+    };
     watch.add(&wanted);
     assert_eq!(wanted.root, project.to_str().unwrap());
     client.wait_state(&agent, "ready");
@@ -813,7 +933,7 @@ fn a_remote_tab_runs_its_claude_here() {
             "a join and two servers: {:?}",
             frozen.0
         );
-        until("the sleep to end", Duration::from_secs(8), || {
+        until("the sleep to end", SILENCE + Duration::from_secs(6), || {
             (!alive(sleep)).then_some(())
         });
         let slept = began.elapsed();
@@ -1050,7 +1170,10 @@ fn real_adapter_asks_as_claudes_own_tools_do() {
 
 // ---- the adapter, as a program ----
 
-fn note(log: &Path, v: Value) {
+fn note(log: &Path, mut v: Value) {
+    let ms = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    // As events.log stamps its lines.
+    v["at"] = hmux_runtime::eventlog::iso8601(ms).into();
     let file = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1066,12 +1189,20 @@ struct Mcp {
 }
 
 impl Mcp {
-    fn start(server: &Value) -> Mcp {
+    /// Its stderr goes to `<name>.stderr` in `log`.
+    fn start(server: &Value, log: &Path) -> Mcp {
+        let name = server["name"].as_str().unwrap();
+        let stderr = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log.join(format!("{name}.stderr")))
+            .unwrap();
         let args = server["args"].as_array().unwrap();
         let mut child = Command::new(server["command"].as_str().unwrap())
             .args(args.iter().map(|a| a.as_str().unwrap()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let input = child.stdin.take().unwrap();
@@ -1159,6 +1290,7 @@ impl Adapter {
                 break;
             }
         }
+        note(&self.log, json!({"kind": "call", "tool": tool}));
         let remote = self.remote.as_mut().unwrap();
         let result = remote.request("tools/call", json!({"name": tool, "arguments": args}));
         note(
@@ -1181,7 +1313,7 @@ impl Adapter {
         );
         for server in params["mcpServers"].as_array().unwrap() {
             let name = server["name"].as_str().unwrap();
-            let mut mcp = Mcp::start(server);
+            let mut mcp = Mcp::start(server, &self.log);
             let listed = mcp.request("tools/list", json!({}));
             let tools: Vec<&Value> = listed["tools"]
                 .as_array()
@@ -1274,8 +1406,14 @@ fn child_adapter() {
     } else if let Some(log) = std::env::var_os("HMUX_TEST_ADAPTER") {
         // libtest has printed half a line: end it before the first message.
         println!();
+        let log = PathBuf::from(log);
+        // What it says goes nowhere: its last words are a note.
+        let notes = log.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            note(&notes, json!({"kind": "panic", "text": info.to_string()}));
+        }));
         Adapter {
-            log: log.into(),
+            log,
             input: std::io::stdin().lines(),
             remote: None,
             hmux: None,

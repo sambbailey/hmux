@@ -134,6 +134,7 @@ mod tests {
             plan_change: None,
             merge_sha: None,
             merge_in: None,
+            model_pick: None,
         }
     }
 

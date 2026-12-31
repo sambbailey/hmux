@@ -11,7 +11,9 @@ use crate::tickets::engine::{AgentEvent, TicketEngine};
 use crate::tickets::fake_host::{FakeHost, HostCall};
 use crate::tickets::git;
 use crate::tickets::machine::{Input, SUB_REVIEWING};
-use crate::tickets::{config, CreatedBy, NewTicket, Ticket, TicketState};
+use crate::tickets::{
+    config, CreatedBy, ModelPick, ModelTier, NewTicket, PickedBy, Ticket, TicketState,
+};
 use hmux_core::must_ask::{self, MustAsk, LEVEL_SCALE, OLD_LEVEL_SCALE, REASONS};
 
 const P: &str = "p";
@@ -428,7 +430,7 @@ fn model_switches(e: &Env) -> Vec<String> {
 
 #[test]
 fn advisor_ask_escalates_once_logs_it_and_persists() {
-    let Some(e) = env(json!({"advisor_enabled": true})) else {
+    let Some(e) = env(json!({"advisor_enabled": true, "advisor_escalate_on_ask": true})) else {
         return;
     };
     assert!(model_switches(&e).is_empty(), "starts on the base model");
@@ -437,18 +439,20 @@ fn advisor_ask_escalates_once_logs_it_and_persists() {
     wait_until("blocked on ask", || {
         ticket(&e, 1).state == TicketState::Blocked
     });
+    // The ticket is committed as Blocked before the effects run, so the host
+    // call, the event and the run's model each can still be missing when the
+    // state flips. `switch_model` does them in that order.
+    wait_until("model switch", || !model_switches(&e).is_empty());
     assert_eq!(model_switches(&e), ["claude-opus-5-5"]);
-    let evs = e.eng.detail(P, 1).unwrap().events;
-    assert!(
-        evs.iter().any(|ev| ev.kind == "advisor_escalated"),
-        "escalation is logged"
-    );
-    let snap: serde_json::Value =
-        serde_json::from_str(&e.eng.detail(P, 1).unwrap().run.unwrap().config_json).unwrap();
-    assert_eq!(
-        snap["model"], "claude-opus-5-5",
-        "run remembers it is escalated"
-    );
+    wait_until("escalation is logged", || {
+        let evs = e.eng.detail(P, 1).unwrap().events;
+        evs.iter().any(|ev| ev.kind == "advisor_escalated")
+    });
+    wait_until("run remembers it is escalated", || {
+        let snap: serde_json::Value =
+            serde_json::from_str(&e.eng.detail(P, 1).unwrap().run.unwrap().config_json).unwrap();
+        snap["model"] == "claude-opus-5-5"
+    });
     e.eng.answer(P, 1, "pg").unwrap();
     h.join().unwrap().unwrap();
     // A second ask on the same run does not switch again.
@@ -465,7 +469,7 @@ fn advisor_ask_escalates_once_logs_it_and_persists() {
 
 #[test]
 fn failed_model_switch_is_not_recorded_as_escalated_and_retries_at_next_trigger() {
-    let Some(e) = env(json!({"advisor_enabled": true})) else {
+    let Some(e) = env(json!({"advisor_enabled": true, "advisor_escalate_on_ask": true})) else {
         return;
     };
     e.host
@@ -517,7 +521,9 @@ fn failed_model_switch_is_not_recorded_as_escalated_and_retries_at_next_trigger(
 
 #[test]
 fn advisor_on_ignores_a_leftover_model_setting() {
-    let Some(e) = env(json!({"advisor_enabled": true, "model": "claude-haiku-4-5"})) else {
+    let Some(e) = env(
+        json!({"advisor_enabled": true, "advisor_escalate_on_ask": true, "model": "claude-haiku-4-5"}),
+    ) else {
         return;
     };
     let snap: serde_json::Value =
@@ -3633,4 +3639,256 @@ fn a_pass_during_the_checks_says_so() {
     assert!(out.contains("The checks are still running"), "{out}");
     gate(dir.path(), "0");
     e.eng.idle();
+}
+
+// ---- the model a ticket starts on ----
+
+const SONNET: &str = "claude-sonnet-5-5";
+const OPUS: &str = "claude-opus-5-5";
+
+/// T-1 given `pick`, then started.
+fn started(mut cfg: Value, pick: Option<ModelPick>) -> Option<Env> {
+    cfg["auto_start"] = json!(false);
+    let e = env(cfg)?;
+    e.eng
+        .with_db(|db| db.set_model_pick(P, 1, pick.as_ref()))
+        .unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    Some(e)
+}
+
+fn picked(tier: ModelTier, by: PickedBy) -> Option<ModelPick> {
+    Some(ModelPick {
+        tier,
+        reason: "Because.".into(),
+        by,
+    })
+}
+
+fn payloads(e: &Env, kind: &str) -> Vec<Value> {
+    e.eng
+        .detail(P, 1)
+        .unwrap()
+        .events
+        .into_iter()
+        .filter(|ev| ev.kind == kind)
+        .map(|ev| ev.payload)
+        .collect()
+}
+
+fn started_as(e: &Env) -> (Option<String>, Value) {
+    let models = e.host.ticket_models.lock().unwrap().clone();
+    assert_eq!(models.len(), 1, "{models:?}");
+    let events = payloads(e, "model_started");
+    assert_eq!(events.len(), 1, "{events:?}");
+    (models[0].clone(), events[0].clone())
+}
+
+#[test]
+fn starts_on_the_stronger_pick() {
+    let cfg = json!({
+        "advisor_enabled": true,
+        "check_command": "false",
+        "advisor_escalate_after_check_failures": 1,
+    });
+    let Some(e) = started(cfg, picked(ModelTier::Stronger, PickedBy::Planner)) else {
+        return;
+    };
+    let (model, event) = started_as(&e);
+    assert_eq!(model.as_deref(), Some(OPUS));
+    assert_eq!(
+        event,
+        json!({"model": OPUS, "tier": "stronger", "by": "planner", "reason": "Because."})
+    );
+    commit_file(&e, "w.txt");
+    let _ = call(&e, "ticket_submit_for_review", json!({"summary": "done"}));
+    e.eng.idle();
+    assert!(!payloads(&e, "checks_failed").is_empty());
+    assert!(
+        model_switches(&e).is_empty(),
+        "already on the stronger model"
+    );
+}
+
+#[test]
+fn starts_on_the_base_pick() {
+    let cfg = json!({"advisor_enabled": true});
+    let Some(e) = started(cfg, picked(ModelTier::Base, PickedBy::Planner)) else {
+        return;
+    };
+    let (model, event) = started_as(&e);
+    assert_eq!(model.as_deref(), Some(SONNET));
+    assert_eq!(
+        event,
+        json!({"model": SONNET, "tier": "base", "by": "planner", "reason": "Because."})
+    );
+}
+
+#[test]
+fn no_pick_starts_on_the_base_model() {
+    let Some(e) = started(json!({"advisor_enabled": true}), None) else {
+        return;
+    };
+    let (model, event) = started_as(&e);
+    assert_eq!(model.as_deref(), Some(SONNET));
+    assert_eq!(
+        event,
+        json!({"model": SONNET, "tier": "base", "by": "default", "reason": ""})
+    );
+}
+
+#[test]
+fn owner_pick_is_what_starts() {
+    let cfg = json!({"advisor_enabled": true});
+    let Some(e) = started(cfg, picked(ModelTier::Stronger, PickedBy::Owner)) else {
+        return;
+    };
+    let (model, event) = started_as(&e);
+    assert_eq!(model.as_deref(), Some(OPUS));
+    assert_eq!(event["by"], "owner");
+}
+
+#[test]
+fn pick_is_ignored_with_the_setting_off() {
+    let cfg = json!({"advisor_enabled": true, "advisor_planner_picks": false});
+    let Some(e) = started(cfg, picked(ModelTier::Stronger, PickedBy::Planner)) else {
+        return;
+    };
+    let (model, event) = started_as(&e);
+    assert_eq!(model.as_deref(), Some(SONNET));
+    assert_eq!(
+        event,
+        json!({"model": SONNET, "tier": null, "by": "settings", "reason": ""})
+    );
+}
+
+#[test]
+fn pick_is_ignored_with_the_advisor_off() {
+    let cfg = json!({"model": "claude-haiku-4-5"});
+    let Some(e) = started(cfg, picked(ModelTier::Stronger, PickedBy::Planner)) else {
+        return;
+    };
+    let (model, event) = started_as(&e);
+    assert_eq!(model.as_deref(), Some("claude-haiku-4-5"));
+    assert_eq!(event["by"], "settings");
+    assert_eq!(event["model"], "claude-haiku-4-5");
+}
+
+#[test]
+fn an_epic_lead_ignores_a_pick() {
+    let Some(e) = env_with(json!({"advisor_enabled": true}), false) else {
+        return;
+    };
+    let mut epic = new_ticket("Big", true, None);
+    epic.kind = TicketKind::Epic;
+    e.eng.create(P, epic).unwrap();
+    e.eng
+        .create(P, new_ticket("Part A", true, Some(1)))
+        .unwrap();
+    e.eng
+        .with_db(|db| {
+            db.set_model_pick(P, 1, picked(ModelTier::Stronger, PickedBy::Owner).as_ref())
+        })
+        .unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    let lead = payloads(&e, "model_started");
+    assert_eq!(lead[0]["model"], SONNET);
+    assert_eq!(lead[0]["by"], "settings");
+}
+
+/// Commit, submit, and hand back the new reviewer's tab.
+fn submit_for_reviewer(e: &Env, file: &str) -> String {
+    commit_file(e, file);
+    call(e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    e.eng.idle();
+    e.eng
+        .detail(P, 1)
+        .unwrap()
+        .run
+        .and_then(|r| r.review_agent_id)
+        .expect("reviewer tab")
+}
+
+#[test]
+fn review_verdicts_say_if_they_were_first() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    rcall(&e, &rv, "review_send_back", json!({"notes": "n"})).unwrap();
+    e.eng.idle();
+    let rv = submit_for_reviewer(&e, "w2.txt");
+    rcall(&e, &rv, "review_pass", json!({"summary": "ok"})).unwrap();
+    e.eng.idle();
+    assert_eq!(payloads(&e, "review_send_back")[0]["first"], true);
+    assert_eq!(payloads(&e, "review_pass")[0]["first"], false);
+}
+
+#[test]
+fn review_verdicts_do_not_count_a_failed_reviewer() {
+    let Some((e, _)) = under_review(json!({})) else {
+        return;
+    };
+    e.eng
+        .apply(P, 1, Input::ReviewerFailed { error: "x".into() })
+        .unwrap();
+    e.eng.idle();
+    crate::tickets::commands::ticket_send_back(&e.eng, P, 1, "again").unwrap();
+    e.eng.idle();
+    let rv = submit_for_reviewer(&e, "w2.txt");
+    rcall(&e, &rv, "review_pass", json!({"summary": "ok"})).unwrap();
+    e.eng.idle();
+    assert_eq!(payloads(&e, "review_pass")[0]["first"], true);
+}
+
+#[test]
+fn submit_records_its_size() {
+    let Some(e) = env(json!({})) else { return };
+    commit_file(&e, "w.txt");
+    call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    e.eng.idle();
+    assert_eq!(payloads(&e, "submit")[0]["diff"], json!([1, 1, 0]));
+}
+
+#[test]
+fn agent_of_ticket_finds_the_building_agent() {
+    let Some(e) = env(json!({})) else { return };
+    let found = |t: &str| e.eng.agent_of_ticket(P, t);
+    assert_eq!(found("T-1"), Some(Ok(agent(&e, 1))));
+    assert_eq!(found(" t-1 "), Some(Ok(agent(&e, 1))));
+    assert_eq!(found("1"), None);
+    assert_eq!(found("widget"), None);
+    assert_eq!(
+        found("T-99"),
+        Some(Err("There is no T-99 on this board.".into()))
+    );
+
+    let Some(e) = epic_env(json!({})) else { return };
+    assert_eq!(e.eng.agent_of_ticket(P, "T-1.1"), Some(Ok(agent(&e, 2))));
+}
+
+#[test]
+fn agent_of_ticket_says_when_nobody_works_on_it() {
+    let Some(e) = env_with(json!({"auto_start": false}), true) else {
+        return;
+    };
+    assert_eq!(
+        e.eng.agent_of_ticket(P, "T-1"),
+        Some(Err(
+            "T-1 has no running agent, so nothing was sent. Tell the user.".into()
+        ))
+    );
+}
+
+#[test]
+fn chats_message_ticket_agents_reads_the_live_config() {
+    let Some(e) = env(json!({})) else { return };
+    assert!(!e.eng.chats_message_ticket_agents(P));
+    e.eng
+        .with_db(|db| {
+            config::save_override(db, Some(P), &json!({"chats_message_ticket_agents": true}))
+        })
+        .unwrap();
+    assert!(e.eng.chats_message_ticket_agents(P));
 }

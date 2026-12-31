@@ -3,6 +3,7 @@ import { HmuxApi, TicketDto } from '../api.service';
 import { clickedLink, renderMarkdown } from '../markdown';
 import { MarkdownDirective } from '../markdown.directive';
 import { growTextarea } from './grow';
+import { ModelPickComponent } from './model-pick.component';
 import { PlanStepsComponent } from './plan-steps.component';
 import { ScreenshotStripComponent } from './screenshot-strip.component';
 import type { TicketField, TicketWords } from './ticket-editor.service';
@@ -15,7 +16,7 @@ import type { TicketField, TicketWords } from './ticket-editor.service';
 @Component({
   selector: 'hmx-ticket-fields',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [MarkdownDirective, PlanStepsComponent, ScreenshotStripComponent],
+  imports: [MarkdownDirective, ModelPickComponent, PlanStepsComponent, ScreenshotStripComponent],
   template: `
     <textarea data-app-shortcuts #title class="ttl" rows="1" aria-label="Title" spellcheck="false" [placeholder]="naming() ? 'Naming…' : 'What needs to happen?'" [value]="naming() ? '' : text().title"
       (input)="onTitle($any($event.target))" (keydown.enter)="titleEnter($any($event))" (keydown.shift.enter)="titleEnter($any($event))" (focus)="focused.emit('title')" (blur)="focused.emit(null)" (paste)="strip()?.paste($event)"></textarea>
@@ -38,7 +39,7 @@ import type { TicketField, TicketWords } from './ticket-editor.service';
         </section>
       }
       @if (t.plan.length) {
-        <section class="in"><h2>Plan</h2><hmx-plan-steps [steps]="t.plan" [subtasks]="subtasks()" mode="review" /></section>
+        <section class="in"><h2>Plan</h2><hmx-model-pick [workspaceId]="workspaceId()" [ticket]="t" /><hmx-plan-steps [workspaceId]="workspaceId()" [steps]="t.plan" [subtasks]="subtasks()" mode="review" /></section>
       }
     }
   `,

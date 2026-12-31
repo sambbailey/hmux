@@ -6880,3 +6880,48 @@ fn agents_at_work_counts_the_reviewer_during_both() {
     release("0");
     e.eng.idle();
 }
+
+#[test]
+fn an_old_snapshot_has_no_send_back_trigger() {
+    let run_with = |json: serde_json::Value| crate::tickets::Run {
+        id: 0,
+        ticket_id: 1,
+        project_id: "p".into(),
+        agent_id: "agent-x".into(),
+        branch: "hmux/t-1-racing".into(),
+        worktree_path: "/w".into(),
+        base_sha: "s".into(),
+        config_json: json.to_string(),
+        started_ms: 1,
+        ended_ms: None,
+        outcome: None,
+        nudges: 0,
+        check_failures: 0,
+        created_count: 0,
+        reviewed_sha: None,
+        review_rounds: 0,
+        review_agent_id: None,
+        review_raised: 0,
+        conflict_attempts: 0,
+        submitted_sha: None,
+        recoveries: Default::default(),
+        level_scale: hmux_core::must_ask::LEVEL_SCALE,
+        proof_agent_id: None,
+        proof_rounds: 0,
+        proved_sha: None,
+    };
+    let mut json = serde_json::to_value(config::BoardConfig::default()).unwrap();
+    assert!(
+        snapshot(&run_with(json.clone()))
+            .unwrap()
+            .advisor_escalate_on_send_back
+    );
+    json.as_object_mut()
+        .unwrap()
+        .remove("advisor_escalate_on_send_back");
+    assert!(
+        !snapshot(&run_with(json))
+            .unwrap()
+            .advisor_escalate_on_send_back
+    );
+}

@@ -218,6 +218,33 @@ pub struct Ticket {
     /// lands as a merge commit.
     #[serde(default)]
     pub merge_in: Option<String>,
+    /// Which advisor model this ticket starts on. Not part of the plan, so a
+    /// new plan or a reset leaves it.
+    #[serde(default)]
+    pub model_pick: Option<ModelPick>,
+}
+
+/// The advisor's base model, or its escalation model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelTier {
+    Base,
+    Stronger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickedBy {
+    Planner,
+    Owner,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelPick {
+    pub tier: ModelTier,
+    /// The planner's one line; empty for the owner's pick.
+    pub reason: String,
+    pub by: PickedBy,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

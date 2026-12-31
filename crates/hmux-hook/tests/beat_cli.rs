@@ -2,7 +2,7 @@
 //! though nothing is closed.
 #![cfg(debug_assertions)] // Only such a build's beat can be shortened.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,7 @@ impl Hook {
             .env("HMUX_TEST_BEAT_MS", EVERY)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         Hook(child)
@@ -82,6 +83,10 @@ fn a_quiet_command_runs_on_while_the_mac_beats_and_ends_when_it_stops() {
     assert!(hook.running() && alive(sleep), "ended while the Mac beat");
     hook.leaves();
     assert!(!alive(sleep));
+    let mut said = String::new();
+    let mut stderr = hook.0.stderr.take().unwrap();
+    stderr.read_to_string(&mut said).unwrap();
+    assert!(said.contains("nothing from the Mac for"), "{said}");
 }
 
 #[test]
