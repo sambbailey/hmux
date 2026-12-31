@@ -1188,3 +1188,82 @@ fn unlinking_releases_a_ticket_on_its_way() {
     let rows = crate::tickets::moves::moves(engine, &mac.ws).unwrap();
     assert_eq!(rows[0].status, "kept");
 }
+
+/// A check that waits for `gate` to exist, on `h`'s board, submitted for a
+/// fresh ticket that is idle.
+fn submit_gated_check(h: &TestHost, gate: &Path) -> u32 {
+    let cmd = format!("while [ ! -e '{}' ]; do sleep 0.05; done", gate.display());
+    set_config(
+        h,
+        json!({"check_command": cmd, "check_timeout_secs": 30, "reviewer_enabled": false}),
+    );
+    let new = crate::tickets::NewTicket {
+        title: "check".into(),
+        description: String::new(),
+        acceptance: String::new(),
+        created_by: crate::tickets::CreatedBy::User,
+        proposed: false,
+        screenshots: Vec::new(),
+        starts_after: None,
+        kind: crate::tickets::TicketKind::Task,
+        parent_id: None,
+    };
+    let id = h.engine.create(&h.ws, new).unwrap().id;
+    h.engine.idle();
+    id
+}
+
+fn submit_checks(h: &TestHost, id: u32) {
+    h.engine
+        .input(
+            &h.ws,
+            id,
+            crate::tickets::machine::Input::Submit {
+                summary: "done".into(),
+                has_commits: true,
+                dirty: false,
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn board_checks_keep_only_their_own_machine_awake() {
+    use crate::keep_awake::{wanted, Gate};
+    let t = twin();
+    let (mac, _) = linked(&t);
+    let devbox = host_for(&t.boxed, true);
+    let mac_gate = t.root.path().join("mac-gate");
+    let box_gate = t.root.path().join("box-gate");
+    let now: u64 = 1_800_000_000_000;
+
+    let id = submit_gated_check(&mac, &mac_gate);
+    assert!(!wanted(&mac, &mut Gate::default(), now), "started and idle");
+
+    submit_checks(&mac, id);
+    let mut gate = Gate::default();
+    assert!(wanted(&mac, &mut gate, now), "a check is submitted");
+
+    lock(&mac.state.settings).keep_awake = false;
+    assert!(!wanted(&mac, &mut gate, now), "setting off");
+    lock(&mac.state.settings).keep_awake = true;
+    assert!(wanted(&mac, &mut gate, now), "setting back on");
+
+    std::fs::write(&mac_gate, "").unwrap();
+    mac.engine.idle();
+    assert!(wanted(&mac, &mut gate, now + 59_999), "the release minute");
+    assert!(!wanted(&mac, &mut gate, now + 60_000), "let go");
+
+    let other = submit_gated_check(&devbox, &box_gate);
+    submit_checks(&devbox, other);
+    assert!(
+        wanted(&devbox, &mut Gate::default(), now),
+        "the devbox's own"
+    );
+    assert!(
+        !wanted(&mac, &mut Gate::default(), now),
+        "a remote's board does not count"
+    );
+    std::fs::write(&box_gate, "").unwrap();
+    devbox.engine.idle();
+}

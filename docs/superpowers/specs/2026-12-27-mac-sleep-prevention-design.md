@@ -43,6 +43,15 @@ The Mac is kept awake while any of these is true for a local agent:
 
 Idle, Done, Stopped and Needs You don't keep it awake on their own.
 
+The ticket board on this Mac counts too, for every workspace's board (added by T-82). It keeps the Mac awake while:
+
+- A ticket's check is running, or waiting for its turn (up to 8 hours of waiting).
+- A merge or catch-up is in progress.
+- A ticket is being set up: its worktree and setup command, before its agent exists.
+- A ticket has a free slot and only a usage limit that resets within 5 hours holds it back.
+
+A merge that waits for uncommitted edits or a git lock doesn't count, except while a retry has new checks or a proof replay to run. Tickets that wait for the owner don't count. A remote's board doesn't either: it runs in the remote's own engine.
+
 - **Release delay:** 60 seconds after the last work ends, so the gap between two ticket steps doesn't let the Mac sleep.
 - **Quitting hmux:** protection ends, though agents keep running in tmux.
 - **Setting:** Settings › General › Keep this Mac awake: Off, While working (default) or Always (as long as hmux is open). Stored as `keepAwake` and `keepAwakeAlways`, so older versions can still read `settings.json`. Until 2026-12-27 it was only `keepAwake` in the file.
