@@ -1,4 +1,5 @@
-import { ChangeDetectionStrategy, Component, ElementRef, Injector, OnInit, afterNextRender, inject, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, Injector, OnInit, afterNextRender, computed, inject, output, signal } from '@angular/core';
+import { RemotesService } from '../remotes.service';
 import { TERMINAL_ICON } from '../terminal-icon';
 import { ServerDialogComponent } from './server-dialog.component';
 import { ServerStateComponent } from './server-state.component';
@@ -7,7 +8,7 @@ import { ServersService } from './servers.service';
 /**
  * Settings → Servers: machines hmux keeps an SSH connection to, so a terminal
  * there opens at the prompt. Nothing is installed on them. The saved ones on
- * top, then the ssh config's hosts to add. Mock: `docs/design/servers-mock.html`.
+ * top, then the remotes' machines and the ssh config's hosts to add. Mock: `docs/design/servers-mock.html`.
  */
 @Component({
   selector: 'hmx-servers-panel',
@@ -40,21 +41,21 @@ import { ServersService } from './servers.service';
     }
     <h3 class="hmx-set-head">Available</h3>
     <div class="hmx-set-group">
-      @for (h of svc.available(); track h) {
+      @for (h of available(); track $index) {
         <div class="hmx-set-line">
           <svg class="mark" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icon" fill="currentColor" fill-rule="evenodd"/></svg>
-          <div class="hmx-set-text"><div class="name">{{ h }}</div><div class="hmx-set-st">From your SSH config</div></div>
-          <button type="button" class="hmx-gbtn" [attr.data-host]="h" [attr.aria-label]="'Add ' + h" (click)="adding.set({ host: h })">Add</button>
+          <div class="hmx-set-text"><div class="name">{{ h.name }}</div><div class="hmx-set-st">{{ h.from }}</div></div>
+          <button type="button" class="hmx-gbtn" [attr.data-host]="h.address" [attr.aria-label]="'Add ' + h.name" (click)="adding.set(h)">Add</button>
         </div>
       }
       <div class="hmx-set-line">
         <svg class="mark" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
         <div class="hmx-set-text"><div class="name">Another server</div><div class="hmx-set-st">Any machine you can reach with SSH</div></div>
-        <button type="button" class="hmx-gbtn" data-host="" aria-label="Add another server" (click)="adding.set({ host: '' })">Add</button>
+        <button type="button" class="hmx-gbtn" data-host="" aria-label="Add another server" (click)="adding.set({ name: '', address: '' })">Add</button>
       </div>
     </div>
     @if (adding(); as a) {
-      <hmx-server-dialog [host]="a.host" (closed)="added($event)" />
+      <hmx-server-dialog [startName]="a.name" [startAddress]="a.address" (closed)="added($event)" />
     }
   `,
   styles: `
@@ -72,8 +73,19 @@ export class ServersPanelComponent implements OnInit {
   readonly signIn = output<string>();
 
   protected readonly svc = inject(ServersService);
+  private readonly remotes = inject(RemotesService);
   protected readonly icon = TERMINAL_ICON;
-  protected readonly adding = signal<{ host: string } | null>(null);
+  /** What is not saved yet. A host that is a remote too is offered once, with the remote's name and user. */
+  protected readonly available = computed(() => {
+    const seen = new Set(this.svc.servers().map((s) => s.host));
+    const remotes = this.remotes.remotes().filter((r) => !seen.has(r.sshHost) && seen.add(r.sshHost));
+    const hosts = this.svc.available().filter((h) => !seen.has(h));
+    return [
+      ...remotes.map((r) => ({ name: r.name, address: r.sshUser ? `${r.sshUser}@${r.sshHost}` : r.sshHost, from: 'From your remotes' })),
+      ...hosts.map((h) => ({ name: h, address: h, from: 'From your SSH config' })),
+    ];
+  });
+  protected readonly adding = signal<{ name: string; address: string } | null>(null);
   protected readonly error = signal('');
   private readonly injector = inject(Injector);
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
