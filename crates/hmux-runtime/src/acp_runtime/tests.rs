@@ -4537,6 +4537,36 @@ fn lead_origin_finish_wakes_idle_lead_owner_origin_does_not() {
 }
 
 #[test]
+fn wake_with_starts_one_turn_when_idle_and_after_a_running_one() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("idle", || {
+        prompt_count(&f) == 1 && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    f.rt.wake_with(&f.id, "Your wait is over.");
+    wait_for("woken", || {
+        prompt_count(&f) == 2 && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    let note = "<hmux-note>[hmux, not the user: Your wait is over.]</hmux-note>";
+    assert_eq!(last_prompt_text(&f), note);
+
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("running", || prompt_count(&f) == 1);
+    f.rt.wake_with(&f.id, "Your wait is over.");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(prompt_count(&f), 1, "not into a running turn");
+    f.rt.cancel(&f.id);
+    wait_for("woken", || prompt_count(&f) == 2);
+    assert_eq!(last_prompt_text(&f), note);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(prompt_count(&f), 2, "once");
+}
+
+#[test]
 fn a_lead_blocked_in_wait_is_not_woken() {
     let f = fx(Script::default());
     let s = spawn(&f, "tests", "go");

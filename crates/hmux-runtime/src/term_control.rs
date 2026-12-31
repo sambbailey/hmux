@@ -20,12 +20,14 @@ use hmux_core::tmux::TermScreen;
 use serde::Serialize;
 
 use crate::app_state::lock;
+use crate::command_alert;
 use crate::eventlog;
 use crate::host::Host;
 use crate::simulators::SimUserBy;
 use crate::term_screen::{
     asks_secret, like_a_prompt, prompt_of, rest, typed_by_person, typing_hidden, Rest,
 };
+use crate::term_wait::{self, Ended, Now, Shown, Wait};
 
 /// How long an agent keeps a terminal that it no longer calls.
 const QUIET: Duration = Duration::from_secs(60);
@@ -38,6 +40,8 @@ const SETTLED: Duration = Duration::from_millis(300);
 /// not while the input has changed nothing yet: the echo may be slow.
 const ECHO: Duration = Duration::from_secs(1);
 const SETTLE_AT_MOST: Duration = Duration::from_secs(3);
+/// How many lines above the screen are searched for text.
+const ABOVE: usize = 500;
 
 /// Why an agent may not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +152,15 @@ struct Use {
     secret: bool,
     /// The question the owner said is not for a password.
     cleared: Option<u64>,
+    /// The question it asks, while `secret`.
+    asking: Option<u64>,
+    /// The one its agent has been shown, and the one the owner was alerted to.
+    told: Option<u64>,
+    alerted: Option<u64>,
+    /// What the agent saw last.
+    shown: Option<Shown>,
+    /// Its agent ended its turn and is to be woken.
+    wake: Option<Wake>,
     /// [`prompt_of`] from before the last command.
     prompt: Option<String>,
     /// Something was typed since the last Enter.
@@ -155,6 +168,12 @@ struct Use {
     /// The screen when the agent last pressed Enter, and when that was.
     entered: Option<(u64, Instant)>,
     watched: bool,
+}
+
+struct Wake {
+    wait: Wait,
+    /// The terminal's name, for when it is gone.
+    name: String,
 }
 
 struct Hold {
@@ -166,6 +185,10 @@ struct Hold {
 impl Use {
     fn agent_holds(&self) -> bool {
         self.hold.as_ref().is_some_and(|h| !h.owner)
+    }
+
+    fn to_watch(&self) -> bool {
+        self.agent_holds() || self.secret || self.wake.is_some()
     }
 
     fn owner_holds(&self) -> bool {
@@ -195,7 +218,32 @@ impl Use {
             self.cleared = None;
         }
         self.secret = asks && self.cleared.is_none();
+        self.asking = question.filter(|_| self.secret);
         self.secret
+    }
+
+    /// The agent gets to see `s`, the same for as long as `since`.
+    fn show(&mut self, s: &TermScreen, since: Instant) {
+        self.judge(s);
+        self.told = self.asking;
+        self.shown = Some(Shown::of(s, self.shown.as_ref(), since));
+    }
+
+    /// Whether `s` ends `wait`. `guide`: the owner types here.
+    fn over(&self, wait: &mut Wait, s: &TermScreen, guide: bool) -> Option<Ended> {
+        let now = Now {
+            prompt: self.prompt.as_deref(),
+            too_soon: self.too_soon(s),
+            owner_types: guide || self.owner_holds(),
+            secret: self.secret,
+        };
+        wait.step(s, &now)
+    }
+
+    /// The last Enter has changed nothing yet.
+    fn too_soon(&self, s: &TermScreen) -> bool {
+        self.entered
+            .is_some_and(|(before, at)| before == hash_of(s) && at.elapsed() < SETTLE_AT_MOST)
     }
 
     /// Keeps the prompt a command is about to be typed at. A question of the
@@ -250,7 +298,7 @@ fn hash(of: impl Hash) -> u64 {
     h.finish()
 }
 
-fn hash_of(s: &TermScreen) -> u64 {
+pub(crate) fn hash_of(s: &TermScreen) -> u64 {
     hash((&s.lines, s.cursor_x, s.cursor_y))
 }
 
@@ -307,11 +355,12 @@ pub fn look<H: Host>(
     set_last_used(host, agent, term);
     let control = &host.state().term_control;
     let slot = control.slot(term, agent);
-    let got = read(host, term, history);
-    if let Ok(s) = &got {
+    let mut got = read(host, term, ABOVE.max(history));
+    if let Ok(s) = &mut got {
         let now = control.now();
         let mut u = lock(&slot.state);
-        u.judge(s);
+        u.show(s, Instant::now());
+        s.history.drain(..s.history.len().saturating_sub(history));
         u.seen = true;
         if let Some(h) = &mut u.hold {
             h.last = now;
@@ -443,11 +492,11 @@ pub fn settled<H: Host>(
     let slot = host.state().term_control.slot(term, agent);
     let entered = lock(&slot.state).entered.map(|(h, _)| h);
     let begun = Instant::now();
-    let mut screen = read(host, term, 0)?;
+    let mut screen = read(host, term, ABOVE)?;
     let mut changed = begun;
     loop {
         std::thread::sleep(Duration::from_millis(50));
-        let next = read(host, term, 0)?;
+        let next = read(host, term, ABOVE)?;
         if next != screen {
             (screen, changed) = (next, Instant::now());
         }
@@ -457,10 +506,11 @@ pub fn settled<H: Host>(
         }
     }
     let mut u = lock(&slot.state);
-    u.judge(&screen);
+    u.show(&screen, changed);
     // Unless the owner took over meanwhile.
     u.seen = u.agent_holds();
     drop(u);
+    screen.history.clear();
     watch(host, term, &slot);
     tell(host);
     Ok((screen, changed.elapsed()))
@@ -478,9 +528,7 @@ pub(crate) fn rest_of<H: Host>(
 ) -> Rest {
     let slot = host.state().term_control.slot(term, agent);
     let u = lock(&slot.state);
-    let too_soon =
-        |(before, at): (u64, Instant)| before == hash_of(screen) && at.elapsed() < SETTLE_AT_MOST;
-    match u.entered.is_some_and(too_soon) {
+    match u.too_soon(screen) {
         true => Rest::Running,
         false => rest(screen, u.prompt.as_deref(), still),
     }
@@ -518,6 +566,99 @@ pub(crate) fn rest_shown<H: Host>(
 pub(crate) fn asks_now<H: Host>(host: &H, term: &AgentId) -> bool {
     let slot = host.state().term_control.get(&term.0);
     slot.is_some_and(|s| lock(&s.state).secret)
+}
+
+/// A wait that starts from what `agent` was last shown.
+pub(crate) fn new_wait<H: Host>(
+    host: &H,
+    agent: &str,
+    term: &AgentId,
+    text: Option<String>,
+) -> Result<Wait, Denied> {
+    link_of(host, agent, term)?;
+    set_last_used(host, agent, term);
+    let slot = host.state().term_control.slot(term, agent);
+    let first = lock(&slot.state).shown.is_none();
+    if first {
+        // Nothing to compare with: from what is there now.
+        if let Ok(s) = read(host, term, ABOVE) {
+            let from = Shown::of(&s, None, Instant::now());
+            lock(&slot.state).shown.get_or_insert(from);
+        }
+    }
+    let u = lock(&slot.state);
+    let from = u.shown.clone().unwrap_or_else(|| {
+        let empty = TermScreen::default();
+        Shown::of(&empty, None, Instant::now())
+    });
+    Ok(Wait::new(text, &from, u.prompt.as_deref()))
+}
+
+fn exists<H: Host>(host: &H, term: &AgentId) -> bool {
+    lock(&host.state().store).agent(term).is_some()
+}
+
+/// One look of a blocking `wait`. It counts as a call. `secrets`: a question
+/// for a password that the agent has not seen ends it.
+pub(crate) fn step<H: Host>(
+    host: &H,
+    agent: &str,
+    term: &AgentId,
+    wait: &mut Wait,
+    secrets: bool,
+) -> Result<Option<Ended>, Denied> {
+    let link = match link_of(host, agent, term) {
+        Ok(l) => l,
+        Err(_) if !exists(host, term) => return Ok(Some(Ended::Gone)),
+        Err(d) => return Err(d),
+    };
+    let control = &host.state().term_control;
+    let slot = control.slot(term, agent);
+    let Ok(s) = read(host, term, ABOVE) else {
+        return Ok(Some(Ended::Gone));
+    };
+    let now = control.now();
+    let mut u = lock(&slot.state);
+    u.judge(&s);
+    if let Some(h) = &mut u.hold {
+        h.last = now;
+    }
+    let ended = match secrets && u.secret && u.asking != u.told {
+        true => Some(Ended::Secret),
+        false => u.over(wait, &s, link.guide),
+    };
+    drop(u);
+    watch(host, term, &slot);
+    tell(host);
+    Ok(ended)
+}
+
+/// Wakes `agent` when `wait` is over; instead of the one there was.
+pub(crate) fn set_wake<H: Host>(
+    host: &H,
+    agent: &str,
+    term: &AgentId,
+    wait: Wait,
+) -> Result<(), Denied> {
+    link_of(host, agent, term)?;
+    let slot = host.state().term_control.slot(term, agent);
+    let name = note_waiting(host, term, true).unwrap_or_default();
+    lock(&slot.state).wake = Some(Wake { wait, name });
+    watch(host, term, &slot);
+    Ok(())
+}
+
+/// Saves whether a wake is owed, so that a restart can say that it is lost.
+/// Returns the terminal's name.
+fn note_waiting<H: Host>(host: &H, term: &AgentId, waiting: bool) -> Option<String> {
+    let mut store = lock(&host.state().store);
+    let t = store.agent_mut(term)?;
+    let name = t.name.clone();
+    t.link.as_mut()?.waiting = waiting;
+    if let Err(e) = store.save() {
+        eventlog::log(format!("store save failed: {e:#}"));
+    }
+    Some(name)
 }
 
 /// The owner's input from a pane; it goes through whatever this does. Typing
@@ -601,6 +742,7 @@ fn change<H: Host, T>(
     if let Some(slot) = control.get(&term.0) {
         lock(&slot.state).let_go();
         if !keep {
+            lock(&slot.state).wake = None;
             lock(&control.table).slots.remove(&term.0);
         }
     }
@@ -674,7 +816,7 @@ pub fn prune<H: Host>(host: &H) {
         };
         known.into_iter().filter_map(tab).collect()
     };
-    let gone: Vec<Arc<Slot>> = {
+    let gone: Vec<(String, Arc<Slot>)> = {
         let mut t = lock(&control.table);
         t.touched.retain(|term, _| there.contains_key(term));
         t.used.retain(|agent, _| there.contains_key(agent));
@@ -684,7 +826,7 @@ pub fn prune<H: Host>(host: &H) {
                 .is_some_and(|l| l.as_ref() == Some(&s.agent_id))
         };
         let gone = t.slots.iter().filter(|(term, s)| !linked(term, s));
-        let gone = gone.map(|(_, s)| s.clone()).collect();
+        let gone = gone.map(|(t, s)| (t.clone(), s.clone())).collect();
         t.slots.retain(|term, s| linked(term, s));
         gone
     };
@@ -692,8 +834,18 @@ pub fn prune<H: Host>(host: &H) {
         return;
     }
     // Its watcher ends with the hold.
-    for slot in gone {
-        lock(&slot.state).let_go();
+    for (term, slot) in gone {
+        let mut u = lock(&slot.state);
+        u.let_go();
+        let wake = u.wake.take().filter(|_| !there.contains_key(&term));
+        drop(u);
+        if let Some(w) = wake {
+            // On its own: who called may hold a lock that a wake takes.
+            let host = host.clone();
+            std::thread::spawn(move || {
+                term_wait::fire(&host, &slot.agent_id, &w.name, Ended::Gone, None)
+            });
+        }
     }
     tell(host);
 }
@@ -755,12 +907,13 @@ fn tell<H: Host>(host: &H) {
     }
 }
 
-/// Looks at the terminal while its agent holds it or it asks for a password:
-/// for the question to come and go, and for a quiet agent's hold to end.
+/// Looks at the terminal while its agent holds it, is to be woken, or it asks
+/// for a password: for the question to come and go, for a quiet agent's hold to
+/// end, and for the wait to be over.
 fn watch<H: Host>(host: &H, term: &AgentId, slot: &Arc<Slot>) {
     {
         let mut u = lock(&slot.state);
-        if u.watched || !(u.agent_holds() || u.secret) {
+        if u.watched || !u.to_watch() {
             return;
         }
         u.watched = true;
@@ -769,21 +922,46 @@ fn watch<H: Host>(host: &H, term: &AgentId, slot: &Arc<Slot>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(WATCH_EVERY);
         // Not under the lock: the owner's typing would wait for tmux.
-        let screen = read(&host, &term, 0);
+        let screen = read(&host, &term, ABOVE);
+        let link = link_of(&host, &slot.agent_id, &term);
+        let there = exists(&host, &term);
         let now = host.state().term_control.now();
+        let (mut over, mut alert) = (None, false);
         let mut u = lock(&slot.state);
         expire(&mut u, &term.0, now);
         match &screen {
             Ok(s) => {
                 u.judge(s);
+                alert = u.secret && u.alerted != u.asking;
+                u.alerted = u.asking;
             }
             // Closed, or not there any more.
             Err(_) => u.secret = false,
         }
-        let on = u.agent_holds() || u.secret;
+        if let Some(mut w) = u.wake.take() {
+            let ended = match (&link, &screen) {
+                _ if !there => Some(Ended::Gone),
+                (Ok(l), Ok(s)) => u.over(&mut w.wait, s, l.guide),
+                _ => None,
+            };
+            match ended {
+                Some(e) => over = Some((w.name, e)),
+                // It ends with the link.
+                None if link == Err(Denied::NotLinked) => {}
+                None => u.wake = Some(w),
+            }
+        }
+        let on = u.to_watch();
         u.watched = on;
         drop(u);
         tell(&host);
+        if alert {
+            command_alert::password(&host, &term);
+        }
+        if let Some((name, ended)) = over {
+            note_waiting(&host, &term, false);
+            term_wait::fire(&host, &slot.agent_id, &name, ended, screen.as_ref().ok());
+        }
         if !on {
             return;
         }

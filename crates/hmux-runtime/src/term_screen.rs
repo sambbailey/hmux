@@ -47,8 +47,13 @@ fn at_cursor(s: &TermScreen) -> (&str, &str) {
 /// The cursor's line up to the cursor, each number as `0` (a clock or a
 /// counter in a prompt changes), trailing spaces cut.
 pub fn prompt_of(s: &TermScreen) -> String {
+    normal(at_cursor(s).0)
+}
+
+/// `line` the way [`prompt_of`] gives it.
+pub fn normal(line: &str) -> String {
     let mut out = String::new();
-    for c in at_cursor(s).0.trim_end().chars() {
+    for c in line.trim_end().chars() {
         if !c.is_ascii_digit() {
             out.push(c);
         } else if !out.ends_with('0') {

@@ -60,7 +60,12 @@ impl Rig {
     }
 
     pub fn wait(&self, what: &str, f: impl Fn(&TermScreen) -> bool) {
-        wait_for(what, || f(&self.screen()));
+        let end = Instant::now() + Duration::from_secs(60);
+        while !f(&self.screen()) {
+            let shown = self.screen().lines.join("\n");
+            assert!(Instant::now() < end, "no {what} in:\n{}", shown.trim_end());
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     pub fn wait_line(&self, line: &str) {
@@ -301,7 +306,8 @@ fn several_lines() {
     r.opened();
     assert_eq!(r.text("echo a\necho b"), Err(Denied::OneLine));
     r.cli("echo a$((1+1))\necho b$((1+1))").unwrap();
-    r.wait_line("a2");
+    // The second line may be echoed before the first one's output.
+    r.wait("a2", |s| s.lines.iter().any(|l| l.ends_with("a2")));
     r.wait_line("b2");
 }
 

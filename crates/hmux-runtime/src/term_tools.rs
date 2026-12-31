@@ -21,8 +21,17 @@ use crate::sim_tools::{lead_workspace, Refusal};
 use crate::term_control::{self, Denied, Input, Via};
 use crate::term_ops::project_cwd;
 use crate::term_screen::{key_name, Rest};
+use crate::term_wait::{self, Ended};
 
-const TOOLS: [&str; 4] = ["term_open", "term_look", "term_type", "term_press"];
+const TOOLS: [&str; 5] = [
+    "term_open",
+    "term_look",
+    "term_type",
+    "term_press",
+    "term_wait",
+];
+/// Most seconds one `term_wait` lasts, and what it does by itself.
+const MAX_WAIT: f64 = 120.0;
 /// Most characters one `term_type` takes.
 const MAX_TEXT: usize = 4000;
 /// Most lines from above the screen.
@@ -76,6 +85,36 @@ fn call<H: Host>(host: &H, req: &Request, tool: &str, chat: bool) -> Result<Stri
         "term_press" => {
             let key = key_name(arg("key")).map_err(invalid)?;
             put(host, agent, &term, Input::Key(&key))
+        }
+        "term_wait" => {
+            let until = text("text").map(str::trim).filter(|t| !t.is_empty());
+            let until = until.map(String::from);
+            if req.args["wake"] == true {
+                if !chat {
+                    let why = "wake is not available in this tab. Call term_wait without it, again and again if need be.";
+                    return Err(invalid(why));
+                }
+                return wake(host, agent, &term, until);
+            }
+            let secs = match req.args.get("timeout_seconds") {
+                None | Some(Value::Null) => MAX_WAIT,
+                Some(n) => n
+                    .as_f64()
+                    .filter(|n| (1.0..=MAX_WAIT).contains(n))
+                    .ok_or_else(|| invalid("timeout_seconds is a number from 1 to 120"))?,
+            };
+            let at_most = Duration::from_secs_f64(secs);
+            let (ended, still) =
+                term_wait::wait(host, agent, &term.id, until, at_most).map_err(denied)?;
+            Ok(match ended {
+                Ended::Timeout => {
+                    let why = format!(
+                        "Still going after {secs:.0} s. Call term_wait again to go on waiting."
+                    );
+                    waited(host, agent, &term, &why, still)
+                }
+                _ => waited(host, agent, &term, ended.text(), still),
+            })
         }
         _ => {
             let history = match req.args.get("history") {
@@ -267,6 +306,29 @@ fn put<H: Host>(host: &H, agent: &str, term: &Term, input: Input) -> Result<Stri
         Ok((screen, still)) => shown(host, agent, term, &screen, still),
         Err(_) => format!("Sent. Terminal \"{}\" has closed since.", term.name),
     })
+}
+
+fn wake<H: Host>(
+    host: &H,
+    agent: &str,
+    term: &Term,
+    until: Option<String>,
+) -> Result<String, Refusal> {
+    let over = term_wait::wake(host, agent, &term.id, until).map_err(denied)?;
+    Ok(match over {
+        Some((ended, still)) => waited(host, agent, term, ended.text(), still),
+        None => "hmux starts a new turn for you when it is over. End your turn now.".into(),
+    })
+}
+
+/// Why a wait is over, and the screen, if there still is one.
+fn waited<H: Host>(host: &H, agent: &str, term: &Term, why: &str, still: Duration) -> String {
+    match term_control::look(host, agent, &term.id, 0) {
+        Ok(Ok(s)) if !s.ended => {
+            format!("{why}\n\n{}", shown(host, agent, term, &s, still))
+        }
+        _ => why.into(),
+    }
 }
 
 /// What the agent reads: which terminal, its state, the cursor and the lines.

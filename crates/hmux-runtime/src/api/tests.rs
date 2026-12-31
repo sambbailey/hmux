@@ -15,6 +15,7 @@ use crate::tickets::engine::TicketEngine;
 
 mod terminal_control;
 mod terminal_tools;
+mod terminal_wait;
 
 struct NoNotify;
 impl Notifier for NoNotify {

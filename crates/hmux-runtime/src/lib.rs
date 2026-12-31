@@ -61,6 +61,7 @@ pub mod term_control;
 pub mod term_ops;
 mod term_screen;
 pub mod term_tools;
+pub mod term_wait;
 #[cfg(test)]
 mod test_tmux;
 pub mod tickets;

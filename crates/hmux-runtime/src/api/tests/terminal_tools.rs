@@ -8,7 +8,7 @@ use super::*;
 use crate::app_state::lock;
 use crate::term_control as control;
 
-type Said = Result<String, (String, String)>;
+pub(super) type Said = Result<String, (String, String)>;
 
 /// [`Rig::linked`], but to a Claude Code tab with its token.
 struct Tools {
@@ -16,7 +16,7 @@ struct Tools {
     token: String,
 }
 
-fn answer(h: &TestHost, op: &str, agent: &str, token: &str, mut args: Value) -> Said {
+pub(super) fn answer(h: &TestHost, op: &str, agent: &str, token: &str, mut args: Value) -> Said {
     args["token"] = json!(token);
     let req = hmux_core::ipc::Request {
         v: hmux_core::ipc::PROTOCOL_VERSION,

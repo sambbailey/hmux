@@ -2532,7 +2532,7 @@ mod tests {
             *lock(&core.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
             let args = core.with_board_mcp(&a, "--model opus");
             let allowed = " --allowedTools=mcp__hmux__term_open,mcp__hmux__term_look,\
-                           mcp__hmux__term_type,mcp__hmux__term_press --model opus";
+                           mcp__hmux__term_type,mcp__hmux__term_press,mcp__hmux__term_wait --model opus";
             assert!(args.ends_with(allowed), "{args}");
             let file =
                 crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));

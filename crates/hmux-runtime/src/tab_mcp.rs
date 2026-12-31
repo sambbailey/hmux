@@ -51,6 +51,7 @@ pub fn allow_flag(rules: bool, sims: bool, terms: bool) -> Option<String> {
             "mcp__hmux__term_look",
             "mcp__hmux__term_type",
             "mcp__hmux__term_press",
+            "mcp__hmux__term_wait",
         ]);
     }
     (!tools.is_empty()).then(|| format!("--allowedTools={}", tools.join(",")))

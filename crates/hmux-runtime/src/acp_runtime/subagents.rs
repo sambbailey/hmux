@@ -1093,6 +1093,15 @@ impl AcpRuntime {
         notes.join("\n")
     }
 
+    /// Starts a turn of `agent_id`'s with a note from hmux, once it is idle. Call
+    /// it with no lock held.
+    pub fn wake_with(&self, agent_id: &str, text: &str) {
+        let note = render_note(&NoteKind::FromHmux { text: text.into() });
+        self.with_info(agent_id, |i| i.pending_wakes.push(note));
+        self.mark_due(agent_id);
+        self.deliver_due();
+    }
+
     /// Send each lead its queued wake-ups (as one prompt) when it is idle.
     /// Called after every adapter message and at startup.
     pub fn deliver_pending_all(&self) {
@@ -1177,10 +1186,7 @@ impl AcpRuntime {
             if wakes.is_empty() {
                 continue;
             }
-            eventlog::log(format!(
-                "acp {lead} wake for {} finished subagent turn(s)",
-                wakes.len()
-            ));
+            eventlog::log(format!("acp {lead} wake with {} note(s)", wakes.len()));
             let _ = self.prompt_from(&lead, &wakes.join("\n"), &[], Origin::Owner);
         }
     }
