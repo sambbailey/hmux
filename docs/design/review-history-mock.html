@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Review history on a ticket</title>
+<style>
+@font-face{font-family:Geist;font-weight:400;src:url(../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2)}
+@font-face{font-family:Geist;font-weight:600;src:url(../../ui/node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2)}
+@font-face{font-family:'Geist Mono';src:url(../../ui/node_modules/@fontsource/geist-mono/files/geist-mono-latin-400-normal.woff2)}
+/* Tokens copied from ui/src/styles.css (dark, light). */
+.dark{--pane-bg:#0a0a0b;--surface:#141417;--hairline:#1c1c20;--border:#232328;--divider:#26262b;--text:#ededef;--text-2:#a1a1a8;--text-3:#7c7c85;--field-border:#3a3a40;--hover:#141417;--selected:#1a1a1e;--danger:#ef6a6f;--st-done:#45c46e;--st-running:#ededef;--primary-bg:#ededef;--primary-fg:#0a0a0b;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--pane-bg);color:var(--text);font:13px/1.45 Geist,sans-serif}
+.doc{padding:28px 32px 60px;max-width:1240px}h1{font-size:20px;font-weight:600;margin:0 0 4px}h2{font-size:15px;font-weight:600;margin:40px 0 4px}
+.cap{color:var(--text-2);margin:0 0 14px;max-width:90ch}
+.mono{font-family:'Geist Mono',monospace;font-size:12px}.m{color:var(--text-3)}.add{color:var(--st-done)}.del{color:var(--danger)}
+.frame{container-type:inline-size;border:1px solid var(--border);border-radius:10px;overflow:hidden}.phone{width:390px;max-width:100%}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer}button:focus-visible{outline:2px solid #8b8bff}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:44px;padding:8px 14px;border-bottom:1px solid var(--hairline)}
+.bar b{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.btn{height:26px;padding:0 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;white-space:nowrap}.btn:hover{background:var(--hover)}.btn.p{background:var(--primary-bg);color:var(--primary-fg);border-color:transparent;font-weight:600}.btn:disabled{opacity:.45;cursor:default}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 230px;gap:28px;padding:20px 24px 24px}.cols.wide{grid-template-columns:minmax(0,1fr) 340px}
+.rail h3{font-size:15px;font-weight:600;margin:0 0 12px}.f{display:flex;gap:10px;padding:3px 0;font-size:12px}.f>span:first-child{width:62px;flex:none;color:var(--text-3)}
+.sec{font-size:11.5px;color:var(--text-3);margin:0 0 10px}
+.tabs{display:flex;gap:4px;margin:0 0 18px}.tab{height:30px;padding:0 12px;border-radius:8px;color:var(--text-2);font-size:12px}.tab:hover{background:var(--hover)}.tab[aria-selected=true]{background:var(--selected);color:var(--text)}.tab .mono{color:var(--text-3);margin-left:5px;font-size:11px}
+.tl{list-style:none;margin:0;padding:0}.tl li{position:relative;display:grid;grid-template-columns:16px minmax(0,1fr);gap:10px;padding-bottom:18px}
+.tl li:not(:last-child):before{content:"";position:absolute;left:7.5px;top:20px;bottom:0;width:1px;background:var(--divider)}
+.ic{width:16px;height:19px;display:grid;place-items:center}.dot{width:6px;height:6px;border-radius:50%;background:var(--text-3)}.dot.run{background:var(--st-running);animation:p 1.8s ease-in-out infinite}@keyframes p{50%{opacity:.3}}@media(prefers-reduced-motion:reduce){.dot{animation:none!important}}
+.hd{position:relative;display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;padding-right:46px}.hd time{position:absolute;right:0;top:2px;color:var(--text-3);font:11px 'Geist Mono',monospace}
+.nt{color:var(--text-2);margin-top:3px}.card{margin-top:7px;padding:9px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text-2)}
+details{margin-top:5px}summary{color:var(--text-3);font-size:12px;cursor:pointer}pre{margin:6px 0 0;padding:9px 12px;border-radius:8px;background:var(--surface);color:var(--text-2);font:12px/1.5 'Geist Mono',monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.box{margin:0 0 0 26px;padding:9px 12px;border:1px solid var(--field-border);border-radius:8px;color:var(--text-3);min-height:54px}
+.ch{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px}.seg{display:flex;border:1px solid var(--border);border-radius:8px;padding:2px}.seg button{height:24px;padding:0 9px;border-radius:6px;font-size:12px;color:var(--text-3)}.seg [aria-pressed=true]{background:var(--selected);color:var(--text)}
+.file{border:1px solid var(--border);border-radius:8px;margin-bottom:8px;overflow:hidden}.fh{display:flex;gap:8px;padding:8px 12px}.fh span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ln{padding:1px 12px;font:12px/1.55 'Geist Mono',monospace;white-space:pre;overflow:hidden;text-overflow:ellipsis;color:var(--text-2)}.ln.a{background:color-mix(in srgb,var(--st-done) 10%,transparent)}.ln.d{background:color-mix(in srgb,var(--danger) 10%,transparent)}
+.gap{height:26px}[hidden]{display:none!important}
+@container (max-width:720px){.cols,.cols.wide{grid-template-columns:minmax(0,1fr);gap:18px;padding:16px}.rail{order:-1}.C .rail{order:0}.bar b{display:none}.bar .sp{flex:1}}
+</style></head><body class="dark"><div class="doc">
+<h1>Review history on a ticket</h1>
+<p class="cap">Same ticket in each: the review passed, the checks failed, the agent fixed it, and the reviewer now looks at only the new commit. Tabs, switches and Output can be clicked.</p>
+<div id="o"></div></div>
+<script>
+const ok='<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="var(--st-done)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7l2.7 2.7L10.5 3.8"/></svg>',
+no='<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="var(--danger)" stroke-width="1.7" stroke-linecap="round"><path d="M3.2 3.2l6.6 6.6M9.8 3.2L3.2 9.8"/></svg>',
+back='<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="var(--text-2)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 2.5L2 5.5l3 3M2.3 5.5H8a3 3 0 010 6H6.5"/></svg>',
+dot='<i class="dot"></i>',run='<i class="dot run"></i>',sha=s=>`<span class="mono m">${s}</span>`,st=(a,d)=>`<span class="mono"><span class="add">+${a}</span> <span class="del">−${d}</span></span>`;
+const ev=(i,h,t,b='')=>`<li><span class="ic">${i}</span><div><div class="hd">${h}<time>${t}</time></div>${b}</div></li>`;
+const tl=c=>`<ol class="tl">${[
+ev(dot,`<span>Claude submitted 3 commits</span>${sha('9f31c02')}${st(210,34)}`,'10:02',c?'':'<div class="nt">A dead adapter restarts on the ticket’s own model.</div>'),
+ev(back,`<span>Reviewer sent it back</span>${sha('9f31c02')}`,'10:09','<div class="card">The restart path drops the effort setting. Keep it, and add a test.</div>'),
+ev(dot,`<span>Claude submitted 1 commit</span>${sha('a1b2c3d')}${st(28,3)}`,'10:21'),
+ev(ok,`<span>Reviewer passed</span>${sha('a1b2c3d')}<span class="m">changes since 9f31c02</span>`,'10:24','<div class="card">Effort is kept and tested. All criteria are met.</div>'),
+ev(no,`<span>Checks failed</span>${sha('a1b2c3d')}<span class="m">2 of 1,204 tests</span>`,'10:31','<details><summary>Output</summary><pre>FAIL tickets::engine_tests::restart_keeps_effort\n  left: Some("high")  right: None</pre></details>'),
+ev(dot,`<span>Claude submitted 1 commit</span>${sha('d4e5f60')}${st(6,2)}`,'10:38'),
+ev(run,`<span>Reviewing changes since a1b2c3d</span>`,'1:12'),
+ev(run,`<span>Checks running</span>${sha('d4e5f60')}`,'1:12')].join('')}</ol>`;
+const box='<div class="box">What should change?</div>';
+const file=(n,a,d,l)=>`<div class="file"><div class="fh mono"><span>${n}</span>${st(a,d)}</div>${l.map(x=>`<div class="ln ${x[0]=='+'?'a':x[0]=='-'?'d':''}">${x}</div>`).join('')}</div>`;
+const f1=file('crates/hmux-runtime/src/tickets/engine.rs',6,2,['  let model = run.model.clone();','- let effort = None;','+ let effort = run.effort.clone();']);
+const f2=file('crates/hmux-runtime/src/tickets/tests/engine_tests.rs',88,0,['+ fn restart_keeps_effort() {','+     let e = env();'])+file('crates/hmux-runtime/src/tickets/review.rs',34,9,['- self.start(run)','+ self.start_with(run, model, effort)']);
+const ch=`<div class="ch"><div class="seg" role="group" aria-label="Changes to show"><button data-s="0" aria-pressed="false">All changes</button><button data-s="1" aria-pressed="true">Since last review</button></div><span class="m mono">a1b2c3d..d4e5f60</span></div>${f1}<div class="more" hidden>${f2}</div>`;
+const bar='<div class="bar"><span class="mono m">T-73</span><b>Keep a ticket’s model when its adapter dies</b><span class="sp"></span><button class="btn" disabled>Send back</button><button class="btn p" disabled>Approve & merge</button></div>';
+const fields='<h3>Keep a ticket’s model when its adapter dies</h3><div class="f"><span>Status</span><span>Reviewing, checks running</span></div><div class="f"><span>Changes</span><span class="mono">7 files '+st(244,39)+'</span></div>';
+const A=`${bar}<div class="cols"><div><p class="sec">History</p>${tl()}${box}<div class="gap"></div><p class="sec">Changes</p>${ch}</div><aside class="rail">${fields}</aside></div>`;
+const B=`${bar}<div class="cols"><div><div class="tabs" role="tablist"><button class="tab" role="tab" data-t="h" aria-selected="true">History<span class="mono">8</span></button><button class="tab" role="tab" data-t="c" aria-selected="false">Changes<span class="mono">7</span></button></div><div data-p="h">${tl()}${box}</div><div data-p="c" hidden>${ch}</div></div><aside class="rail">${fields}</aside></div>`;
+const C=`${bar}<div class="cols wide"><div><p class="sec">Changes</p>${ch}</div><aside class="rail">${fields}<div class="gap"></div><p class="sec">History</p>${tl(1)}${box}</aside></div>`;
+const opt=(k,n,d,h)=>`<h2>${k}. ${n}</h2><p class="cap">${d}</p><div class="frame ${k}" id="${k}">${h}</div><p class="sec" style="margin:18px 0 8px">Narrow window</p><div class="frame phone ${k}">${h}</div>`;
+o.innerHTML=opt('A','One page','History on top, the diff below it. Nothing is hidden, but the diff moves further down with every round.',A)+opt('B','History and Changes tabs','Closest to a GitHub pull request. Each gets the full height; the diff is one click away.',B)+opt('C','History beside the diff','The diff leads and the history sits in the right column. Both in view, but notes and check output are cramped.',C);
+document.addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;const f=t.closest('.frame');
+if(t.dataset.t){f.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected',x==t));f.querySelectorAll('[data-p]').forEach(p=>p.hidden=p.dataset.p!=t.dataset.t)}
+if(t.dataset.s){f.querySelectorAll('[data-s]').forEach(x=>x.setAttribute('aria-pressed',x==t));f.querySelector('.more').hidden=t.dataset.s=='1';f.querySelector('.ch>.mono').textContent=t.dataset.s=='1'?'a1b2c3d..d4e5f60':'master..d4e5f60'}});
+</script></body></html>
