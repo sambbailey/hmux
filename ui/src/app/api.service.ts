@@ -81,6 +81,8 @@ export interface AgentDto {
   modelChoice?: string | null;
   /** Name of the agent that opened this tab with `hmux term new`. */
   createdBy?: string | null;
+  /** The agent this terminal is linked to. */
+  link?: TermLinkDto;
   /** Last effort level Claude Code reported (`low` … `max`); absent = none yet. */
   effort?: string | null;
   /** Context window used, whole percent, as last reported; absent = unknown. */
@@ -374,6 +376,28 @@ export interface SimTabDto extends SimTab {
 export type TabDto = AgentDto | SimTabDto;
 export function isSim(t: TabDto): t is SimTabDto {
   return t.kind === 'simulator';
+}
+
+/** The agent a terminal is linked to: it can see it and type in it. */
+export interface TermLinkDto {
+  agentId: string;
+  /** The agent's present name. */
+  name: string;
+  /** The owner types, the agent only watches. */
+  guide: boolean;
+  /** The agent opened it. */
+  opened: boolean;
+}
+
+/** A linked terminal that somebody holds, or that asks for a password. */
+export interface TermUse {
+  termId: string;
+  by: 'agent' | 'owner' | null;
+  /** The linked agent. */
+  agentId: string;
+  name: string;
+  /** It asks for a password, which only the owner may type. */
+  secret: boolean;
 }
 
 /** Who holds a simulator. */
@@ -671,6 +695,8 @@ export interface SettingsDto {
   showSimulators?: boolean;
   /** With `showSimulators`: Claude may open them too; absent = on. */
   agentSimulators?: boolean;
+  /** Agents may use the terminals linked to them; absent = on. */
+  agentTerminals?: boolean;
   /** UI theme; `system` follows macOS between `themeDark` and `themeLight`. */
   theme: ThemeId;
   /** The dark theme System uses (default `dark`). */
@@ -1471,6 +1497,33 @@ export class HmuxApi {
   }
   handBackSimulator(udid: string): Promise<void> {
     return this.t.call('hand_back_simulator', { udid });
+  }
+  /** Links the terminal, in Drive, and puts it beside the agent if it is in no split. */
+  linkTerminal(terminalId: string, agentId: string): Promise<void> {
+    return this.t.call('link_terminal', { terminalId, agentId });
+  }
+  unlinkTerminal(terminalId: string): Promise<void> {
+    return this.t.call('unlink_terminal', { terminalId });
+  }
+  setTerminalGuide(terminalId: string, guide: boolean): Promise<void> {
+    return this.t.call('set_terminal_guide', { terminalId, guide });
+  }
+  takeOverTerminal(terminalId: string): Promise<void> {
+    return this.t.call('take_over_terminal', { terminalId });
+  }
+  handBackTerminal(terminalId: string): Promise<void> {
+    return this.t.call('hand_back_terminal', { terminalId });
+  }
+  /** The question on its screen is not for a password. */
+  terminalNotAPassword(terminalId: string): Promise<void> {
+    return this.t.call('terminal_not_a_password', { terminalId });
+  }
+  /** Every machine's, or one remote's; fails on one from before linked terminals. */
+  terminalUses(connectionId?: string): Promise<TermUse[]> {
+    return this.t.call('terminal_uses', connectionId ? { connectionId } : undefined);
+  }
+  onTerminalsChanged(cb: (l: TermUse[]) => void): Promise<Unlisten> {
+    return this.on<TermUse[]>('terminals-changed', cb);
   }
   onSimulatorTouch(cb: (t: SimTouchDto) => void): Promise<Unlisten> {
     return this.on<SimTouchDto>('simulator-touch', cb);

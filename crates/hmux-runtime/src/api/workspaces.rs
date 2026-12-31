@@ -311,9 +311,7 @@ pub fn rename_agent<H: Host>(host: &H, a: RenameAgentArgs) -> Result<AgentDto, S
         .rename_agent(&a.agent_id, &a.name, &mut AppSink(host.clone()))
         .map_err(msg)?;
     let store = lock(&state.store);
-    store
-        .agent(&AgentId(a.agent_id.clone()))
-        .map(AgentDto::from)
+    AgentDto::in_store(&store, &AgentId(a.agent_id.clone()))
         .ok_or_else(|| format!("unknown agent {}", a.agent_id))
 }
 

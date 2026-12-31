@@ -212,6 +212,8 @@ function setup(
     agentActivity: vi.fn(async () => []),
     onSimulatorsChanged: async (cb: any) => ((handlers['sims'] = cb), () => {}),
     onSimulatorTouch: async () => () => {},
+    onTerminalsChanged: async (cb: any) => ((handlers['terms'] = cb), () => {}),
+    terminalUses: vi.fn(async () => []),
     onAgentHeat: async (cb: any) => ((handlers['heat'] = cb), () => {}),
     onSubagentsChanged: async (cb: any) => ((handlers['subagents'] = cb), () => {}),
     onAcpSubagents: async (cb: any) => ((handlers['acpSubs'] = cb), () => {}),
@@ -7835,6 +7837,25 @@ describe('simulator tabs', () => {
     menu.pickSim!('close');
     await settle(f);
     expect(h.api.closeSimulator).toHaveBeenCalledWith('sim-1');
+    f.destroy();
+  });
+
+  it('an agent using a linked terminal marks its tab, open and collapsed', async () => {
+    localStorage.removeItem('hmux.sideRail');
+    const link = { agentId: 'a1', name: 'Fix login', guide: false, opened: false };
+    const { h, f, el } = await start();
+    h['terms']([{ termId: 'lt', by: 'agent', agentId: 'a1', name: 'Fix login', secret: false }]);
+    const store = TestBed.inject(WorkspaceStore);
+    store.workspaces.update((l) => l.map((w, i) => (i ? w : { ...w, agents: [...w.agents, { id: 'lt', name: 'Sporerack', status: 'idle', kind: 'shell', link }] })));
+    await settle(f);
+    const tab = () => el.querySelector<HTMLElement>('.tab-btn[data-agent=lt]')!.closest<HTMLElement>('hmx-side-tab')!;
+    expect(tab().title).toContain('Fix login is using it');
+    f.componentInstance.toggleSideRail();
+    await settle(f);
+    tab().dispatchEvent(new Event('pointerover', { bubbles: true }));
+    f.detectChanges();
+    expect(el.querySelector('hmx-rail-label .state')!.textContent).toBe('Fix login is using it');
+    localStorage.removeItem('hmux.sideRail');
     f.destroy();
   });
 

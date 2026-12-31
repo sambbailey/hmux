@@ -8,6 +8,7 @@ import { HeatService } from './heat.service';
 import { OverviewViewService } from './overview/overview-view.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { ChatPaneComponent } from './chat-pane.component';
+import { TermLinks } from './term-link/term-link-store';
 
 @Component({ selector: 'hmx-terminal-pane', template: '<i class="term-stub"></i>' })
 class StubPane {
@@ -266,6 +267,64 @@ describe('AgentCellComponent', () => {
       f.componentRef.setInput('agent', { id: 'a2', name: 'B', status: 'idle', kind: 'shell' } as AgentDto);
       f.detectChanges();
       expect(el.querySelector('hmx-find-bar')).toBeNull();
+    });
+  });
+
+  describe('a linked terminal', () => {
+    const link = { agentId: 'c1', name: 'Fix login', guide: false, opened: false };
+    const at = async (use: Record<string, unknown> | null, width: number, agent: Record<string, unknown> = {}) => {
+      const f = render({ kind: 'shell', link, ...agent });
+      (TestBed.inject(HmuxApi) as unknown as Record<string, unknown>)['terminalUses'] = async () => (use ? [{ termId: 'a1', by: null, agentId: 'c1', name: 'Fix login', secret: false, ...use }] : []);
+      await TestBed.inject(TermLinks).refresh();
+      f.componentInstance['width'].set(width);
+      f.detectChanges();
+      const line = (f.nativeElement as HTMLElement).querySelector('.status-line')!;
+      return { f, line, st: () => line.querySelector('.st')?.textContent ?? null };
+    };
+
+    it('says who can use it after its own state', async () => {
+      const t = await at(null, 900);
+      expect(t.st()).toBe('Terminal');
+      expect(t.line.querySelector('hmx-term-link-line')!.textContent).toContain('Fix login can use it');
+    });
+
+    it('narrow, or at a password, the link’s words take the state’s place', async () => {
+      expect((await at(null, 340)).st()).toBeNull();
+      TestBed.resetTestingModule();
+      expect((await at({ secret: true }, 900)).st()).toBeNull();
+    });
+
+    it('gives its room to the link, and has the folder only when wide', async () => {
+      @Component({ imports: [AgentCellComponent], template: '<hmx-agent-cell [agent]="agent"><i class="path"></i></hmx-agent-cell>' })
+      class Holder {
+        agent: AgentDto = { id: 'a1', name: 'A', status: 'idle', kind: 'shell', link };
+      }
+      render({ kind: 'shell' }).destroy();
+      const f = TestBed.createComponent(Holder);
+      f.detectChanges();
+      const cell = f.debugElement.query((d) => d.name === 'hmx-agent-cell').componentInstance as AgentCellComponent;
+      const path = (width: number) => {
+        cell['width'].set(width);
+        f.detectChanges();
+        return !!(f.nativeElement as HTMLElement).querySelector('.path');
+      };
+      expect([path(900), path(600), path(340)]).toEqual([true, false, false]);
+    });
+
+    it('Take over gives the terminal the keyboard', async () => {
+      const t = await at({ by: 'agent' }, 900);
+      const pane = t.f.debugElement.query((d) => d.name === 'hmx-terminal-pane').componentInstance as StubPane;
+      t.f.debugElement.query((d) => d.name === 'hmx-term-link-line').componentInstance.acted.emit();
+      expect(pane.focus).toHaveBeenCalled();
+    });
+
+    it('nothing while Claude runs in it, or when agents may not use terminals', async () => {
+      expect((await at(null, 900, { claudeActive: true })).line.querySelector('hmx-term-link-line')).toBeNull();
+      TestBed.resetTestingModule();
+      const t = await at(null, 900);
+      TestBed.inject(TermLinks).wanted.set(false);
+      t.f.detectChanges();
+      expect(t.line.querySelector('hmx-term-link-line')).toBeNull();
     });
   });
 });

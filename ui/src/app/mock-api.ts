@@ -23,6 +23,7 @@ import type { OpenTicket } from './overview/open-tickets.service';
 import type { OpenQuestion } from './open-question';
 import type { VoiceEvent } from './voice';
 import type {
+  TermUse,
   MergeViewDto, StopDto,
   AboutYouDto,
   SavedServer,
@@ -263,8 +264,8 @@ export function mockShell(cwd: string): string[] {
   ];
 }
 
-/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) `terminals` (agents and terminals mixed) `simulators`, `team` (a lead with four teammates), or `overview` (the scene of its mock), `overview-many` (20 workspaces, 30 agents) and `overview-idle`. */
-export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators' | 'team' | 'overview' | 'overview-many' | 'overview-idle' | 'checks';
+/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) `terminals` (agents and terminals mixed) `simulators`, `team` (a lead with four teammates), or `overview` (the scene of its mock), `overview-many` (20 workspaces, 30 agents) `overview-idle` and `linked` (a terminal linked to an agent). */
+export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators' | 'team' | 'overview' | 'overview-many' | 'overview-idle' | 'checks' | 'linked';
 
 /** The `limit` scenario: the Claude tab waits, and the limit lifts in 40 minutes. */
 const MOCK_LIMIT_S = Math.floor(Date.now() / 1000) + 2_400;
@@ -427,6 +428,28 @@ const MOCK_SIMS = (): SimDeviceDto[] => {
   ];
 };
 
+const mockParam = (name: string) => new URLSearchParams(window.location.search).get(name);
+
+/** The scene of docs/design/linked-terminal-mock.html; `&as=` says how the terminal stands: `using`, `taken`, `guide` or `secret`. */
+const MOCK_LINKED = (as: string | null): StateDto => ({
+  selectedWorkspaceId: 'w1',
+  workspaces: [
+    MOCK_HOME(),
+    {
+      id: 'w1', name: 'today-app', path: '/Users/you/Development/today-app', lastAgentId: 't1',
+      agents: [
+        { id: 'c1', name: 'Fix login', status: 'running', kind: 'acp', acpAgent: 'claude', statusChangedMs: Date.now() - 72_000 },
+        { id: 'c2', name: 'Remote CPU power usage', status: 'idle', kind: 'acp', acpAgent: 'claude' },
+        { id: 't1', name: 'Sporerack', status: 'idle', kind: 'shell', link: { agentId: 'c1', name: 'Fix login', guide: as === 'guide', opened: false } },
+        { id: 't2', name: 'zsh', status: 'idle', kind: 'shell' },
+      ],
+      groups: [],
+    },
+  ],
+});
+const MOCK_TERM_USES = (as: string | null): TermUse[] =>
+  as === 'using' || as === 'taken' || as === 'secret' ? [{ termId: 't1', by: as === 'taken' ? 'owner' : 'agent', agentId: 'c1', name: 'Fix login', secret: as === 'secret' }] : [];
+
 /** The scene of docs/design/overview-mock.html. */
 function overviewState(scenario: MockScenario): StateDto {
   const now = Date.now();
@@ -561,6 +584,7 @@ function checksState(): StateDto {
 
 function initialState(scenario: MockScenario): StateDto {
   if (scenario === 'checks') return checksState();
+  if (scenario === 'linked') return MOCK_LINKED(mockParam('as'));
   if (scenario === 'crowd') return crowdState();
   if (scenario.startsWith('overview')) return overviewState(scenario);
   if (scenario === 'terminals') return terminalsState();
@@ -973,6 +997,53 @@ export class MockHmuxApi implements Api {
   }
   async handBackSimulator(udid: string): Promise<void> {
     this.setSim(udid, { user: null });
+  }
+  /** The linked terminals somebody holds, or that ask for a password. */
+  protected termUses: TermUse[] = MOCK_TERM_USES(mockParam('as'));
+  protected setTermUses(uses: TermUse[]): void {
+    this.termUses = uses;
+    this.emit('terminals-changed', structuredClone(uses));
+  }
+  private agentTab(id: string): AgentDto {
+    const tab = this.state.workspaces.flatMap((w) => w.agents).find((a) => a.id === id);
+    if (!tab) throw new Error(`unknown agent ${id}`);
+    return tab;
+  }
+  async linkTerminal(terminalId: string, agentId: string): Promise<void> {
+    const [tab, agent] = [this.agentTab(terminalId), this.agentTab(agentId)];
+    if (tab.kind !== 'shell') throw new Error('only a plain terminal can be linked');
+    tab.link = { agentId, name: agent.name, guide: false, opened: false };
+    const ws = this.state.workspaces.find((w) => w.agents.includes(tab))!;
+    ws.groups = applyDrop(ws.groups, terminalId, { agentId, zone: 'right' }, () => true) ?? ws.groups;
+    this.setTermUses(this.termUses.filter((u) => u.termId !== terminalId));
+    this.emit('workspaces-changed', {});
+  }
+  async unlinkTerminal(terminalId: string): Promise<void> {
+    delete this.agentTab(terminalId).link;
+    this.setTermUses(this.termUses.filter((u) => u.termId !== terminalId));
+    this.emit('workspaces-changed', {});
+  }
+  async setTerminalGuide(terminalId: string, guide: boolean): Promise<void> {
+    const tab = this.agentTab(terminalId);
+    if (!tab.link) throw new Error('this terminal is not linked');
+    tab.link = { ...tab.link, guide };
+    this.setTermUses(this.termUses.filter((u) => u.termId !== terminalId || u.secret).map((u) => (u.termId === terminalId ? { ...u, by: null } : u)));
+    this.emit('workspaces-changed', {});
+  }
+  async takeOverTerminal(terminalId: string): Promise<void> {
+    this.setTermUses(this.termUses.map((u) => (u.termId === terminalId && u.by === 'agent' ? { ...u, by: 'owner' } : u)));
+  }
+  async handBackTerminal(terminalId: string): Promise<void> {
+    this.setTermUses(this.termUses.filter((u) => u.termId !== terminalId));
+  }
+  async terminalNotAPassword(terminalId: string): Promise<void> {
+    this.setTermUses(this.termUses.map((u) => (u.termId === terminalId ? { ...u, secret: false } : u)).filter((u) => u.by));
+  }
+  async terminalUses(): Promise<TermUse[]> {
+    return structuredClone(this.termUses);
+  }
+  onTerminalsChanged(cb: (l: TermUse[]) => void): Promise<Unlisten> {
+    return this.on('terminals-changed', cb);
   }
   async onSimulatorTouch(cb: (t: SimTouchDto) => void): Promise<Unlisten> {
     return mockTouches(() => this.sims.find((d) => d.udid === 'MOCK-17')?.user?.by === 'agent', cb);

@@ -1099,3 +1099,147 @@ fn kill_server_removes_the_stale_socket_left_when_the_server_exited_by_itself() 
     g.tmux.kill_server().unwrap();
     assert!(!path.exists(), "stale socket file kept: {}", path.display());
 }
+
+/// The screen once `done` says so, or as it is after 30 s.
+fn screen_when(
+    g: &Guard,
+    session: &str,
+    done: impl Fn(&hmux_core::tmux::TermScreen) -> bool,
+) -> hmux_core::tmux::TermScreen {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let s = g.tmux.screen(session, 0).unwrap();
+        if done(&s) || Instant::now() > until {
+            return s;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn text_arrives_exactly() {
+    let g = setup();
+    let s = "hmx-wtest-exact";
+    g.tmux.new_session(&spec(s, &["cat"], vec![])).unwrap();
+    let pane = g.tmux.list_panes(s).unwrap()[0].id.clone();
+    for (i, text) in [
+        r"find . -exec echo {} \;",
+        "end;",
+        "-n x",
+        "é🙂",
+        r#"$(x) "q" 'q'"#,
+        ";",
+    ]
+    .iter()
+    .enumerate()
+    {
+        if i % 2 == 0 {
+            g.tmux.send_literal(s, text).unwrap();
+        } else {
+            g.tmux.send_literal_pane(&pane, text).unwrap();
+        }
+        g.tmux.send_enter(s).unwrap();
+        // The terminal's echo, then what cat got.
+        let got = screen_when(&g, s, |c| c.lines[2 * i + 1] == *text);
+        assert_eq!(got.lines[2 * i..2 * i + 2], [*text, *text]);
+    }
+}
+
+#[test]
+fn what_was_typed_is_not_in_an_error() {
+    let g = setup();
+    let e = g
+        .tmux
+        .send_literal("hmx-wtest-none", "hunter2")
+        .unwrap_err();
+    assert!(!format!("{e:#}").contains("hunter2"), "{e:#}");
+    let mut slow = Tmux::with_bin(
+        "hmux-test-x",
+        PathBuf::from("/dev/null"),
+        "/bin/sleep".into(),
+    );
+    slow.set_timeout(Duration::ZERO);
+    for e in [
+        slow.send_literal("s", "hunter2").unwrap_err(),
+        slow.send_literal_pane("%1", "hunter2").unwrap_err(),
+    ] {
+        let e = format!("{e:#}");
+        assert!(!e.contains("hunter2") && !e.contains("68 75"), "{e}");
+    }
+}
+
+#[test]
+fn screen_reports_cursor_size_and_alternate() {
+    let g = setup();
+    let s = "hmx-wtest-scr";
+    let sh = [
+        "/bin/sh",
+        "-c",
+        "printf 'x '; read a; printf 'x ab'; read a; exec less /etc/services",
+    ];
+    g.tmux.new_session(&spec(s, &sh, vec![])).unwrap();
+    let c = screen_when(&g, s, |c| c.cursor_x == 2);
+    assert_eq!((c.cursor_x, c.cursor_y, c.cols, c.rows), (2, 0, 200, 50));
+    assert_eq!(c.lines.len(), 50);
+    assert!(c.tty.starts_with("/dev/") && !c.alternate && c.history.is_empty());
+    g.tmux.send_enter(s).unwrap();
+    let c = screen_when(&g, s, |c| c.cursor_x == 4);
+    assert_eq!(
+        (c.cursor_x, c.cursor_y, c.lines[1].as_str()),
+        (4, 1, "x ab")
+    );
+    g.tmux.send_enter(s).unwrap();
+    assert!(screen_when(&g, s, |c| c.alternate).alternate);
+}
+
+#[test]
+fn screen_gives_history_apart_from_the_screen() {
+    let g = setup();
+    let s = "hmx-wtest-hist";
+    let sh = ["/bin/sh", "-c", "seq 1 200; exec sleep 60"];
+    g.tmux.new_session(&spec(s, &sh, vec![])).unwrap();
+    screen_when(&g, s, |c| c.lines.iter().any(|l| l == "200"));
+    let c = g.tmux.screen(s, 50).unwrap();
+    assert_eq!((c.history.len(), c.lines.len()), (50, 50));
+    let n = |l: &String| l.parse::<u32>().unwrap();
+    assert_eq!(n(c.history.last().unwrap()) + 1, n(&c.lines[0]));
+    assert!(g.tmux.screen("hmx-wtest-none", 0).is_err());
+}
+
+#[test]
+fn keys_by_name() {
+    let g = setup();
+    let s = "hmx-wtest-keys";
+    let sh = ["/bin/bash", "--norc", "--noprofile"];
+    let env = vec![("PS1".to_string(), "> ".to_string())];
+    g.tmux.new_session(&spec(s, &sh, env)).unwrap();
+    let at_prompt = |n: u32| {
+        move |c: &hmux_core::tmux::TermScreen| {
+            c.cursor_y >= n
+                && c.lines[c.cursor_y as usize]
+                    .trim_end()
+                    .ends_with(['>', '$'])
+        }
+    };
+    screen_when(&g, s, at_prompt(0));
+    g.tmux.send_literal(s, "sleep 60").unwrap();
+    g.tmux.send_enter(s).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let asked = Instant::now();
+    g.tmux.send_key(s, "C-c").unwrap();
+    let c = screen_when(&g, s, at_prompt(1));
+    assert!(at_prompt(1)(&c), "{:?}", c.lines);
+    assert!(
+        asked.elapsed() < Duration::from_secs(50),
+        "the sleep ran out"
+    );
+    g.tmux.send_key(s, "Up").unwrap();
+    let c = screen_when(&g, s, |c| {
+        c.lines[c.cursor_y as usize].ends_with("sleep 60")
+    });
+    assert!(
+        c.lines[c.cursor_y as usize].ends_with("sleep 60"),
+        "{:?}",
+        c.lines
+    );
+}

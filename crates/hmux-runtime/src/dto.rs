@@ -37,6 +37,9 @@ pub struct AgentDto {
     /// Name of the agent that opened this tab with `hmux term new`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
+    /// The agent this terminal is linked to; [`AgentDto::of`] fills it in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<TermLinkDto>,
     /// Effort Claude Code is reporting now (`low` … `max`); absent when the
     /// model has none or nothing was reported since launch.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -150,6 +153,45 @@ pub struct StateDto {
     pub heats: Vec<crate::heat::HeatDto>,
 }
 
+/// The agent a terminal is linked to.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TermLinkDto {
+    pub agent_id: String,
+    /// The agent's present name.
+    pub name: String,
+    /// The owner types, the agent only watches.
+    pub guide: bool,
+    /// The agent opened it.
+    pub opened: bool,
+}
+
+impl AgentDto {
+    /// `a` with its link; `all` are the tabs of its workspace.
+    pub fn of(a: &Agent, all: &[Agent]) -> Self {
+        let link = a.link.as_ref().and_then(|l| {
+            let to = all.iter().find(|x| x.id == l.agent_id)?;
+            Some(TermLinkDto {
+                agent_id: l.agent_id.0.clone(),
+                name: to.name.clone(),
+                guide: l.guide,
+                opened: l.opened,
+            })
+        });
+        AgentDto {
+            link,
+            ..AgentDto::from(a)
+        }
+    }
+
+    /// Tab `id` of `store`.
+    pub fn in_store(store: &Store, id: &hmux_core::ids::AgentId) -> Option<Self> {
+        let a = store.agent(id)?;
+        let w = store.workspace(&a.workspace_id)?;
+        Some(AgentDto::of(a, &w.agents))
+    }
+}
+
 impl From<&Agent> for AgentDto {
     fn from(a: &Agent) -> Self {
         AgentDto {
@@ -163,6 +205,7 @@ impl From<&Agent> for AgentDto {
             model_id: a.model_id.clone(),
             model_choice: a.model_choice.clone(),
             created_by: a.created_by.clone(),
+            link: None,
             effort: a.live_effort().map(str::to_string),
             context_pct: a.context_pct,
             teammates: Vec::new(),
@@ -277,7 +320,11 @@ impl WorkspaceDto {
             id: w.id.0.clone(),
             name: w.name.clone(),
             path: w.path.to_string_lossy().into_owned(),
-            agents: w.agents.iter().map(AgentDto::from).collect(),
+            agents: w
+                .agents
+                .iter()
+                .map(|a| AgentDto::of(a, &w.agents))
+                .collect(),
             groups: w.groups.clone(),
             last_agent_id: w
                 .last_agent_id

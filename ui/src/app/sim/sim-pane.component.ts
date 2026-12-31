@@ -51,7 +51,7 @@ interface Empty {
       } @else if (!narrow()) {
         @if (user(); as u) {
           @if (u.by === 'agent') {
-            <span class="who" role="status" [title]="u.name + ' is using it'"><hmx-claude-mark [size]="12" /><span>{{ u.name }} is using it</span></span>
+            <span class="who hmx-user" role="status" [title]="u.name + ' is using it'"><hmx-claude-mark [size]="12" /><span>{{ u.name }} is using it</span></span>
           }
         } @else if (device()) {
           <span class="mono os">{{ device()?.os }}</span>
@@ -59,7 +59,7 @@ interface Empty {
       }
       <span class="sp"></span>
       @if (user(); as u) {
-        <button type="button" class="hold" [title]="u.by === 'agent' ? u.name + ' is using it' : 'Hand back to ' + u.name" (click)="swapHolder(u.by)">{{ u.by === 'agent' ? 'Take over' : 'Hand back' }}</button>
+        <button type="button" class="hold hmx-hold" [title]="u.by === 'agent' ? u.name + ' is using it' : 'Hand back to ' + u.name" (click)="swapHolder(u.by)">{{ u.by === 'agent' ? 'Take over' : 'Hand back' }}</button>
       } @else if (!narrow()) {
         <button type="button" class="ib" title="Home" aria-label="Home" [disabled]="!live()" (click)="act('home')">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 7.5L8 2.8l5.5 4.7M4 6.5v6.7h8V6.5" /></svg>
@@ -133,12 +133,8 @@ interface Empty {
     .status-line.tight { gap: 2px; padding: 0 4px 0 10px; }
     .tight .sp { display: none; }
     .tight .hold { margin-left: auto; padding: 0 2px; }
-    .who { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: 8px; color: var(--text-2); }
-    .who span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .who { margin-left: 8px; }
     .sp { flex: 1; }
-    .hold { flex: none; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; }
-    .hold:hover { background: var(--hover); }
-    .hold:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
     .ib { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
     .ib:hover:not(:disabled) { background: var(--hover); color: var(--text); }
     .ib:disabled { opacity: 0.4; }

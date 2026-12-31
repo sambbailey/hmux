@@ -50,6 +50,15 @@ interface Listener {
   dead: boolean;
 }
 
+/** A linked terminal in use (`TermUse`); each runtime lists its own. */
+interface TermUseLike {
+  termId: string;
+}
+
+function isTermUses(v: unknown): v is TermUseLike[] {
+  return Array.isArray(v) && v.every((u) => typeof (u as TermUseLike | null)?.termId === 'string');
+}
+
 /** A remote is not trusted to send its list in shape. */
 function isConfirms(v: unknown): v is ConfirmLike[] {
   return Array.isArray(v) && v.every((c) => !!c && typeof c === 'object');
@@ -76,6 +85,7 @@ export class RoutingTransport implements Transport {
   private readonly slot = new Map<string, number>();
   private nextSlot = 1;
   private readonly confirmLists = new Map<string, ConfirmLike[]>();
+  private readonly termUses = new Map<string, TermUseLike[]>();
   /**
    * This machine's tabs whose Claude runs on another Mac. That Mac shows them and
    * alerts for them; here they would only double it.
@@ -127,6 +137,7 @@ export class RoutingTransport implements Transport {
     this.resyncSubs.delete(id);
     for (const [k, v] of this.owner) if (v === id) this.owner.delete(k);
     if (this.confirmLists.delete(id)) this.emitConfirms();
+    if (this.termUses.delete(id)) this.emitTermUses();
     for (const l of this.listeners) {
       l.offs.get(id)?.();
       l.offs.delete(id);
@@ -147,6 +158,7 @@ export class RoutingTransport implements Transport {
   async call<T>(method: string, args?: object): Promise<T> {
     if (method === 'get_state') return (await this.mergedState()) as T;
     if (method === 'board_confirms') return (await this.mergedConfirms()) as T;
+    if (method === 'terminal_uses' && !(args as { connectionId?: string } | undefined)?.connectionId) return (await this.mergedTermUses()) as T;
     if (method === 'board_confirm_respond') return this.respondConfirm<T>(args as { id: number; allow: boolean });
     const a = (args ?? {}) as Record<string, unknown>;
     let connection: string;
@@ -158,7 +170,7 @@ export class RoutingTransport implements Transport {
     } else {
       // A reorder names one machine's workspaces, so any of them says whose it is.
       const reordered = method === 'reorder_workspaces' ? (a['ids'] as string[])[0] : undefined;
-      connection = this.connectionOf((a['workspaceId'] ?? a['agentId'] ?? a['leadId'] ?? reordered) as string | undefined);
+      connection = this.connectionOf((a['workspaceId'] ?? a['terminalId'] ?? a['agentId'] ?? a['leadId'] ?? reordered) as string | undefined);
     }
     if (method === 'set_focused_agent') {
       // No tab: the machine that had it on screen is the one to tell.
@@ -277,6 +289,13 @@ export class RoutingTransport implements Transport {
         this.emitConfirms(l);
       };
     }
+    if (event === 'terminals-changed') {
+      l.wrap = (connection) => (d) => {
+        if (!isTermUses(d)) return;
+        this.termUses.set(connection, d);
+        this.emitTermUses(l);
+      };
+    }
     if (event === 'agent-toast') {
       l.wrap = (connection) => (d) => {
         if (connection !== LOCAL && isUsageAlert(d)) return;
@@ -337,6 +356,23 @@ export class RoutingTransport implements Transport {
     });
     if (results[0].status === 'rejected') throw results[0].reason;
     return this.union();
+  }
+
+  private emitTermUses(only?: Listener): void {
+    const all = [...this.termUses.values()].flat();
+    for (const l of only ? [only] : this.listeners) if (l.event === 'terminals-changed') l.cb(all);
+  }
+
+  private async mergedTermUses(): Promise<TermUseLike[]> {
+    const conns: [string, Transport][] = [[LOCAL, this.local], ...this.remotes];
+    const results = await Promise.allSettled(conns.map(([, t]) => t.call<unknown>('terminal_uses')));
+    conns.forEach(([id], i) => {
+      const r = results[i];
+      if (r.status === 'fulfilled' && isTermUses(r.value)) this.termUses.set(id, r.value);
+      else this.termUses.delete(id); // down, or from before linked terminals
+    });
+    if (results[0].status === 'rejected') throw results[0].reason;
+    return [...this.termUses.values()].flat();
   }
 
   private respondConfirm<T>(a: { id: number; allow: boolean }): Promise<T> {

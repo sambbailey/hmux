@@ -13,6 +13,11 @@ use crate::notify::{Banner, Notifier};
 use crate::sim_control::{self, testing::FakeDriver, Caller, Denied, SimStep};
 use crate::tickets::engine::TicketEngine;
 
+mod terminal_commands;
+mod terminal_control;
+mod terminal_tools;
+mod terminal_wait;
+
 struct NoNotify;
 impl Notifier for NoNotify {
     fn request_permission(&self) {}
@@ -904,6 +909,15 @@ impl crate::pty_stream::PtyOut for Collect {
     fn send(&self, bytes: &[u8]) {
         self.0.lock().unwrap().extend_from_slice(bytes);
     }
+}
+
+/// The events log. Its path is set once per process, so tests share it.
+fn log_file() -> std::path::PathBuf {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
+    let log = dir.path().join("events.log");
+    crate::eventlog::init(log.clone());
+    log
 }
 
 fn wait_for(what: &str, f: impl Fn() -> bool) {
@@ -3535,11 +3549,7 @@ fn a_device_that_takes_no_input_is_said_to() {
 
 #[test]
 fn typed_text_is_nowhere_but_on_the_device() {
-    // The log's path is set once per process, and no other test sets it. Once
-    // its directory is gone, later lines go nowhere.
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("events.log");
-    crate::eventlog::init(log.clone());
+    let log = log_file();
     let s = sim_beside();
     let typed = json!({"text": "hunter2"});
     let ok = s.call("sim_type", typed.clone()).unwrap();

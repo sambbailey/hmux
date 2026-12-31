@@ -14,10 +14,11 @@ const me: AuthStatus = { loggedIn: true, email: 'sam@example.com', orgName: 'Acm
 
 @Component({
   imports: [PaneMenuComponent],
-  template: `<hmx-pane-menu [agent]="agent()" /><button class="outside">x</button>`,
+  template: `<hmx-pane-menu [agent]="agent()" [mode]="mode()" /><button class="outside">x</button>`,
 })
 class Host {
   agent = signal<AgentDto>(chat);
+  mode = signal(false);
 }
 
 async function setup(agent: AgentDto, auth: Partial<AuthStatus> = me, apiOver: Record<string, unknown> = {}) {
@@ -173,5 +174,55 @@ describe('PaneMenuComponent', () => {
     await t.open();
     await t.open();
     expect(t.menu()).toBeNull();
+  });
+
+  describe('a linked terminal', () => {
+    const link = { agentId: 'c1', name: 'Fix login', guide: false, opened: false };
+    const can = { terminalUses: vi.fn(async () => []), setTerminalGuide: vi.fn(async () => {}) };
+
+    it('a plain terminal offers Link to agent…, which opens the list in the menu’s place', async () => {
+      const t = await setup(shell, me, can);
+      await t.open();
+      await t.settle();
+      expect(t.labels()).toContain('Link to agent…');
+      t.item('Link to agent…').click();
+      await t.settle();
+      expect(t.el.querySelector('hmx-link-agent-menu [role=menu]')).toBeTruthy();
+      expect(t.el.querySelectorAll('[role=menu]').length).toBe(1);
+      t.menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await t.settle();
+      expect(t.menu()).toBeNull();
+      expect(document.activeElement).toBe(t.btn());
+    });
+
+    it('not on a chat, not while Claude runs in it, not on a runtime that has none', async () => {
+      for (const [a, api] of [[chat, can], [{ ...shell, claudeActive: true }, can], [shell, { terminalUses: async () => Promise.reject(new Error('unknown')) }]] as const) {
+        const t = await setup(a, me, api);
+        await t.open();
+        await t.settle();
+        expect(t.labels()).not.toContain('Link to agent…');
+        TestBed.resetTestingModule();
+      }
+    });
+
+    it('linked, the row names its agent, also while Claude runs in it: that is where Unlink is', async () => {
+      const t = await setup({ ...shell, claudeActive: true, link }, me, can);
+      await t.open();
+      await t.settle();
+      expect(t.item('Linked to').querySelector('.v')!.textContent).toBe('Fix login');
+    });
+
+    it('has Drive and Guide where the status line has no room for them', async () => {
+      const t = await setup({ ...shell, link }, me, can);
+      await t.open();
+      expect(t.labels()).not.toContain('Guide');
+      t.btn().click();
+      t.f.componentInstance.mode.set(true);
+      await t.settle();
+      await t.open();
+      expect(t.item('Drive').querySelector('.v')!.textContent).toBe('✓');
+      t.item('Guide').click();
+      expect(can.setTerminalGuide).toHaveBeenCalledWith('s1', true);
+    });
   });
 });
