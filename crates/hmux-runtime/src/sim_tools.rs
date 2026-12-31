@@ -33,7 +33,7 @@ const TOOLS: [&str; 8] = [
     "sim_steps",
 ];
 
-type Refusal = (&'static str, String);
+pub(crate) type Refusal = (&'static str, String);
 
 /// Answer `acp.<tool>` or `tab.<tool>`; `None` for any other op.
 pub fn handle<H: Host>(host: &H, req: &Request) -> Option<Response> {
@@ -79,8 +79,9 @@ pub fn handle<H: Host>(host: &H, req: &Request) -> Option<Response> {
     Some(r)
 }
 
-/// The caller's own workspace, when it may use simulators.
-fn check_caller<H: Host>(
+/// The workspace of a caller that leads its tab; `chat` for a Claude chat, else
+/// a Claude Code tab. The tools for its panes are for no other.
+pub(crate) fn lead_workspace<H: Host>(
     host: &H,
     agent: &str,
     token: &str,
@@ -95,21 +96,30 @@ fn check_caller<H: Host>(
         crate::tab_mcp::token_ok(&dir, agent, token)
     };
     if !known {
-        let why = "not this tab's simulator tools; restart the tab to use them";
+        let why = "not this tab's tools; restart the tab to use them";
         return Err(("unauthorized", why.into()));
     }
     let tab = lock(&state.store)
         .agent(&AgentId(agent.into()))
         .map(|a| (a.kind, a.workspace_id.clone()));
-    let ws = match tab {
-        Some((AgentKind::Acp, ws))
-            if chat && acp.is_some_and(|rt| rt.may_use_simulators(agent)) =>
-        {
-            ws
+    match tab {
+        Some((AgentKind::Acp, ws)) if chat && acp.is_some_and(|rt| rt.may_use_panes(agent)) => {
+            Ok(ws)
         }
-        Some((AgentKind::Claude, ws)) if !chat => ws,
-        _ => return Err(("unsupported", "simulators are not available here".into())),
-    };
+        Some((AgentKind::Claude, ws)) if !chat => Ok(ws),
+        _ => Err(("unsupported", "this tool is not available here".into())),
+    }
+}
+
+/// The caller's own workspace, when it may use simulators.
+fn check_caller<H: Host>(
+    host: &H,
+    agent: &str,
+    token: &str,
+    chat: bool,
+) -> Result<WorkspaceId, Refusal> {
+    let ws = lead_workspace(host, agent, token, chat)?;
+    let state = host.state();
     if !state.core.has_simulators() {
         return Err(("unsupported", "simulators are not available here".into()));
     }

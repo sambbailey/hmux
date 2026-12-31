@@ -12,9 +12,14 @@ tabs in **this project only**; the user sees every tab you open.
 |---|---|
 | `hmux term new <name> [--cwd DIR] [-- cmd…]` | New tab named `<name>` running `cmd` (stays open after it exits), or a shell. Prints its id. Does not steal focus. |
 | `hmux term ls [--json]` | Lists the project's tabs: id, name, kind, status. |
-| `hmux term read <name\|id> [--tail N]` | Prints the last N lines (default 200) of a tab. |
-| `hmux term send <name\|id> [--enter] [--] <text…>` | Types text; `--enter` presses Enter. Put `--` before text that starts with `-`. |
+| `hmux term read <name\|id> [--tail N]` | Prints the last N lines (default 200) of a tab you opened or the user linked to you. |
+| `hmux term send <name\|id> [--enter] [--] <text…>` | Types text into a tab you opened or the user linked to you; `--enter` presses Enter. Put `--` before text that starts with `-`. |
 | `hmux term close <name\|id>` | Closes a tab you opened. Claude agents and the user's own tabs cannot be closed. |
+
+The user's own tabs are closed to you until they link one to you (its ⋯ menu,
+"Link to agent…"); in those, send one line at a time. When it is refused, do
+what the message says and don't work around it. Never type, ask for or guess a
+password: when a tab asks for one, tell the user to type it there.
 
 Add `--json` for machine-readable output. `--cwd` must be inside the project.
 

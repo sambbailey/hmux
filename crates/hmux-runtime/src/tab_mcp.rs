@@ -11,7 +11,7 @@
 //! Authorisation never trusts the caller's env: only a Claude-kind (terminal)
 //! tab that never worked a ticket gets the board tools, on its own project
 //! only. `suggest_rule` is for any Claude-kind tab; the `sim_*` tools are
-//! answered by `sim_tools`.
+//! answered by `sim_tools`, the `term_*` tools by `term_tools`.
 //! Ticket text is never logged.
 
 use std::io::Write;
@@ -28,7 +28,7 @@ use crate::eventlog;
 /// Lets these tools run without a permission prompt; None when there are none.
 /// One flag for all, in the `=` form: the space form would swallow the words
 /// after it.
-pub fn allow_flag(rules: bool, sims: bool) -> Option<String> {
+pub fn allow_flag(rules: bool, sims: bool, terms: bool) -> Option<String> {
     let mut tools = vec![];
     if rules {
         tools.push("mcp__hmux__suggest_rule");
@@ -43,6 +43,15 @@ pub fn allow_flag(rules: bool, sims: bool) -> Option<String> {
             "mcp__hmux__sim_type",
             "mcp__hmux__sim_press",
             "mcp__hmux__sim_steps",
+        ]);
+    }
+    if terms {
+        tools.extend([
+            "mcp__hmux__term_open",
+            "mcp__hmux__term_look",
+            "mcp__hmux__term_type",
+            "mcp__hmux__term_press",
+            "mcp__hmux__term_wait",
         ]);
     }
     (!tools.is_empty()).then(|| format!("--allowedTools={}", tools.join(",")))

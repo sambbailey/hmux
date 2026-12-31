@@ -13,7 +13,7 @@ export abstract class SimMenu {
       const el = this.pop()?.nativeElement;
       if (!el) return;
       // Inside the pane, whose edge would cut it off.
-      const pane = this.host.closest('hmx-sim-pane')?.getBoundingClientRect();
+      const pane = this.host.closest('hmx-sim-pane, hmx-agent-cell')?.getBoundingClientRect();
       const r = el.getBoundingClientRect();
       if (pane && r.right > pane.right - 8) el.style.translate = `${pane.right - 8 - r.right}px 0`;
       if (pane && r.left < pane.left + 8) el.style.translate = `${pane.left + 8 - r.left}px 0`;

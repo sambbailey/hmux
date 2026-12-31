@@ -1,4 +1,5 @@
-//! The alert for a saved command that ended on its own.
+//! The alerts about a terminal: a saved command ended on its own, a linked one
+//! asks for a password.
 
 use hmux_core::ids::AgentId;
 use hmux_core::status::{alert_surface, AlertSurface, ViewCtx};
@@ -36,11 +37,28 @@ pub(crate) fn raise<H: Host>(host: &H, ended: &EndedCommand) {
     let Some((body, kind)) = text(ended.end) else {
         return;
     };
+    tell_owner(host, &ended.agent_id, body, kind, Tone::Command);
+}
+
+/// A linked terminal asks for a password, which only the owner may type.
+pub(crate) fn password<H: Host>(host: &H, id: &AgentId) {
+    let name = {
+        let store = lock(&host.state().store);
+        let Some(a) = store.agent(id) else {
+            return;
+        };
+        a.name.clone()
+    };
+    let body = format!("Type your password in {name}");
+    tell_owner(host, &id.0, body, "needs-you", Tone::Agent);
+}
+
+/// An alert about tab `id`, unless it is on screen.
+fn tell_owner<H: Host>(host: &H, id: &str, body: String, kind: &str, tone: Tone) {
     let core = &host.state().core;
-    let id = &ended.agent_id;
     let title = {
         let store = lock(&core.store);
-        let Some(a) = store.agent(&AgentId(id.clone())) else {
+        let Some(a) = store.agent(&AgentId(id.into())) else {
             return;
         };
         let ws = store.workspace(&a.workspace_id);
@@ -55,35 +73,35 @@ pub(crate) fn raise<H: Host>(host: &H, ended: &EndedCommand) {
         })
     };
     if surface == AlertSurface::None {
-        return eventlog::log(format!("command alert suppressed {id} (pane focused)"));
+        return eventlog::log(format!("terminal alert suppressed {id} (pane focused)"));
     }
     let settings = core.settings();
     let sound =
         settings.banners && settings.sound && core.sound_gate.allow(std::time::Instant::now());
     let toast = settings.banners && surface == AlertSurface::Toast;
     eventlog::log(format!(
-        "command alert {id} \"{body}\" banners={} toast={toast} sound={sound}",
+        "terminal alert {id} \"{body}\" banners={} toast={toast} sound={sound}",
         settings.banners
     ));
     if settings.banners && !toast {
         core.notifier.notify(Banner {
-            agent_id: id.clone(),
+            agent_id: id.into(),
             title: title.clone(),
             body: body.clone(),
             sound,
-            tone: Tone::Command,
+            tone,
             ticket: None,
             needs_owner: None,
         });
     }
     AppSink(host.clone()).agent_toast(AgentToastEvent {
-        agent_id: Some(id.clone()),
+        agent_id: Some(id.into()),
         title,
         body,
         kind: kind.into(),
         // A banner plays its own.
         sound: sound && toast,
-        tone: Tone::Command,
+        tone,
         toast,
         ticket: None,
     });

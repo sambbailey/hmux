@@ -11,6 +11,8 @@ qa = []
 
 [dependencies]
 libc = "0.2"
+regex.workspace = true
+unicode-width = "0.2"
 hmux-core.workspace = true
 hmux-remotes.workspace = true
 anyhow.workspace = true
