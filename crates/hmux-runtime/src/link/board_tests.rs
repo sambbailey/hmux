@@ -9,7 +9,7 @@ use hmux_core::link_board::{Call, OP, READY};
 use hmux_core::store::WorkspaceLink;
 use serde_json::{json, Value};
 
-use super::board::{call, handle, linked_name, run};
+use super::board::{call, handle, linked_name, run, Fail};
 use super::tests::{host_for, twin, TestHost};
 use crate::hooks_runtime::AppSink;
 use crate::host::Host;
@@ -28,7 +28,7 @@ fn sent() -> Call {
 fn over(script: &str, ready: Duration, answer: Duration) -> Result<String, String> {
     let mut c = Command::new("sh");
     c.args(["-c", script]);
-    run(c, &sent(), "Box", ready, answer)
+    run(c, &sent(), "Box", ready, answer).map_err(Fail::text)
 }
 
 #[test]

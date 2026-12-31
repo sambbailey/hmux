@@ -12,6 +12,7 @@ import { OverviewViewService } from './overview/overview-view.service';
 import { ChatDrafts, ChatPaneComponent } from './chat-pane.component';
 import { BRIEF_PROMPT } from './handoff';
 import { ServerCalls } from './overview/server-calls.service';
+import { LinkedService } from './linked.service';
 import { WorkspaceStore } from './workspace-store';
 import { VoiceService } from './voice.service';
 import { fakeVoice } from './voice.testing';
@@ -2928,6 +2929,48 @@ describe('ChatPaneComponent @ list', () => {
       expect(t.api['chatCopy' as keyof typeof t.api]).toHaveBeenCalledWith({ agentId: 'a1' }, 'fix', 'Fix board');
       expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', `do as ${copied} did`, [], ['fix']);
       expect(q(t.el, '.pending')!.textContent).toBe('do as Fix board did');
+    });
+
+    describe('of the linked machine', () => {
+      const far = { id: 'far', name: 'hmux', path: '/r', connectionId: 'r1', groups: [], agents: [{ ...agent('running'), id: 'x9', name: 'Fix board' }] } as WorkspaceDto;
+      const link = { remoteId: 'r1', remoteName: 'Box', remoteWorkspaceId: 'far', remotePath: '/r', autoBringIn: false, pushAfter: false };
+      const paired = async (offline: boolean) => {
+        const t = await open('', { chatCopy: vi.fn().mockResolvedValue('/data/chats/100000000000000/Fix board · Box') });
+        vi.spyOn(TestBed.inject(LinkedService), 'offline').mockReturnValue(offline);
+        TestBed.inject(WorkspaceStore).workspaces.set([{ id: 'w', name: 'hmux', path: '/p', agents: team(), groups: [], link }, far]);
+        return t;
+      };
+
+      it('are listed with its name and go out apart, by their own', async () => {
+        const t = await paired(false);
+        type(t.el, '@bo');
+        await pause(t.f);
+        expect(qa(t.el, '.at .row .name').slice(0, 2).map((n) => n.textContent)).toEqual(['Fix board', 'Fix board · Box']);
+        key(t.el, 'ArrowDown');
+        key(t.el, 'Enter');
+        await flush(t.f);
+        expect(inline(t.el)).toEqual(['Fix board · Box']);
+        key(t.el, 'Enter');
+        await flush(t.f);
+        expect(t.api['chatCopy' as keyof typeof t.api]).toHaveBeenCalledWith({ agentId: 'a1' }, 'x9', 'Fix board · Box');
+        const sent = vi.mocked(t.api.acpPrompt).mock.calls.at(-1)!;
+        expect(sent.slice(3)).toEqual([[], [{ id: 'x9', name: 'Fix board' }]]);
+      });
+
+      it('are not listed while it can’t be reached', async () => {
+        const t = await paired(true);
+        type(t.el, '@bo');
+        await pause(t.f);
+        expect(qa(t.el, '.at .row .name').map((n) => n.textContent)).not.toContain('Fix board · Box');
+      });
+
+      it('have their icon and name on a message line, on both machines', async () => {
+        await paired(true);
+        const linked = TestBed.inject(LinkedService);
+        expect(linked.known('w').at(-1)).toMatchObject({ id: 'x9', name: 'Fix board · Box' });
+        expect(linked.known('far').map((a) => a.name)).toEqual(['Fix board', 'Claude · Mac', 'Fix board · Mac', 'Release · Mac']);
+        expect(linked.mentionable('far').map((a) => a.name)).toEqual(['Fix board']);
+      });
     });
 
     it('stop “sending” when the prompt arrives with the copy’s path', async () => {
