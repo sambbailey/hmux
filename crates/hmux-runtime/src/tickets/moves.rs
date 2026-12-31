@@ -506,7 +506,9 @@ fn remove_moved(eng: &TicketEngine, project: &str, row: &MoveRow) -> Result<()> 
             .collect();
         for w in waiting {
             db.transition(project, w, |t| {
-                t.starts_after = Vec::new();
+                // Only the moved tickets: what else it waits for stays.
+                t.starts_after
+                    .retain(|w| !w.ticket().is_some_and(|a| ids.contains(&a)));
                 t.proposed = true;
                 t.updated_ms = now;
                 Ok(vec![(

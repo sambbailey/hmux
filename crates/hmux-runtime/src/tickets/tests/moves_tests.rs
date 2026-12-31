@@ -484,6 +484,20 @@ fn what_waited_for_a_moved_ticket_waits_as_a_draft() {
     let b = mac.add("b", |n| {
         n.starts_after = vec![crate::tickets::Wait::Ticket(id)]
     });
+    let other = mac.add("other", |_| {});
+    let side = crate::tickets::Wait::Branch(crate::tickets::BranchWait {
+        name: "side".into(),
+        tip: Some("abc".into()),
+        own: true,
+        state: crate::tickets::BranchState::Open,
+    });
+    let c = mac.add("c", |n| {
+        n.starts_after = vec![
+            crate::tickets::Wait::Ticket(other),
+            crate::tickets::Wait::Ticket(id),
+            side.clone(),
+        ]
+    });
     let (pkg, _) = carry(&mac, &devbox, id);
     for _ in 0..2 {
         move_end(&mac.eng, P, &pkg.key, MoveEnd::Remove).unwrap();
@@ -493,6 +507,9 @@ fn what_waited_for_a_moved_ticket_waits_as_a_draft() {
         let t = mac.ticket(id);
         assert_eq!((t.starts_after, t.proposed), (vec![], true));
     }
+    let t = mac.ticket(c);
+    assert!(t.proposed);
+    assert_eq!(t.starts_after, [crate::tickets::Wait::Ticket(other), side]);
     assert!(move_end(&mac.eng, P, "nothing", MoveEnd::Remove).is_err());
 }
 

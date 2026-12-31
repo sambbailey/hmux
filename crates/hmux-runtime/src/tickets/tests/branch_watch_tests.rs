@@ -269,6 +269,22 @@ fn commits_merge_and_delete_all_unseen_are_found_by_the_merge() {
 }
 
 #[test]
+fn an_older_merge_of_the_branch_does_not_count_once_it_is_deleted() {
+    let Some(e) = env() else { return };
+    commit_on(e.repo(), "side", "one.txt");
+    merge(e.repo(), "side");
+    commit_on(e.repo(), "side", "two.txt");
+    let id = add(&e, json!("side"));
+    let b = branch(&e, id);
+    assert_eq!((b.own, b.state), (true, BranchState::Open));
+    delete(e.repo(), "side");
+    look(&e);
+    assert_eq!(branch(&e, id).state, BranchState::Gone);
+    assert_eq!(state(&e, id), TicketState::Backlog);
+    assert_eq!(events(&e, id, "wait_gone"), 1);
+}
+
+#[test]
 fn a_squash_merged_and_deleted_branch_counts() {
     let Some(e) = env() else { return };
     commit_on(e.repo(), "side", "side.txt");
