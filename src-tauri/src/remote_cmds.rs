@@ -19,8 +19,6 @@ type CmdResult<T> = Result<T, String>;
 /// A tab's Claude here ended, or could not be started.
 const EVENT_ENDED: &str = "remote-claude-ended";
 const INSTALL_ID_FILE: &str = "install-id";
-/// The longest Mac name a remote is given.
-const NAME_MAX: usize = 64;
 
 /// Makes the adapter's command, or says why Claude can't run here: a reason
 /// that goes to the log, so it names no account, token or output.
@@ -67,26 +65,6 @@ fn plain_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
-
-fn computer_name() -> String {
-    #[cfg(target_os = "macos")]
-    let out = Command::new("/usr/sbin/scutil")
-        .args(["--get", "ComputerName"])
-        .output();
-    #[cfg(not(target_os = "macos"))]
-    let out = Command::new("hostname").output();
-    let said = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    let name: String = said
-        .unwrap_or_default()
-        .trim()
-        .chars()
-        .take(NAME_MAX)
-        .collect();
-    match name.trim() {
-        "" => "This Mac".into(),
-        name => name.into(),
-    }
 }
 
 /// Remote id and agent id.
@@ -340,7 +318,7 @@ impl ClaudeHere {
             kept_id(&self.data_dir).map_err(|e| format!("could not keep the app's id: {e}"))?;
         Ok(Install {
             id,
-            name: computer_name(),
+            name: hmux_runtime::link::computer_name(),
         })
     }
 }

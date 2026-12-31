@@ -26,6 +26,7 @@ use super::{
 use crate::acp_runtime::TicketTools;
 use crate::api::misc::preview_data_url;
 use crate::eventlog;
+use crate::link::board::Fail;
 
 const SUBMIT_BOTH_TEXT: &str = "Submitted. The checks and the review are running at the same time. End your turn: you get one message if something must change.";
 
@@ -2001,7 +2002,10 @@ impl TicketTools for TicketEngine {
             machine.to_lowercase().as_str(),
             "" | "this mac" | "this machine"
         ) {
-            return self.host().linked_board(project, machine, tool, args);
+            return self
+                .host()
+                .linked_board(project, machine, tool, args)
+                .map_err(Fail::text);
         }
         let mut body = TicketEngine::board_call(self, agent_id, project, tool, args)?;
         if tool == "board_list" {

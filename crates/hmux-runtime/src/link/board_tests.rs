@@ -9,7 +9,7 @@ use hmux_core::link_board::{Call, OP, READY};
 use hmux_core::store::WorkspaceLink;
 use serde_json::{json, Value};
 
-use super::board::{call, handle, linked_name, run, Fail};
+use super::board::{call, handle, linked_name, new_tickets_on, run, Fail};
 use super::tests::{host_for, twin, TestHost};
 use crate::hooks_runtime::AppSink;
 use crate::host::Host;
@@ -155,7 +155,11 @@ fn the_machines_own_board_rules_hold() {
 fn only_the_linked_machine_can_be_named() {
     let t = twin();
     let h = host_for(&t.mac, true);
-    let to = |m: &str| call(&h, &h.ws, m, "board_list", &json!({})).unwrap_err();
+    let to = |m: &str| {
+        call(&h, &h.ws, m, "board_list", &json!({}))
+            .unwrap_err()
+            .text()
+    };
     assert!(to("Box").contains("not linked"));
     assert_eq!(linked_name(&h, &h.ws), None);
     let link = WorkspaceLink {
@@ -192,4 +196,13 @@ fn only_the_linked_machine_can_be_named() {
     assert!(to("Other").contains("linked to Box"));
     // A host that ssh would read as an option is refused.
     assert!(to("box").contains("not a valid ssh host"));
+    assert_eq!(new_tickets_on(&h, &h.ws), None);
+    let on = |l: &mut Option<WorkspaceLink>| {
+        l.as_mut().unwrap().new_on_remote = true;
+        Ok(())
+    };
+    h.state()
+        .update_link(&h.ws, on, &mut AppSink(h.clone()))
+        .unwrap();
+    assert_eq!(new_tickets_on(&h, &h.ws).as_deref(), Some("Box"));
 }
