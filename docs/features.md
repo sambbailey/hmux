@@ -109,6 +109,7 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 - Agents rate each question from 1 to 11 and settle the easier ones. You set the level (6 to start, 10 at most).
 - Level 11 always reaches you: passwords, money, or anything that interrupts you.
 - A question can show its designs, so you can pick one by looking.
+- Planners and plan checks see your earlier answers from the same workspace. An earlier yes to a must-ask action is never reused.
 
 **More agents on the board**
 
@@ -121,6 +122,11 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 **Running without you**
 
 - **Unattended:** one switch for tickets that run, get reviewed and merge with nobody there.
+  - It can be on in the defaults, and takes effect in each workspace that has a check command. A workspace without one stays attended.
+  - Tickets a reviewer raises are planned, checked and started, unless agent tickets are on **Hold for me** or you took the ticket out of the queue.
+  - Questions within your level are decided and logged, also ones already open when you raise the level or turn Unattended on.
+  - A merge that loses the race with other merges keeps trying, and the longest-waiting one lands first.
+  - Must-ask questions still reach you.
 - **Schedules:** create tickets every few hours, daily, on weekdays or on chosen days.
 - **Stops log:** each time a ticket stopped, why, for how long and who settled it.
 

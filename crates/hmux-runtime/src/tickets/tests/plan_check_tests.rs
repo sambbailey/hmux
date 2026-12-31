@@ -1,5 +1,6 @@
 //! The second agent that checks a plan before it approves itself.
 
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use serde_json::{json, Value};
@@ -688,4 +689,18 @@ fn plan_check_prompt_prefers_the_safe_way() {
     ] {
         assert!(CHECK_PROMPT.contains(s), "{s}");
     }
+}
+
+/// Writes what `run_checker` would send for one ticket of a copied database,
+/// to try the prompt on a real checker (docs/qa/unattended-board.md).
+#[test]
+#[ignore]
+fn plan_check_trial_text() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+    let db = Db::open(Path::new(&var("HMUX_TRIAL_DB"))).unwrap();
+    let project = var("HMUX_TRIAL_PROJECT");
+    let id: u32 = var("HMUX_TRIAL_TICKET").parse().unwrap();
+    let t = db.ticket(&project, id).unwrap().expect("no such ticket");
+    let text = checker_text(&db, &t, &project).unwrap();
+    std::fs::write(var("HMUX_TRIAL_OUT"), text).unwrap();
 }
