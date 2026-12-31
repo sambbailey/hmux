@@ -285,6 +285,54 @@ fn an_older_merge_of_the_branch_does_not_count_once_it_is_deleted() {
 }
 
 #[test]
+fn a_branch_recreated_empty_after_its_delete_does_not_count() {
+    for look_between in [true, false] {
+        let Some(e) = env() else { return };
+        commit_on(e.repo(), "side", "side.txt");
+        let id = add(&e, json!("side"));
+        delete(e.repo(), "side");
+        if look_between {
+            look(&e);
+            assert_eq!(branch(&e, id).state, BranchState::Gone);
+        }
+        git(e.repo(), &["branch", "side", "main"]);
+        look(&e);
+        let b = branch(&e, id);
+        assert_eq!(
+            (b.own, b.state),
+            (false, BranchState::Open),
+            "{look_between}"
+        );
+        assert_eq!(state(&e, id), TicketState::Backlog);
+        commit_on(e.repo(), "side", "again.txt");
+        look(&e);
+        merge(e.repo(), "side");
+        look(&e);
+        assert_eq!(state(&e, id), TicketState::InProgress, "{look_between}");
+    }
+}
+
+#[test]
+fn a_branch_amended_after_the_look_then_merged_and_deleted_counts() {
+    let Some(e) = env() else { return };
+    commit_on(e.repo(), "side", "side.txt");
+    let id = add(&e, json!("side"));
+    look(&e);
+    git(e.repo(), &["checkout", "-q", "side"]);
+    std::fs::write(e.repo().join("side.txt"), "other content").unwrap();
+    git(
+        e.repo(),
+        &["commit", "-q", "-a", "--amend", "-m", "amended"],
+    );
+    git(e.repo(), &["checkout", "-q", "main"]);
+    merge(e.repo(), "side");
+    delete(e.repo(), "side");
+    look(&e);
+    assert_eq!(branch(&e, id).state, BranchState::Merged);
+    assert_eq!(state(&e, id), TicketState::InProgress);
+}
+
+#[test]
 fn a_squash_merged_and_deleted_branch_counts() {
     let Some(e) = env() else { return };
     commit_on(e.repo(), "side", "side.txt");

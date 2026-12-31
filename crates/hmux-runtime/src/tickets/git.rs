@@ -206,22 +206,34 @@ pub fn is_merged(repo: &Path, base: &str, commit: &str) -> bool {
     before != after && matches!(merge_tree(repo, &base, commit), Ok(Ok(t)) if t == now)
 }
 
-/// `base` took a merge commit for `branch` on its own line after `since`.
+/// `base` took a merge commit for `branch` on its own line after `since`,
+/// bringing in something newer than `since`: a merge of what `since` already
+/// held is an older merge of the same branch.
 pub fn merged_by_name(repo: &Path, base: &str, branch: &str, since: &str) -> bool {
     let range = format!("{since}..refs/heads/{base}");
     let subject = format!("Merge branch '{branch}'");
-    git(
+    let Ok(log) = git(
         repo,
         &[
             "log",
             "--first-parent",
             "--merges",
-            "--format=%s",
+            "--format=%P%x09%s",
             &range,
             "--",
         ],
-    )
-    .is_ok_and(|log| log.lines().any(|l| l.starts_with(&subject)))
+    ) else {
+        return false;
+    };
+    log.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(_, s)| s.starts_with(&subject))
+        .any(|(parents, _)| {
+            parents
+                .split(' ')
+                .nth(1)
+                .is_some_and(|merged| !contains(repo, since, merged))
+        })
 }
 
 /// The subject of the newest commit of `branch`'s own line that is not a

@@ -70,16 +70,22 @@ fn judge(repo: &Path, base: &str, w: &BranchWait, tip: Option<&str>) -> BranchWa
         return w.clone();
     }
     let seen = tip.or(w.tip.as_deref());
-    let own = w.own
+    // What was seen of a branch holds for it only while it grows from the
+    // commit seen: one recreated by that name starts over (a rebased or
+    // amended one still has its reflog's commits).
+    let same_line = match (tip, w.tip.as_deref()) {
+        (Some(now), Some(was)) => git::contains(repo, now, was),
+        _ => true,
+    };
+    let own = (w.own && same_line)
         || seen.is_some_and(|s| {
             git::rev(repo, s).is_ok() && !git::contains(repo, &format!("refs/heads/{base}"), s)
         })
         || (tip.is_some() && git::has_commit_entry(repo, &w.name));
-    // By name only while no commit of its own was seen: once one was, the tip
-    // decides, and an older merge of the same branch must not count.
+    // By name too: a branch amended or rebased since the last look, merged
+    // and deleted, has a saved tip that was never merged.
     let merged = (own && seen.is_some_and(|s| git::is_merged(repo, base, s)))
         || (tip.is_none()
-            && !own
             && w.tip
                 .as_deref()
                 .is_some_and(|since| git::merged_by_name(repo, base, &w.name, since)));
