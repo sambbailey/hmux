@@ -407,7 +407,7 @@ export function stateLabel(state: string): string {
       @if (ticket().branch; as b) {
         <div class="field"><span class="fk">Branch</span><span class="fv mono" [title]="b">{{ b }}</span></div>
       }
-      @if (ticket().diffStat; as d) {
+      @if (diffStat(); as d) {
         <div class="field"><span class="fk">Changes</span><span class="fv mono">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }} <span class="add">+{{ d[1] }}</span> <span class="del">−{{ d[2] }}</span></span></div>
       }
       @if (runTime(); as tm) {
@@ -496,6 +496,11 @@ export class TicketDrawerComponent {
   readonly noCheckCommand = input(false);
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
+  /** Fresh from the details; the board's is the last one stored, and only for Review. */
+  protected readonly diffStat = computed(() => {
+    const d = this.detail()?.ticket;
+    return (d?.id === this.ticket().id ? d.diffStat : null) ?? this.ticket().diffStat;
+  });
   protected readonly tab = signal<'overview' | 'commits'>('overview');
   /** Wall clock for the checks' time; ticks only while the ticket has checks. */
   private readonly now = signal(Date.now());

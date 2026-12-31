@@ -20,7 +20,7 @@ mod run_on;
 
 /// How the fake adapter behaves.
 #[derive(Clone, Default)]
-struct Script {
+pub(crate) struct Script {
     /// The stored login the agent asks to be named in `authenticate` (Grok).
     auth_method: Option<&'static str>,
     /// `authenticate` fails.
@@ -102,7 +102,7 @@ struct Script {
 }
 
 #[derive(Default)]
-struct Seen {
+pub(crate) struct Seen {
     auth: Option<Value>,
     /// Every request/notification method the client sent, in order.
     methods: Vec<String>,
@@ -125,7 +125,7 @@ struct Seen {
     /// Params of every `session/new` / `session/load`, in order.
     all_session_params: Vec<Value>,
     /// The text of every `session/prompt`, in order (all adapters share this).
-    prompt_texts: Vec<String>,
+    pub(crate) prompt_texts: Vec<String>,
     /// Every adapter launch as (agent id, cwd), in order.
     cwds: Vec<(String, std::path::PathBuf)>,
     /// Params of every `_session/steering`, in order.
@@ -134,8 +134,8 @@ struct Seen {
     launch_agents: Vec<String>,
 }
 
-struct Fake {
-    seen: Arc<Mutex<Seen>>,
+pub(crate) struct Fake {
+    pub(crate) seen: Arc<Mutex<Seen>>,
     launches: Arc<AtomicUsize>,
     killed: Arc<AtomicBool>,
 }
@@ -517,7 +517,7 @@ fn fake_adapter(
     });
 }
 
-fn launcher(script: Script) -> (Launcher, Fake) {
+pub(crate) fn launcher(script: Script) -> (Launcher, Fake) {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let launches = Arc::new(AtomicUsize::new(0));
     let killed = Arc::new(AtomicBool::new(false));
@@ -2906,6 +2906,125 @@ fn set_model_resolves_an_alias_and_remembers_the_start_pick() {
         tabs[&f.id].start_picks.as_ref().unwrap().model.as_deref(),
         Some("claude-opus-5-5")
     );
+}
+
+/// A second runtime over `f`'s state, as after a restart that lost the adapter.
+fn second_runtime(f: &Fx) -> (AcpRuntime, Fake) {
+    let (l, fake) = launcher(Script {
+        load: true,
+        lead_id: f.id.clone(),
+        ..cfg_script()
+    });
+    let rt = AcpRuntime::with_home(f.core.clone(), f.sink.clone(), l, None);
+    (rt, fake)
+}
+
+fn picks(mode: &str, model: &str, effort: &str) -> subagents::StartPicks {
+    subagents::StartPicks {
+        mode: Some(mode.into()),
+        model: Some(model.into()),
+        effort: Some(effort.into()),
+    }
+}
+
+#[test]
+fn set_model_without_an_adapter_is_used_by_the_next_session() {
+    let f = fx(Script {
+        load: true,
+        ..cfg_script()
+    });
+    ready(&f);
+    let (again, fake) = second_runtime(&f);
+    again.set_model(&f.id, "claude-opus-5-5").unwrap();
+    assert_eq!(fake.launches.load(Ordering::SeqCst), 0);
+    again.prompt(&f.id, "go on").unwrap();
+    wait_for("model opus", || {
+        again
+            .config(&f.id)
+            .first()
+            .is_some_and(|o| o.current == "opus")
+    });
+}
+
+#[test]
+fn set_model_without_an_adapter_still_refuses_a_model_known_not_to_be_offered() {
+    let f = fx(cfg_script());
+    ready(&f);
+    f.rt.stop(&f.id);
+    let before = lock(&f.rt.0.tabs)[&f.id].start_picks.clone();
+    let err = f.rt.set_model(&f.id, "claude-fable-9").unwrap_err();
+    assert!(matches!(err, AcpError::ModelUnavailable(_)), "{err}");
+    assert_eq!(lock(&f.rt.0.tabs)[&f.id].start_picks, before);
+}
+
+#[test]
+fn set_model_for_an_agent_that_is_gone_is_unknown() {
+    let f = fx(cfg_script());
+    let err = f.rt.set_model("gone", "opus").unwrap_err();
+    assert!(matches!(err, AcpError::UnknownAgent), "{err}");
+    assert!(!lock(&f.rt.0.tabs).contains_key("gone"));
+}
+
+#[test]
+fn restored_start_picks_are_used_when_the_session_is_loaded_again() {
+    let f = fx(Script {
+        load: true,
+        ..cfg_script()
+    });
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            claude_mode: "default".into(),
+            claude_effort: Some("medium".into()),
+            ..f.core.settings()
+        })
+        .unwrap();
+    ready(&f);
+    let (again, fake) = second_runtime(&f);
+    again.restore_start_picks(&f.id, picks("acceptEdits", "claude-opus-5-5", "low"));
+    assert_eq!(fake.launches.load(Ordering::SeqCst), 0);
+    assert!(again.resume(&f.id));
+    wait_for("picks applied", || {
+        let c = again.config(&f.id);
+        c.len() == 2 && c[0].current == "opus" && c[1].current == "low"
+    });
+    let seen = lock(&fake.seen);
+    assert_eq!(
+        seen.set_mode.as_ref().unwrap()["modeId"],
+        json!("acceptEdits")
+    );
+    assert!(seen.methods.iter().any(|m| m == "session/load"));
+    assert!(!seen.methods.iter().any(|m| m == "session/new"));
+}
+
+#[test]
+fn restoring_start_picks_keeps_the_ones_already_made() {
+    let f = fx(cfg_script());
+    f.rt.set_start_pick(&f.id, "mode", "plan").unwrap();
+    f.rt.restore_start_picks(&f.id, picks("acceptEdits", "opus", "low"));
+    assert_eq!(
+        lock(&f.rt.0.tabs)[&f.id].start_picks,
+        Some(picks("plan", "opus", "low"))
+    );
+    f.rt.restore_start_picks("gone", picks("plan", "opus", "low"));
+    assert!(!lock(&f.rt.0.tabs).contains_key("gone"));
+}
+
+#[test]
+fn restoring_start_picks_sends_nothing_to_a_live_adapter() {
+    let f = fx(Script::default());
+    let h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![sent(prompt_req(7, "hello")), out(end_turn(7)), LIVE.into()],
+        )],
+    );
+    assert_eq!(f.rt.reconnect_all(), 1);
+    f.rt.restore_start_picks(&f.id, picks("acceptEdits", "opus", "low"));
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    settle();
+    assert_eq!(h[&f.id].written(), "");
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 0);
 }
 
 #[test]

@@ -9,6 +9,7 @@ pub mod commands;
 pub mod config;
 pub mod confirm;
 pub mod db;
+mod diff_stats;
 pub mod effects;
 pub mod engine;
 pub mod git;
@@ -31,11 +32,13 @@ pub mod proof_replay;
 pub mod reconcile;
 pub mod recover;
 pub mod review;
+mod schedule_tools;
 pub mod screenshots;
 pub mod stops;
 pub mod tools;
 pub mod trigger;
 mod trigger_run;
+pub(crate) mod waiting;
 
 #[cfg(test)]
 #[path = "tests/fake_host.rs"]

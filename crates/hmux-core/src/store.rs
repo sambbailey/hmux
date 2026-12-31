@@ -375,6 +375,9 @@ pub struct Agent {
     /// The agent that may see and type into this terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<TermLink>,
+    /// The saved server this Terminal tab is on; Restart opens a new shell there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<ServerTab>,
 }
 
 /// A terminal linked to an agent (docs/superpowers/specs/2026-12-30-linked-terminal-design.md).
@@ -403,6 +406,16 @@ impl TermLink {
             waiting: false,
         }
     }
+}
+
+/// A tab on a saved server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerTab {
+    pub id: String,
+    /// ssh's exit code once the shell ended (255: the connection was lost);
+    /// None while it runs, or when it was stopped from hmux.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
 }
 
 /// A saved project command as a tab runs it: what Restart reruns, also after
@@ -1162,6 +1175,7 @@ impl Store {
             acp: None,
             run: None,
             link: None,
+            server: None,
         });
         Ok(id)
     }

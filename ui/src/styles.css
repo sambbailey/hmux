@@ -1211,6 +1211,8 @@ nav.agent-side .side-head {
   color: var(--text-3); font-size: calc(12px * var(--text-scale, 1));
 }
 nav.agent-side .side-head hmx-new-agent-menu .new { width: 26px; height: 26px; margin: 0; }
+nav.agent-side .side-new { display: flex; }
+nav.agent-side .new-term.open { background: var(--selected); color: var(--text); }
 nav.agent-side .side-more { flex: none; display: flex; flex-direction: column; gap: 2px; }
 nav.agent-side .side-line { flex: none; height: 1px; margin: 6px 4px; background: var(--divider); }
 nav.agent-side .new-term {
@@ -1647,6 +1649,7 @@ hmx-message-box .field .cm-content { min-height: 100%; min-width: 0; box-sizing:
 .hmx-set-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-done); }
 .hmx-set-dot[data-tone='warn'] { background: var(--st-needs-you); }
 .hmx-set-dot[data-tone='err'] { background: var(--danger); }
+.hmx-set-dot[data-tone='idle'] { background: var(--st-idle); }
 .hmx-set-chev { flex: none; color: var(--text-3); }
 /* A page's way back to the list. */
 .hmx-back { display: inline-flex; align-items: center; gap: 4px; height: 24px; margin: 0 0 6px -4px; padding: 0 8px 0 2px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default; }

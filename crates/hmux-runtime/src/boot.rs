@@ -17,6 +17,7 @@ use hmux_core::tmux::Tmux;
 use crate::about_you::{self, AboutYou};
 use crate::app_state::{lock, own_exe, settings_path, CoreState};
 use crate::host::Host;
+use crate::servers::{self, Servers};
 use crate::tickets;
 use crate::tickets::engine::TicketEngine;
 use crate::tmux_recovery::{self, BootDeath};
@@ -175,6 +176,19 @@ pub fn start_about_you<H: Host>(host: H, core: &CoreState, flavor: Flavor) {
         Box::new(move |dto| host.emit(about_you::EVENT, serde_json::json!(dto))),
     );
     let _ = core.about_you.set(about);
+}
+
+/// Turn on saved servers for the owner's own machine, and connect to them.
+pub fn start_servers<H: Host>(host: H, core: &CoreState) {
+    let dir = &core.paths.data_dir;
+    let started = Servers::start(
+        dir,
+        Servers::real_ssh(dir),
+        servers::Timing::default(),
+        core.quiet(),
+        move || host.emit(servers::EVENT, serde_json::json!({})),
+    );
+    let _ = core.servers.set(started);
 }
 
 /// Background reconcile: an agent whose session was killed externally or

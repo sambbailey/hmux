@@ -7108,6 +7108,68 @@ describe('sidebar groups', () => {
     f.destroy();
   });
 
+  describe('saved servers', () => {
+    const web = { id: 'web-1', name: 'web-1', host: 'web-1.example.com', stayConnected: 'always', state: { kind: 'connected' }, openTabs: 0 };
+    const having = (dto: { servers?: unknown[]; available?: string[] }, more: Record<string, unknown> = {}) => ({
+      servers: vi.fn(async () => ({ servers: [], available: [], ...dto })), onServersChanged: async () => () => {}, ...more,
+    });
+    const arrow = (nav: HTMLElement) => nav.querySelector<HTMLButtonElement>('hmx-server-menu .new-term');
+
+    it('without one, and no host in the ssh config, there is no arrow', async () => {
+      const { f, nav } = await sidebar(mixed, { over: having({}) });
+      expect(arrow(nav)).toBeNull();
+      f.destroy();
+    });
+
+    it('the heading and arrow show with no terminal open', async () => {
+      for (const dto of [{ servers: [web] }, { available: ['nas'] }]) {
+        const { f, nav } = await sidebar(only('claude'), { over: having(dto) });
+        expect(nav.querySelector('.side-terms .side-head')!.textContent).toContain('Terminals');
+        expect(arrow(nav)).toBeTruthy();
+        f.destroy();
+        TestBed.resetTestingModule();
+      }
+    });
+
+    it('collapsed, the arrow is under the +', async () => {
+      const { f, nav } = await sidebar(mixed, { rail: true, over: having({ servers: [web] }) });
+      expect(inOrder(nav.querySelector('[data-tab="t1"]'), nav.querySelector('.side-terms > .new-term'), arrow(nav))).toBe(true);
+      f.destroy();
+    });
+
+    it('a remote workspace has none', async () => {
+      const far = structuredClone(mixed);
+      far.workspaces[0].connectionId = 'r1';
+      const { f, nav } = await sidebar(far, { over: having({ servers: [web] }) });
+      expect(arrow(nav)).toBeNull();
+      f.destroy();
+    });
+
+    it('a pick opens a shell there and selects its tab', async () => {
+      const serversOpen = vi.fn(async () => ({ id: 'n1', name: 'web-1', status: 'idle', kind: 'shell', server: { id: 'web-1' } }));
+      const { f, nav } = await sidebar(mixed, { over: having({ servers: [web] }, { serversOpen }) });
+      arrow(nav)!.click();
+      await settle(f);
+      nav.querySelector<HTMLButtonElement>('[data-server="web-1"]')!.click();
+      await settle(f);
+      expect(serversOpen).toHaveBeenCalledWith('w1', 'web-1');
+      expect(f.componentInstance.selectedId()).toBe('n1');
+      f.destroy();
+    });
+
+    it('how its shell ended comes with its status', async () => {
+      const s = structuredClone(mixed);
+      Object.assign(s.workspaces[0].agents.find((a) => a.id === 't1')!, { server: { id: 'web-1' } });
+      const { f, h } = await sidebar(s, { over: having({ servers: [web] }) });
+      const tab = () => f.componentInstance.workspaces()[0].agents.find((a) => a.id === 't1')!;
+      h['status']({ agentId: 't1', status: 'stopped', claudeActive: false, serverExit: 255 });
+      expect(tab().server).toEqual({ id: 'web-1', exit: 255 });
+      h['status']({ agentId: 't1', status: 'idle', claudeActive: false });
+      expect(tab().server!.exit).toBeUndefined();
+      f.destroy();
+    });
+  });
+
   it('only_terminals', async () => {
     const { f, nav } = await sidebar(only('shell'), { rail: true });
     expect(inOrder(nav.querySelector('hmx-new-agent-menu'), nav.querySelector('.side-terms'))).toBe(true);

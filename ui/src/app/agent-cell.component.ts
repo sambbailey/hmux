@@ -6,6 +6,7 @@ import { isVoiceEligible } from './voice';
 import { formatElapsed } from './elapsed';
 import { checksOf, claudeLike, commandState, limitWaitMs, shownStatus, tabStatusLabel } from './status';
 import { CommandEndComponent } from './command-end.component';
+import { ServerLineComponent } from './servers/server-line.component';
 import { HeatService } from './heat.service';
 import { OverviewViewService } from './overview/overview-view.service';
 import { formatWhen } from './usage';
@@ -55,6 +56,7 @@ const NO_PATH = 640;
     CtxMeterComponent,
     PaneMenuComponent,
     CommandEndComponent,
+    ServerLineComponent,
     FindBarComponent,
     TermLinkLineComponent,
   ],
@@ -117,11 +119,13 @@ const NO_PATH = 640;
     } @else {
       <div class="pane-body" [class.footed]="hasModel()">
         @for (k of beneath() ? [] : [paneKey()]; track k) {
-          <hmx-terminal-pane #pane [agentId]="agent().id" [fontSize]="fontSize()" [theme]="theme()" [active]="active()" [voice]="voiceOk()" [endNote]="!agent().runName" />
+          <hmx-terminal-pane #pane [agentId]="agent().id" [fontSize]="fontSize()" [theme]="theme()" [active]="active()" [voice]="voiceOk()" [endNote]="!agent().runName && !agent().server" />
         }
       </div>
       @if (agent().runName && agent().status === 'stopped') {
         <hmx-command-end [agent]="agent()" (again)="runAgain.emit()" />
+      } @else if (agent().server) {
+        <hmx-server-line [agent]="agent()" (again)="runAgain.emit()" />
       }
     }
     @if (hasModel() && !openSub()) {
@@ -238,7 +242,7 @@ export class AgentCellComponent {
 
   readonly login = output<void>();
   readonly agentSettings = output<void>();
-  /** Run again on a finished command. */
+  /** Run again on a finished command, or a new shell on its server. */
   readonly runAgain = output<void>();
   readonly focusCell = output<void>();
   readonly closeSub = output<void>();

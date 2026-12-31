@@ -26,7 +26,6 @@ use super::{
 };
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
-use hmux_core::must_ask::MustAsk;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -617,7 +616,10 @@ pub(super) fn project_repo(eng: &TicketEngine, project: &str) -> Option<PathBuf>
 }
 
 pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
-    let repo = project_repo(eng, project);
+    let is_git = eng
+        .host()
+        .project_dir(project)
+        .is_some_and(|d| worktree::in_repo(&d));
     let (cfg, rows) = eng.with_db(|db| -> Result<_> {
         let cfg = config::load(db, project)?;
         let mut rows = Vec::new();
@@ -640,6 +642,10 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 (None, None)
             };
             let proof = proof_state(db, &t, run.as_ref())?;
+            let diff = match &run {
+                Some(r) if t.state == TicketState::Review => db.run_diff(r.id)?,
+                _ => None,
+            };
             let active = if t.state == TicketState::Done {
                 active_ms(&db.events(project, t.id)?)
             } else {
@@ -672,12 +678,14 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 auto,
                 why,
                 proof,
+                diff,
             ));
         }
         Ok((cfg, rows))
     })?;
     let limited = eng.host().limited_until();
-    // Git runs outside the db lock.
+    // No git here: it would hold back every board. Diffs are stored ones, kept fresh behind.
+    eng.refresh_diffs(project);
     let tickets: Vec<TicketDto> = rows
         .iter()
         .map(
@@ -694,14 +702,10 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 auto,
                 why,
                 proof,
+                diff,
             )| {
-                let stat = match (&repo, run) {
-                    (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
-                        git::diff_stat(repo, &effective_base(repo, r), &r.branch).ok()
-                    }
-                    _ => None,
-                };
-                let mut dto = ticket_dto(t, run.as_ref(), *failing, stat);
+                let mut dto = ticket_dto(t, run.as_ref(), *failing, None);
+                dto.diff_stat = diff.as_ref().map(|(_, stat)| *stat);
                 dto.last_error = last_error.0.clone();
                 dto.review_verdict = last_error.1.clone();
                 dto.active_ms = *active;
@@ -732,7 +736,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         .filter(|t| t.state == TicketState::InProgress.as_str())
         .count() as u32;
     Ok(BoardDto {
-        is_git: repo.is_some(),
+        is_git,
         columns: cfg.columns,
         tickets,
         running,
@@ -1664,13 +1668,7 @@ fn plan_open_ask(db: &Db, agent_id: &str) -> Result<Option<OpenAskDto>> {
         return Ok(None);
     }
     let events = db.events(&project, id)?;
-    let must_ask = events
-        .iter()
-        .filter(|e| e.kind == autoplan::QUESTION_EVENT)
-        .filter(|e| plan.iter().any(|q| e.payload["question"] == q.question))
-        .find_map(|e| e.payload["must_ask_reason"].as_str())
-        .and_then(MustAsk::parse)
-        .map(|r| r.label().to_string());
+    let must_ask = super::waiting::must_ask_of(&events, &plan);
     Ok(Some(OpenAskDto {
         workspace_id: project,
         id,
@@ -2169,11 +2167,12 @@ pub struct BoardConfirmDto {
     pub ticket_id: u32,
     pub ticket_label: String,
     pub ticket_title: String,
-    /// `start`, `resume`, `move`, `send_back`, `reset` or `delete`.
+    /// `start`, `resume`, `move`, `send_back`, `approve`, `reset` or `delete`;
+    /// for a schedule (`ticket_id` 0) `create`, `update`, `run` or `delete`.
     pub action: String,
     /// Move only: the target state (`backlog`, `in_progress`, `review`).
     pub to: Option<String>,
-    /// Send back: the notes; resume: the note, if any.
+    /// Send back: the notes; resume: the note, if any; a schedule: what changes.
     pub notes: Option<String>,
     pub expires_ms: u64,
 }
@@ -2183,6 +2182,7 @@ pub fn confirm_dto(r: &ConfirmRequest) -> BoardConfirmDto {
         ConfirmAction::Move { to } => (Some(to.as_str().to_string()), None),
         ConfirmAction::SendBack { notes } => (None, Some(notes.clone())),
         ConfirmAction::Resume { note } => (None, note.clone()),
+        ConfirmAction::Schedule { detail, .. } => (None, Some(detail.clone())),
         _ => (None, None),
     };
     BoardConfirmDto {

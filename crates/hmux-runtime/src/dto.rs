@@ -89,6 +89,9 @@ pub struct AgentDto {
     /// was stopped from hmux.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_end: Option<hmux_core::store::RunEnd>,
+    /// The saved server this Terminal tab is on, and how its shell ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<hmux_core::store::ServerTab>,
     /// Waiting for the plan's usage limit, which lifts then (Unix seconds).
     /// Filled from `CoreState.limit_waits`, not the store.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -218,6 +221,7 @@ impl From<&Agent> for AgentDto {
             stored: a.acp.as_ref().map(|i| i.session_id.is_some()),
             run_name: a.run.as_ref().map(|r| r.name.clone()),
             run_end: a.run.as_ref().and_then(|r| r.ended),
+            server: a.server.clone(),
             limited_until: None,
             checks: None,
             teammate: a.acp.as_ref().is_some_and(|i| i.teammate),

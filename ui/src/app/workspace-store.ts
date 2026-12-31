@@ -43,7 +43,7 @@ export class WorkspaceStore {
   /** Orders state fetches: only the newest one is applied. */
   private seq = 0;
   /** Latest agent-status per agent, tagged with the fetch seq current when it arrived. */
-  private readonly liveStatus = new Map<string, { status: string; statusChangedMs?: number; claudeActive?: boolean; runEnd?: RunEnd; seq: number }>();
+  private readonly liveStatus = new Map<string, { status: string; statusChangedMs?: number; claudeActive?: boolean; runEnd?: RunEnd; serverExit?: number; seq: number }>();
 
   /** Select an agent and remember it as its workspace's last agent. */
   select(id: string | null): void {
@@ -108,11 +108,15 @@ export class WorkspaceStore {
   }
 
   /** An agent-status event: patch the agent, and keep it for a fetch already in flight. */
-  setStatus(agentId: string, status: string, claudeActive?: boolean, runEnd?: RunEnd): void {
+  setStatus(agentId: string, status: string, claudeActive?: boolean, runEnd?: RunEnd, serverExit?: number): void {
     const prev = this.workspaceOf(agentId)?.agents.find((a) => a.id === agentId);
     const statusChangedMs = prev ? (prev.status === status ? prev.statusChangedMs : Date.now()) : undefined;
-    this.liveStatus.set(agentId, { status, statusChangedMs, claudeActive, runEnd, seq: this.seq });
-    this.patchAgent(agentId, claudeActive === undefined ? { status, statusChangedMs, runEnd } : { status, statusChangedMs, claudeActive, runEnd });
+    this.liveStatus.set(agentId, { status, statusChangedMs, claudeActive, runEnd, serverExit, seq: this.seq });
+    this.patchAgent(agentId, {
+      status, statusChangedMs, runEnd,
+      ...(claudeActive === undefined ? {} : { claudeActive }),
+      ...(prev?.server ? { server: { id: prev.server.id, exit: serverExit } } : {}),
+    });
   }
 
   /**
@@ -133,6 +137,7 @@ export class WorkspaceStore {
           statusChangedMs: s.statusChangedMs ?? (a.status === s.status ? a.statusChangedMs : Date.now()),
           claudeActive: s.claudeActive ?? a.claudeActive,
           runEnd: s.runEnd,
+          ...(a.server ? { server: { id: a.server.id, exit: s.serverExit } } : {}),
         };
       }),
     }));
