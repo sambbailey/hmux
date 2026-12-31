@@ -143,7 +143,7 @@ As in the mocks. The rules behind them:
 - A workspace **linked before** stage 3 copies no settings until "Use this Mac's settings", which first lists what would change.
 - The **base branch** and worktree folder are never copied.
 - A ticket that loses a **Start after** tie in a move waits as a draft; the move asks first.
-- **Holds:** a moving ticket is held on the side it leaves until the other side has it, so it never starts twice. "Keep it here" releases it while the other machine is away. Unlinking releases the Mac's side at once; the Mac remembers the pair and finishes the remote's side at the next connection.
+- **Holds:** a moving ticket is held on the side it leaves until the other side has it, so it never starts twice. "Keep it here" releases it while the other machine is away. Unlinking releases the Mac's side at once; the Mac remembers the pair and finishes the remote's side at the next connection. An unlink during a running move from the Mac leaves the ticket on the Mac; the remote's copy is dropped.
 
 ## Stages
 

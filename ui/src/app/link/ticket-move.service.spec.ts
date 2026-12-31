@@ -13,6 +13,8 @@ class Machine {
   rows: MoveRow[] = [];
   next = 1;
   older = false;
+  /** Screenshots a ticket carries. */
+  shots = 1;
   private keys = 0;
 
   add(title: string): number {
@@ -31,9 +33,11 @@ class Machine {
       case 'ticket_move_out': {
         const key = `k${++this.keys}-${a['machine']}`;
         this.rows.push({ key, dir: 'out', status: 'held', machine: a['machine'], ticketId: a['id'] });
-        return { key, tickets: [{ title: this.tickets.get(a['id']), shots: [{ n: 1, name: 'a.png' }] }] };
+        const shots = Array.from({ length: this.shots }, (_, i) => ({ n: i + 1, name: 'a.png' }));
+        return { key, tickets: [{ title: this.tickets.get(a['id']), shots }] };
       }
       case 'ticket_move_file':
+        if (row(a['key'], 'out')?.status !== 'held') throw 'this move is over';
         return { name: 'a.png', data: '' };
       case 'ticket_move_put':
         return null;
@@ -88,6 +92,9 @@ describe('TicketMoveService', () => {
   /** Cut the connection at the nth call that changes something, before or after it takes effect. */
   let cut: { at: number; after: boolean } | null;
   let writes: number;
+  /** Run `f` just before the nth call from when it was armed, reads included. */
+  let before: { n: number; f: () => void } | null;
+  let counted: number;
   let options: ReturnType<typeof vi.fn>;
   let forget: ReturnType<typeof vi.fn>;
   let svc: TicketMoveService;
@@ -107,6 +114,11 @@ describe('TicketMoveService', () => {
           provide: RoutingTransport,
           useValue: {
             call: async (method: string, a: Record<string, unknown>) => {
+              if (before && ++counted === before.n) {
+                const f = before.f;
+                before = null;
+                f();
+              }
               const remote = a['connectionId'] === 'box';
               if (remote && !online()) throw 'unknown connection';
               calls.push(`${remote ? 'box' : 'mac'} ${method}`);
@@ -126,7 +138,14 @@ describe('TicketMoveService', () => {
             },
           },
         },
-        { provide: LinkService, useValue: { online: () => online, options, forget, connected: computed(() => (online() ? ['box'] : [])) } },
+        {
+          provide: LinkService,
+          useValue: {
+            // As the real service: only a workspace still linked is online.
+            online: (id: string) => computed(() => online() && !!workspaces().find((w) => w.id === id)?.link),
+            options, forget,             connected: computed(() => (online() ? ['box'] : [])),
+          },
+        },
         { provide: WorkspaceStore, useValue: { workspaces } },
       ],
     });
@@ -143,6 +162,8 @@ describe('TicketMoveService', () => {
     calls = [];
     cut = null;
     writes = 0;
+    before = null;
+    counted = 0;
     options = vi.fn(async () => {});
     forget = vi.fn(async (id: string, pair: UnlinkedPairDto) => {
       workspaces.update((all) =>
@@ -154,8 +175,21 @@ describe('TicketMoveService', () => {
   const pair: UnlinkedPairDto = { remoteId: 'box', remoteName: 'devbox', remoteWorkspaceId: 'r1' };
   /** What `link_remove` does on the Mac: its held rows let go, the link goes and the pair is remembered. */
   function unlinkAway(): void {
+    letGo();
+    hear();
+  }
+  /** `keep_all` on the Mac. */
+  function letGo(): void {
     for (const r of mac.rows) if (r.status === 'held') r.status = r.dir === 'out' ? 'kept' : 'settled';
+  }
+  /** The page hears of the unlink. */
+  function hear(): void {
     workspaces.set([{ ...ws(), link: undefined, unlinked: [pair] }]);
+  }
+  /** Unlink just before the nth call from now; the page hears of it then too, or not yet. */
+  function unlinkBefore(n: number, heard = true): void {
+    counted = 0;
+    before = { n, f: heard ? unlinkAway : letGo };
   }
   const left = () => [mac, box].flatMap((m) => [...m.tickets.keys()].map((t) => ({ title: m.tickets.get(t), held: m.held(t) })));
   /** Cut a move of a new ticket at write `at`; the remote is away afterwards. */
@@ -239,6 +273,67 @@ describe('TicketMoveService', () => {
       }
     }
   }
+
+  // out, (file, put) per screenshot, in, end remove, end settle
+  for (const back of [false, true]) {
+    for (const shots of [0, 1]) {
+      const calls = shots ? 6 : 4;
+      for (let n = 1; n <= calls; n++) {
+        for (const heard of [true, false]) {
+          const what = `${back ? 'back' : 'there'}, ${shots} screenshot(s): unlinked before call ${n}, heard ${heard ? 'at once' : 'after the move'}`;
+          it(`${what}, leaves one ticket`, async () => {
+            const source = back ? box : mac;
+            source.shots = shots;
+            const id = source.add('Ship it');
+            await start();
+            unlinkBefore(n, heard);
+            const got = await svc.move(back ? 'r1' : 'w1', id, back ? 'w1' : 'r1').then(
+              (v) => ({ v }),
+              (e: Error) => ({ e: e.message }),
+            );
+            if (!heard) hear();
+            await settle();
+            expect(left()).toEqual([{ title: 'Ship it', held: false }]);
+            const onMac = back || (n >= 2 && n <= calls - 1);
+            expect([mac.tickets.size, box.tickets.size]).toEqual(onMac ? [1, 0] : [0, 1]);
+            expect(forget).toHaveBeenCalledOnce();
+            if (heard) {
+              if (onMac && !back) expect(got).toEqual({ e: 'Unlinked while moving. The ticket stays on this Mac.' });
+              else expect(got).toEqual({ v: { workspaceId: back ? 'w1' : 'r1', id: [...(back ? mac : box).tickets.keys()][0] } });
+            }
+          });
+        }
+      }
+    }
+  }
+
+  // ticket_moves on both, refuse, end remove, end settle
+  for (let n = 1; n <= 5; n++) {
+    it(`unlinked before call ${n} of a reconnect finishing a cut move: one ticket`, async () => {
+      await cutMove(false, 3, true);
+      unlinkBefore(n);
+      online.set(true);
+      await settle();
+      expect(left()).toEqual([{ title: 'Ship it', held: false }]);
+      expect([mac.tickets.size, box.tickets.size]).toEqual(n <= 4 ? [1, 0] : [0, 1]);
+    });
+  }
+
+  it('a move waiting its turn when the workspace is unlinked does not start', async () => {
+    const a = mac.add('Ship it');
+    const b = mac.add('Ship that');
+    await start();
+    calls = [];
+    unlinkBefore(2);
+    const first = svc.move('w1', a, 'r1');
+    const second = svc.move('w1', b, 'r1');
+    await expect(first).rejects.toThrow('Unlinked while moving. The ticket stays on this Mac.');
+    await expect(second).rejects.toThrow('This workspace is not linked.');
+    await settle();
+    expect([...mac.tickets.values()]).toEqual(['Ship it', 'Ship that']);
+    expect(box.tickets.size).toBe(0);
+    expect(calls.filter((c) => c.endsWith('ticket_move_out')).length).toBe(1);
+  });
 
   it('leaves a held copy the Mac knows nothing about, and remembers the pair', async () => {
     const id = box.add('From elsewhere');
