@@ -26,7 +26,7 @@ pub(crate) fn branch_ok(name: &str) -> bool {
 
 fn transport(repo: &Path, args: &[&str]) -> Result<(), String> {
     let env = [("GIT_SSH_COMMAND", SSH)];
-    let out = git_panel::run_env(repo, args, &env, TIMEOUT)?;
+    let out = git_panel::run_transport(repo, args, &env, TIMEOUT)?;
     if out.ok {
         Ok(())
     } else {

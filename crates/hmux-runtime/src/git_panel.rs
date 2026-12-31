@@ -136,6 +136,33 @@ fn run(dir: &Path, args: &[&str], timeout: Duration) -> Result<Out, String> {
     run_env(dir, args, &[], timeout)
 }
 
+const HALF_MADE_PAUSES_MS: [u64; 6] = [50, 100, 200, 400, 800, 1600];
+
+/// [`run_env`] for a fetch or push, tried again while it meets a half-made
+/// worktree. `git worktree add` first writes an all-zero id to the new
+/// worktree's `HEAD`, and a fetch or push that checks all refs at that moment
+/// fails with `bad object worktrees/<name>/HEAD`. A failed one moves no ref,
+/// so it is safe to run again. No lock is used: a fetch can take two minutes,
+/// and worktrees are also made outside this process.
+pub(crate) fn run_transport(
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<Out, String> {
+    let mut pauses = HALF_MADE_PAUSES_MS.iter();
+    loop {
+        let out = run_env(dir, args, env, timeout)?;
+        if out.ok || !out.message().contains("bad object worktrees/") {
+            return Ok(out);
+        }
+        let Some(&ms) = pauses.next() else {
+            return Ok(out);
+        };
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
 /// [`run`] with more environment.
 pub(crate) fn run_env(
     dir: &Path,
@@ -883,7 +910,8 @@ pub fn fetch(dir: &Path) -> Result<(), String> {
     if ok(dir, &["remote"])?.trim().is_empty() {
         return Ok(());
     }
-    let o = run(dir, &["fetch", "--all", "--prune", "--quiet"], PUSH_TIMEOUT)?;
+    let args = ["fetch", "--all", "--prune", "--quiet"];
+    let o = run_transport(dir, &args, &[], PUSH_TIMEOUT)?;
     if o.ok {
         Ok(())
     } else {
