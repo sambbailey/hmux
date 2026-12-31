@@ -8330,7 +8330,9 @@ describe('AppComponent with a linked workspace', () => {
         // What counts is the machine: the page is there, and anything saved went there.
         expect([app.workspace().id, app.ticketTabs.tabs(to).length > 0]).toEqual([to, true]);
         expect(ticketCreate.mock.calls.map((c: unknown[]) => c[0])).toEqual(ticketCreate.mock.calls.map(() => to));
-        // The planning flow runs on after this: let it end here, not in the next test.
+        // The planning flow and the page's autosave run on after this: end them
+        // here, not in the next test. Leaving the window saves every page at once.
+        window.dispatchEvent(new Event('pagehide'));
         for (let i = 0; i < 5; i++) await settle(f);
         f.destroy();
         localStorage.clear();
