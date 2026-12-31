@@ -58,6 +58,7 @@ pub mod subagents_runtime;
 pub mod tab_mcp;
 pub mod teams_runtime;
 pub mod term_ops;
+mod term_screen;
 #[cfg(test)]
 mod test_tmux;
 pub mod tickets;
