@@ -146,6 +146,7 @@ rpc_commands! {
     link_identity(WorkspaceIdArgs) => link_identity;
     link_identity_fill(LinkIdentityFillArgs) => link_identity_fill;
     link_remove(WorkspaceIdArgs) => link_remove;
+    link_forget(LinkForgetArgs) => link_forget;
     link_options(LinkOptionsArgs) => link_options;
     link_set(LinkSetArgs) => link_set;
     link_fetch(LinkEndArgs) => link_fetch;

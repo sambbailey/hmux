@@ -1,7 +1,7 @@
-import { signal } from '@angular/core';
+import { computed, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
-import { WorkspaceDto, WorkspaceLinkDto } from '../api.service';
+import { UnlinkedPairDto, WorkspaceDto, WorkspaceLinkDto } from '../api.service';
 import { LOCAL, RoutingTransport } from '../transport-routing';
 import { WorkspaceStore } from '../workspace-store';
 import { LinkService } from './link.service';
@@ -89,6 +89,7 @@ describe('TicketMoveService', () => {
   let cut: { at: number; after: boolean } | null;
   let writes: number;
   let options: ReturnType<typeof vi.fn>;
+  let forget: ReturnType<typeof vi.fn>;
   let svc: TicketMoveService;
 
   const ws = (over: Partial<WorkspaceLinkDto> = {}): WorkspaceDto => ({ id: 'w1', name: 'app', path: '/a', agents: [], groups: [], link: { ...link, ...over } });
@@ -125,7 +126,7 @@ describe('TicketMoveService', () => {
             },
           },
         },
-        { provide: LinkService, useValue: { online: () => online, options } },
+        { provide: LinkService, useValue: { online: () => online, options, forget, connected: computed(() => (online() ? ['box'] : [])) } },
         { provide: WorkspaceStore, useValue: { workspaces } },
       ],
     });
@@ -143,7 +144,31 @@ describe('TicketMoveService', () => {
     cut = null;
     writes = 0;
     options = vi.fn(async () => {});
+    forget = vi.fn(async (id: string, pair: UnlinkedPairDto) => {
+      workspaces.update((all) =>
+        all.map((w) => (w.id === id ? { ...w, unlinked: (w.unlinked ?? []).filter((p) => JSON.stringify(p) !== JSON.stringify(pair)) } : w)),
+      );
+    });
   });
+
+  const pair: UnlinkedPairDto = { remoteId: 'box', remoteName: 'devbox', remoteWorkspaceId: 'r1' };
+  /** What `link_remove` does on the Mac: its held rows let go, the link goes and the pair is remembered. */
+  function unlinkAway(): void {
+    for (const r of mac.rows) if (r.status === 'held') r.status = r.dir === 'out' ? 'kept' : 'settled';
+    workspaces.set([{ ...ws(), link: undefined, unlinked: [pair] }]);
+  }
+  const left = () => [mac, box].flatMap((m) => [...m.tickets.keys()].map((t) => ({ title: m.tickets.get(t), held: m.held(t) })));
+  /** Cut a move of a new ticket at write `at`; the remote is away afterwards. */
+  async function cutMove(back: boolean, at: number, after: boolean): Promise<void> {
+    const source = back ? box : mac;
+    const id = source.add('Ship it');
+    await start();
+    cut = { at, after };
+    writes = 0;
+    await svc.move(back ? 'r1' : 'w1', id, back ? 'w1' : 'r1').catch(() => {});
+    cut = null;
+    await settle();
+  }
 
   it('moves a ticket: held, carried, created, removed, released', async () => {
     const id = mac.add('Ship it');
@@ -178,6 +203,80 @@ describe('TicketMoveService', () => {
       }
     }
   }
+
+  for (const back of [false, true]) {
+    for (let at = 1; at <= 5; at++) {
+      for (const after of [false, true]) {
+        it(`${back ? 'back' : 'there'}: unlinked away, cut ${after ? 'after' : 'before'} write ${at}, finishes on reconnect`, async () => {
+          await cutMove(back, at, after);
+          expect(online()).toBe(false);
+          unlinkAway();
+          await settle();
+          online.set(true);
+          await settle();
+          expect(left()).toEqual([{ title: 'Ship it', held: false }]);
+          expect(forget).toHaveBeenCalledExactlyOnceWith('w1', pair);
+          expect(workspaces()[0].unlinked).toEqual([]);
+        });
+      }
+    }
+    for (const at of [1, 2]) {
+      for (const after of [false, true]) {
+        it(`${back ? 'back' : 'there'}: a finish cut ${after ? 'after' : 'before'} its write ${at} ends at the next connection`, async () => {
+          await cutMove(back, 3, true);
+          unlinkAway();
+          await settle();
+          cut = { at, after };
+          writes = 0;
+          online.set(true);
+          await settle();
+          cut = null;
+          online.set(true);
+          await settle();
+          expect(left()).toEqual([{ title: 'Ship it', held: false }]);
+          expect(forget).toHaveBeenCalledOnce();
+        });
+      }
+    }
+  }
+
+  it('leaves a held copy the Mac knows nothing about, and remembers the pair', async () => {
+    const id = box.add('From elsewhere');
+    box.rows.push({ key: 'k1-third', dir: 'in', status: 'held', machine: 'third', ticketId: id });
+    workspaces.set([{ ...ws(), link: undefined, unlinked: [pair] }]);
+    await start();
+    expect(box.held(id)).toBe(true);
+    expect(forget).not.toHaveBeenCalled();
+  });
+
+  it('never touches the Mac’s held rows of a newer link', async () => {
+    const id = mac.add('Going elsewhere');
+    mac.rows.push({ key: 'k1-other', dir: 'out', status: 'held', machine: 'other', ticketId: id });
+    workspaces.set([{ ...ws(), link: undefined, unlinked: [pair] }]);
+    await start();
+    expect(mac.held(id)).toBe(true);
+    expect(forget).toHaveBeenCalledOnce();
+  });
+
+  it('an older remote unlinked earlier: nothing thrown, the pair stays', async () => {
+    box.older = true;
+    workspaces.set([{ ...ws(), link: undefined, unlinked: [pair] }]);
+    await start();
+    expect(forget).not.toHaveBeenCalled();
+  });
+
+  it('unlinking while the remote is connected finishes at once', async () => {
+    const id = mac.add('Ship it');
+    const pkg = mac.run('ticket_move_out', { id, machine: 'devbox' }) as { key: string; tickets: unknown[] };
+    box.run('ticket_move_in', { machine: 'This Mac', package: pkg });
+    workspaces.set([{ ...ws(), link: undefined }]);
+    await start();
+    unlinkAway();
+    await settle();
+    expect(left()).toEqual([{ title: 'Ship it', held: false }]);
+    expect([mac.tickets.size, box.tickets.size]).toEqual([1, 0]);
+    expect(forget).toHaveBeenCalledOnce();
+  });
 
   it('says a cut-off move finishes later', async () => {
     const id = mac.add('Ship it');
