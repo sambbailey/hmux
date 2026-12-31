@@ -485,6 +485,18 @@ impl TicketHost for FakeHost {
         Ok(())
     }
 
+    fn may_tell(&self, _agent_id: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn tell(&self, agent_id: &str, text: &str) -> anyhow::Result<()> {
+        self.prompt(agent_id, text, &[])
+    }
+
+    fn message_waits(&self, _agent_id: &str) -> bool {
+        false
+    }
+
     fn agent_busy(&self, agent_id: &str) -> bool {
         self.busy.lock().unwrap().contains(agent_id)
     }
