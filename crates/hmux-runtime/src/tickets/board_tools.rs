@@ -10,6 +10,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
+use super::autoplan::Phase;
 use super::commands::{self, TicketDto};
 use super::config::{self, AgentTicketMode};
 use super::confirm::{ConfirmAction, ConfirmRequest, Decision};
@@ -354,6 +355,10 @@ impl TicketEngine {
             }),
             "board_reorder" => self.board_reorder(project, args),
             "board_answer" => id().and_then(|id| self.board_answer(project, id, arg(args, "text"))),
+            "board_approve_plan" => id().and_then(|id| self.board_approve_plan(project, id)),
+            "board_message" => {
+                id().and_then(|id| self.board_message(project, id, arg(args, "text")))
+            }
             "board_start" => {
                 id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Start))
             }
@@ -549,6 +554,7 @@ impl TicketEngine {
                 t.acceptance.trim()
             ));
         }
+        out.push_str(&self.plan_text(project, id));
         if let Some(c) = d.checks.last() {
             let result = match (c.timed_out, c.exit_code) {
                 (true, _) => "timed out".to_string(),
@@ -751,6 +757,9 @@ impl TicketEngine {
             return Err("board_answer needs the answer text".into());
         }
         let t = self.ticket_exists(project, id)?;
+        if t.state == TicketState::Backlog {
+            return self.answer_planner(project, &t, text);
+        }
         let asking = t.state == TicketState::Blocked
             && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
         if !asking {
@@ -758,6 +767,125 @@ impl TicketEngine {
         }
         commands::ticket_answer(self, project, id, text).map_err(err)?;
         Ok(format!("Answered {}.", t.label()))
+    }
+
+    /// Answer what a ticket's planner, or the check of its plan, asks the
+    /// owner, as if they had typed it in the planner's chat.
+    fn answer_planner(&self, project: &str, t: &Ticket, text: &str) -> Result<String, String> {
+        let (plan, planner) = self
+            .with_db(|db| {
+                Ok::<_, anyhow::Error>((
+                    db.auto_plan(project, t.id)?,
+                    db.plan_agent(project, t.id)?,
+                ))
+            })
+            .map_err(err)?;
+        let asked = plan.filter(|a| a.phase == Phase::Asking).zip(planner);
+        let Some((before, planner)) = asked else {
+            return Err(format!("{} is not waiting on a question.", t.label()));
+        };
+        // First, as in the planner's chat: the turn may end at once.
+        self.on_planner_message(&planner, text);
+        if let Err(e) = self.host().prompt(&planner, text, &[]) {
+            // Still open: the planner never heard it.
+            let _ = self.with_db(|db| db.set_auto_plan(project, t.id, &before));
+            self.host().set_needs_you(&planner, true);
+            self.host().board_changed(project);
+            return Err(err(e));
+        }
+        Ok(format!("Answered the planner of {}.", t.label()))
+    }
+
+    /// Approve a ticket's finished plan for the owner; it then starts by the
+    /// board's order.
+    fn board_approve_plan(&self, project: &str, id: u32) -> Result<String, String> {
+        let t = self.ticket_exists(project, id)?;
+        let cfg = self.with_db(|db| config::load(db, project)).map_err(err)?;
+        if cfg.agent_ticket_mode == AgentTicketMode::Hold {
+            return Err(format!(
+                "This board holds agent tickets for the user: they approve the plan on {}'s page.",
+                t.label()
+            ));
+        }
+        let auto = self.with_db(|db| db.auto_plan(project, id)).map_err(err)?;
+        if super::autoplan::in_hand(auto.as_ref()) {
+            return Err(format!(
+                "{} is still being planned, or its planner has a question open: see board_get.",
+                t.label()
+            ));
+        }
+        if t.plan_approved_ms.is_some() {
+            return Err(format!("{}'s plan is already approved.", t.label()));
+        }
+        Ok(
+            match super::plan::ticket_plan_approve(self, project, id).map_err(err)? {
+                StartOutcome::Started => {
+                    format!("Approved the plan of {}. It started.", t.label())
+                }
+                StartOutcome::Queued(m) | StartOutcome::Held(m) => {
+                    format!("{}: {m}", t.label())
+                }
+            },
+        )
+    }
+
+    /// What `board_get` says of a Backlog ticket's plan: the questions open, or
+    /// the plan that waits for approval.
+    fn plan_text(&self, project: &str, id: u32) -> String {
+        let Ok((Some(t), Some(a))) = self.with_db(|db| {
+            Ok::<_, anyhow::Error>((db.ticket(project, id)?, db.auto_plan(project, id)?))
+        }) else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for q in a.open_questions() {
+            out.push_str(&format!("\nThe planner asks: {}\n", q.question));
+            if let Some(d) = Some(q.detail.trim()).filter(|d| !d.is_empty()) {
+                out.push_str(&format!("Details: {d}\n"));
+            }
+            for c in &q.choices {
+                out.push_str(&format!("- {}: {}\n", c.name, c.line));
+            }
+        }
+        let waits = t.state == TicketState::Backlog
+            && t.plan_approved_ms.is_none()
+            && !t.plan.is_empty()
+            && a.phase == Phase::Ready;
+        if waits {
+            out.push_str("\nThe plan waits for the user's approval.\n");
+            out.push_str(&format!("\nDesign:\n{}\n\nSteps:\n", t.design.trim()));
+            for s in &t.plan {
+                out.push_str(&format!("{}. {}\n", s.n, s.title));
+            }
+        }
+        out
+    }
+
+    /// Tell a ticket's building agent something, under the board's setting for it.
+    fn board_message(&self, project: &str, id: u32, text: &str) -> Result<String, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("board_message needs a text".into());
+        }
+        let t = self.ticket_exists(project, id)?;
+        let cfg = self.with_db(|db| config::load(db, project)).map_err(err)?;
+        if !cfg.chats_message_ticket_agents {
+            return Err("This board does not let chats message its ticket agents. The user can turn that on there: Settings, Board, \"Chats can message ticket agents\".".into());
+        }
+        if t.state != TicketState::InProgress {
+            return Err(format!(
+                "{} is {}; only a ticket in progress has an agent at work to message.",
+                t.label(),
+                t.state.as_str()
+            ));
+        }
+        let run = self
+            .with_db(|db| db.active_run(project, id))
+            .map_err(err)?
+            .ok_or_else(|| format!("{} has no running work.", t.label()))?;
+        let body = format!("Message from one of the user's chats, not from the user:\n\n{text}");
+        self.host().prompt(&run.agent_id, &body, &[]).map_err(err)?;
+        Ok(format!("Sent to {}'s agent.", t.label()))
     }
 
     /// The ticket id a reference names in `project`. A dotted `T-18.1` is the
@@ -859,6 +987,12 @@ impl TicketEngine {
                 action.kind()
             ));
             return self.board_do(project, id, action).map_err(err);
+        }
+        // The card would need a tab on this machine to show on.
+        if agent_id == hmux_core::link_board::LINKED_CHAT {
+            return Err(format!(
+                "That board asks the user first, and can't ask from here. They can do it for {lbl} on that board."
+            ));
         }
         let secs = cfg.confirm_timeout_secs;
 
