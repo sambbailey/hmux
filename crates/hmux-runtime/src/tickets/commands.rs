@@ -1526,6 +1526,18 @@ pub fn ticket_mock_path(eng: &TicketEngine, project: &str, id: u32) -> Result<Pa
     existing_mock(eng, project, id).ok_or_else(|| anyhow!("T-{id} has no mock"))
 }
 
+/// The most of a mock that is sent to be opened elsewhere.
+pub const MOCK_HTML_LIMIT: u64 = 10_000_000;
+
+/// The ticket's saved mock as text, for a Mac that cannot read this machine's files.
+pub fn ticket_mock_html(eng: &TicketEngine, project: &str, id: u32) -> Result<String> {
+    let path = ticket_mock_path(eng, project, id)?;
+    if std::fs::metadata(&path)?.len() > MOCK_HTML_LIMIT {
+        return Err(anyhow!("the mock is too large to open"));
+    }
+    Ok(std::fs::read_to_string(&path)?)
+}
+
 /// `detail` and `file` of the latest `ask` event among `events` (kind, payload).
 pub fn ask_extras<'a>(
     events: impl DoubleEndedIterator<Item = (&'a str, &'a Value)>,

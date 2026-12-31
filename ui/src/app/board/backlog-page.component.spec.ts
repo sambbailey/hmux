@@ -23,6 +23,8 @@ class StubChat {
   embedded = input(false);
   boxOnly = input(false);
   placeholder = input<string | null>(null);
+  mock = input(false);
+  openMock = output<void>();
   sent = output<void>();
   draftChange = output<boolean>();
   scrolledUp = output<boolean>();
@@ -561,6 +563,62 @@ describe('BacklogPageComponent', () => {
     expect(tline()).toBe('Fix it 1 check Open ticket');
     await show(ticket({ acceptance: 'One\nTwo\nThree', updatedMs: 3 }));
     expect(tline()).toBe('Fix it 3 checks Open ticket');
+  });
+
+  describe('the ticket\'s mock', () => {
+    const withMock = (t: TicketDto, path: string | null = '/m.html') => vi.fn(async () => ({ ticket: { ...t, mockPath: path }, run: null, checks: [], events: [], planAgent: null }));
+
+    it('tells the chat when its ticket has a mock', async () => {
+      const { chat, api, calls, settle } = await setup({ agents: [agent('running')], api: { ticketDetail: withMock(ticket()) } });
+      expect(chat()!.mock()).toBe(true);
+      chat()!.openMock.emit();
+      await settle();
+      expect(api.openTicketMock).toHaveBeenCalledExactlyOnceWith('w', 7);
+      expect(calls).toEqual(['mock']);
+    });
+
+    it('a mock saved while the page is open shows without a reload', async () => {
+      let changed: (e: { workspaceId: string }) => void = () => {};
+      const detail = withMock(ticket(), null);
+      const { chat, settle } = await setup({
+        agents: [agent('running')],
+        api: { ticketDetail: detail, onBoardChanged: vi.fn(async (cb: typeof changed) => ((changed = cb), () => {})) },
+      });
+      expect(chat()!.mock()).toBe(false);
+      detail.mockImplementation(withMock(ticket()));
+      changed({ workspaceId: 'w' });
+      await settle();
+      expect(chat()!.mock()).toBe(true);
+    });
+
+    it('another ticket does not keep the last one\'s mock', async () => {
+      const detail = withMock(ticket());
+      const other = { ...agent('running'), id: 'pl2', planOf: 'T-8' } as AgentDto;
+      const { chat, show } = await setup({ agents: [agent('running'), other], api: { ticketDetail: detail } });
+      expect(chat()!.mock()).toBe(true);
+      detail.mockImplementation(() => new Promise(() => {}));
+      await show(ticket({ id: 8 }));
+      expect(chat()?.agent().id).toBe('pl2');
+      expect(chat()!.mock()).toBe(false);
+    });
+
+    it('the Design link shows from the detail', async () => {
+      const t = ticket({ design: 'Layout A' });
+      const { click, api } = await setup({ t, agents: [agent('running')], api: { ticketDetail: withMock(t) } });
+      await click('Open ticket');
+      await click('Open mock');
+      expect(api.openTicketMock).toHaveBeenCalledExactlyOnceWith('w', 7);
+    });
+
+    it('says why the mock did not open', async () => {
+      const { chat, settle, line } = await setup({
+        agents: [agent('running')],
+        api: { ticketDetail: withMock(ticket()), openTicketMock: vi.fn().mockRejectedValue(new Error('T-7 has no mock')) },
+      });
+      chat()!.openMock.emit();
+      await settle();
+      expect(line()).toContain('T-7 has no mock');
+    });
   });
 
   it('Open ticket unfolds it over the same chat; Esc folds it and stops nothing', async () => {

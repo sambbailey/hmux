@@ -25,7 +25,7 @@ const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status
 
 @Component({
   imports: [ChatPaneComponent],
-  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [readOnly]="readOnly()" [embedded]="embedded()" [peek]="peek()" [boxOnly]="boxOnly()" (scrolledUp)="up = $event" (sent)="sends = sends + 1" (draftChange)="holds = $event" (login)="logins = logins + 1" />`,
+  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [readOnly]="readOnly()" [embedded]="embedded()" [peek]="peek()" [boxOnly]="boxOnly()" [mock]="mock()" (openMock)="opened = opened + 1" (scrolledUp)="up = $event" (sent)="sends = sends + 1" (draftChange)="holds = $event" (login)="logins = logins + 1" />`,
 })
 class Host {
   agent = signal(agent());
@@ -36,6 +36,8 @@ class Host {
   embedded = signal(false);
   peek = signal(false);
   boxOnly = signal(false);
+  mock = signal(false);
+  opened = 0;
   up = false;
   sends = 0;
   holds = false;
@@ -206,6 +208,17 @@ describe('ChatPaneComponent embedded (a ticket planning chat)', () => {
     await flush(t.f);
     return t;
   }
+
+  it('a planning chat\'s question offers Open mock only while there is one', async () => {
+    const { f, el } = await planning(speed);
+    const open = () => qa(el, 'hmx-question-card button').find((b) => b.textContent!.trim() === 'Open mock') ?? null;
+    expect(open()).toBeNull();
+    f.componentInstance.mock.set(true);
+    f.detectChanges();
+    expect(open()).not.toBeNull();
+    (open() as HTMLButtonElement).click();
+    expect(f.componentInstance.opened).toBe(1);
+  });
 
   it('a question is the same card as in any Claude tab, over the box', async () => {
     const { f, el, api } = await planning(speed);
@@ -2341,6 +2354,22 @@ describe('ChatPaneComponent ticket ask', () => {
       expect(t.api.acpPrompt).toHaveBeenCalledExactlyOnceWith('a1', 'Which layout?\nA line\n\nMay the full check run?\nyes, tonight', []);
       await flush(t.f);
       expect(t.card()).toBeNull();
+    });
+
+    it('Open mock asks the page and leaves the question open', async () => {
+      const t = await planner(planAsk);
+      const open = () => qa(t.card()!, 'button').find((b) => b.textContent!.trim() === 'Open mock') ?? null;
+      expect(open()).toBeNull();
+      t.f.componentInstance.mock.set(true);
+      t.f.detectChanges();
+      (qa(t.card()!, 'input[type=radio]')[1] as HTMLInputElement).click();
+      t.f.detectChanges();
+      t.press('Open mock');
+      await flush(t.f);
+      expect(t.f.componentInstance.opened).toBe(1);
+      expect(t.api.acpPrompt).not.toHaveBeenCalled();
+      expect(t.card()).not.toBeNull();
+      expect((qa(t.card()!, 'input[type=radio]')[1] as HTMLInputElement).checked).toBe(true);
     });
 
     it('one question needs no numbering, and its answer goes alone', async () => {

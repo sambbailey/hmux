@@ -25,6 +25,7 @@
     edit_commands_file: () => null,
     ticket_open_file: () => null,
     ticket_open_mock: () => null,
+    open_mock_html: () => null,
     qa_result: () => null,
     server_retry: () => null,
     open_login_items: () => null,

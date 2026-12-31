@@ -16,6 +16,7 @@ export const APP_METHODS: ReadonlySet<string> = new Set([
   'edit_commands_file',
   'ticket_open_file',
   'ticket_open_mock',
+  'open_mock_html',
   'qa_result',
   'server_connection',
   'server_retry',
