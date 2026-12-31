@@ -259,6 +259,26 @@ pub struct PaneInfo {
     pub pid: u32,
 }
 
+/// What a pane shows (see [`Tmux::screen`]). Trailing spaces are cut.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TermScreen {
+    /// One per row.
+    pub lines: Vec<String>,
+    /// The lines right above the screen, oldest first.
+    pub history: Vec<String>,
+    /// From 0, in cells.
+    pub cursor_x: u32,
+    pub cursor_y: u32,
+    pub cols: u32,
+    pub rows: u32,
+    /// A full-screen program is running.
+    pub alternate: bool,
+    /// Its program has ended; tmux still shows what it left.
+    pub ended: bool,
+    /// The terminal device (`/dev/ttys004`).
+    pub tty: String,
+}
+
 const NOT_FOUND: &str = "tmux not found — install with: brew install tmux";
 
 pub fn resolve_bin() -> Option<PathBuf> {
@@ -676,30 +696,17 @@ impl Tmux {
         Ok(lines[from..].join("\n"))
     }
 
-    /// Type `text` into the session's pane literally: tmux key names such as
-    /// `Enter` or `C-c` are not interpreted, and a leading `-` is text.
-    /// Long text goes in [`SEND_CHUNK_BYTES`] pieces, because tmux refuses
-    /// one very long argument ("command too long").
+    /// Type `text` into the session's pane exactly: no key names, no options,
+    /// and a `;` at the end stays (tmux takes it off a `-l` argument).
     pub fn send_literal(&self, session: &str, text: &str) -> anyhow::Result<()> {
-        let target = format!("={session}:");
-        let mut parts = text_chunks(text, SEND_CHUNK_BYTES).peekable();
-        if parts.peek().is_none() {
+        if text.is_empty() {
             // Nothing to type, but an unknown session is still an error.
             return self
                 .has_session(session)?
                 .then_some(())
                 .ok_or_else(|| anyhow!("no session {session}"));
         }
-        for part in parts {
-            let out = self.run(&["send-keys", "-t", &target, "-l", "--", part])?;
-            if !out.status.success() {
-                bail!(
-                    "tmux send-keys failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
-            }
-        }
-        Ok(())
+        self.send_bytes(&format!("={session}:"), text)
     }
 
     /// Like [`Tmux::send_literal`] but into one pane (`%N`), e.g. an agent's
@@ -711,16 +718,29 @@ impl Tmux {
         if !valid {
             bail!("not a tmux pane id: {pane:?}");
         }
+        self.send_bytes(pane, text)
+    }
+
+    /// `text` as bytes in hex, [`SEND_CHUNK_BYTES`] a call, because tmux
+    /// refuses a very long command.
+    fn send_bytes(&self, target: &str, text: &str) -> anyhow::Result<()> {
         for part in text_chunks(text, SEND_CHUNK_BYTES) {
-            self.raw(&["send-keys", "-t", pane, "-l", "--", part])?;
+            let hex: Vec<String> = part.bytes().map(|b| format!("{b:x}")).collect();
+            let args = ["-H"].into_iter().chain(hex.iter().map(String::as_str));
+            self.send_keys(target, args)?;
         }
         Ok(())
     }
 
-    /// Press Enter in the session's pane.
-    pub fn send_enter(&self, session: &str) -> anyhow::Result<()> {
-        let target = format!("={session}:");
-        let out = self.run(&["send-keys", "-t", &target, "Enter"])?;
+    /// `send-keys`, whose errors never say what was typed.
+    fn send_keys<'a>(
+        &self,
+        target: &str,
+        args: impl IntoIterator<Item = &'a str>,
+    ) -> anyhow::Result<()> {
+        let mut c = self.cmd();
+        c.args(["send-keys", "-t", target]).args(args);
+        let out = output_with_timeout(c, self.timeout, "tmux send-keys")?;
         if !out.status.success() {
             bail!(
                 "tmux send-keys failed: {}",
@@ -728,6 +748,63 @@ impl Tmux {
             );
         }
         Ok(())
+    }
+
+    /// Press Enter in the session's pane.
+    pub fn send_enter(&self, session: &str) -> anyhow::Result<()> {
+        self.send_key(session, "Enter")
+    }
+
+    /// Press one key by tmux's name for it (`C-c`, `Up`). The caller has
+    /// checked the name: tmux types an unknown one as text.
+    pub fn send_key(&self, session: &str, key: &str) -> anyhow::Result<()> {
+        self.send_keys(&format!("={session}:"), [key])
+    }
+
+    /// What the session's pane shows now, with up to `history` earlier lines.
+    pub fn screen(&self, session: &str, history: usize) -> anyhow::Result<TermScreen> {
+        const META: &str = "#{cursor_x} #{cursor_y} #{pane_width} #{pane_height} \
+#{alternate_on} #{pane_dead} #{history_size} #{pane_tty}";
+        let target = format!("={session}:");
+        let start = format!("-{history}");
+        // One call, so nothing is shown between its parts. No `-J`: joined
+        // lines would shift the cursor's row.
+        let mut args = vec!["display-message", "-p", "-t", &target, META, ";"];
+        args.extend(["capture-pane", "-p", "-t", &target, "-S", &start]);
+        let out = self.run(&args)?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            bail!("reading the terminal failed: {}", err.trim());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (meta, shown) = text.split_once('\n').unwrap_or((&text, ""));
+        let mut words = meta.split(' ');
+        let mut n = || words.next().and_then(|w| w.parse::<u32>().ok());
+        let (Some(cursor_x), Some(cursor_y), Some(cols), Some(rows)) = (n(), n(), n(), n()) else {
+            // tmux answers an unknown target with empty fields.
+            bail!("no session {session}");
+        };
+        // `pane_dead` is empty for a live pane in some versions.
+        let (Some(alt), dead, Some(held)) = (n(), n(), n()) else {
+            // tmux answers an unknown target with empty fields.
+            bail!("no session {session}");
+        };
+        let tty = words.next().unwrap_or("").to_string();
+        let mut history_lines: Vec<String> = shown.lines().map(str::to_string).collect();
+        let above = history.min(held as usize).min(history_lines.len());
+        let mut lines = history_lines.split_off(above);
+        lines.resize(rows as usize, String::new());
+        Ok(TermScreen {
+            lines,
+            history: history_lines,
+            cursor_x,
+            cursor_y,
+            cols,
+            rows,
+            alternate: alt == 1,
+            ended: dead == Some(1),
+            tty,
+        })
     }
 
     pub fn kill_session(&self, name: &str) -> anyhow::Result<()> {

@@ -370,6 +370,16 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                   [disabled]="!!hooks()?.devBuild"
                   [attr.aria-checked]="local().hmuxSkill" (click)="patch({ hmuxSkill: !local().hmuxSkill })"><span></span></button>
               </div>
+              <div class="row">
+                <div class="text">
+                  <div class="label">Agents can use linked terminals</div>
+                  <div class="note">
+                    An agent can see and type into a terminal you link to it. Tabs that are open now get this after a restart.
+                  </div>
+                </div>
+                <button type="button" role="switch" class="switch" aria-label="Agents can use linked terminals"
+                  [attr.aria-checked]="local().agentTerminals !== false" (click)="patch({ agentTerminals: local().agentTerminals === false })"><span></span></button>
+              </div>
             </div>
             <div class="group auto-compact">
               <div class="row">

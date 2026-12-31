@@ -1,16 +1,19 @@
-//! `term.*` requests from `hmux term …`: open, list, read, type into and
-//! close terminal tabs in the caller's own project.
+//! `term.*` requests from `hmux term …`: open and list terminal tabs in the
+//! caller's own project, and read, type into and close those linked to it
+//! ([`crate::term_control`]).
 
 use std::path::{Path, PathBuf};
 
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::ipc::{Request, Response};
-use hmux_core::store::{validate_agent_name, AgentKind};
+use hmux_core::store::{validate_agent_name, Agent, AgentKind, TermLink};
 use serde_json::{json, Value};
 
 use crate::app_state::{default_shell, lock, status_name, AppState};
 use crate::eventlog;
 use crate::hooks_runtime::EventSink;
+use crate::host::Host;
+use crate::term_control::{self, Denied, Input, Via};
 
 /// Lines returned by `term.read` when `tail` is not given.
 const DEFAULT_TAIL: usize = 200;
@@ -24,13 +27,19 @@ fn fail<T>(code: &'static str, msg: impl Into<String>) -> Result<T, Fail> {
     Err((code, msg.into()))
 }
 
-/// Who is asking: their workspace and display name.
+fn denied(d: Denied) -> Fail {
+    ("forbidden", d.text().into())
+}
+
+/// Who is asking: their id, workspace and display name.
 struct Caller {
+    id: AgentId,
     ws: WorkspaceId,
     name: String,
 }
 
-pub fn handle(state: &AppState, req: Request, sink: &mut impl EventSink) -> Response {
+pub fn handle<H: Host>(host: &H, req: Request, sink: &mut impl EventSink) -> Response {
+    let state = host.state();
     // `qa.*` belongs to the QA build's driver (answered before this point
     // there); anywhere else it is a plain unknown op for every caller.
     if req.op.starts_with("qa.") {
@@ -43,6 +52,7 @@ pub fn handle(state: &AppState, req: Request, sink: &mut impl EventSink) -> Resp
     let caller = {
         let store = lock(&state.store);
         store.agent(&AgentId(req.agent_id.clone())).map(|a| Caller {
+            id: a.id.clone(),
             ws: a.workspace_id.clone(),
             name: a.name.clone(),
         })
@@ -57,8 +67,8 @@ pub fn handle(state: &AppState, req: Request, sink: &mut impl EventSink) -> Resp
     let out = match req.op.as_str() {
         "term.new" => new(state, &caller, &req.args, sink),
         "term.ls" => ls(state, &caller),
-        "term.read" => read(state, &caller, &req.args),
-        "term.send" => send(state, &caller, &req.args),
+        "term.read" => read(host, &caller, &req.args),
+        "term.send" => send(host, &caller, &req.args),
         "term.close" => close(state, &caller, &req.args, sink),
         other => fail("unknown_op", format!("unknown op {other}")),
     };
@@ -150,7 +160,7 @@ fn new(
             AgentKind::Shell,
             command,
             cwd,
-            Some(caller.name.clone()),
+            Some((caller.id.clone(), caller.name.clone())),
             vec![],
         )
         .map_err(|e| ("tmux", format!("{e:#}")))?;
@@ -179,13 +189,8 @@ fn ls(state: &AppState, caller: &Caller) -> Result<Value, Fail> {
     Ok(Value::Array(rows))
 }
 
-/// The one tab of the caller's project that `target` (id or name) names:
-/// `(id, tmux session, kind, created via the CLI)`.
-fn resolve(
-    state: &AppState,
-    caller: &Caller,
-    args: &Value,
-) -> Result<(AgentId, String, AgentKind, bool), Fail> {
+/// The one tab of the caller's project that `target` (id or name) names.
+fn resolve(state: &AppState, caller: &Caller, args: &Value) -> Result<Agent, Fail> {
     let Some(target) = str_arg(args, "target").filter(|t| !t.is_empty()) else {
         return fail("bad_args", "target is required");
     };
@@ -196,12 +201,7 @@ fn resolve(
             "not_found",
             format!("no terminal named or numbered {target}"),
         ),
-        [a] => Ok((
-            a.id.clone(),
-            a.session.clone(),
-            a.kind,
-            a.created_by.is_some(),
-        )),
+        [a] => Ok((*a).clone()),
         many => {
             let ids: Vec<&str> = many.iter().map(|a| a.id.0.as_str()).collect();
             fail(
@@ -213,38 +213,39 @@ fn resolve(
 }
 
 /// [`resolve`] for ops that need a tmux session: a Claude (ACP) tab has none.
-fn resolve_terminal(state: &AppState, caller: &Caller, args: &Value) -> Result<String, Fail> {
-    let (id, session, kind, _) = resolve(state, caller, args)?;
-    if kind == AgentKind::Acp {
-        return fail("not_terminal", format!("{id} is not a terminal tab"));
+fn resolve_terminal(state: &AppState, caller: &Caller, args: &Value) -> Result<Agent, Fail> {
+    let tab = resolve(state, caller, args)?;
+    if tab.kind == AgentKind::Acp {
+        return fail("not_terminal", format!("{} is not a terminal tab", tab.id));
     }
-    Ok(session)
+    Ok(tab)
 }
 
-fn read(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, Fail> {
-    let session = resolve_terminal(state, caller, args)?;
+fn read<H: Host>(host: &H, caller: &Caller, args: &Value) -> Result<Value, Fail> {
+    let tab = resolve_terminal(host.state(), caller, args)?;
+    term_control::may_see(host, &caller.id.0, &tab.id).map_err(denied)?;
     let tail = args
         .get("tail")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_TAIL, |n| n as usize)
         .min(MAX_TAIL);
-    let text = state
+    let text = host
+        .state()
         .tmux
-        .capture_pane(&session, tail)
+        .capture_pane(&tab.session, tail)
         .map_err(|e| ("tmux", format!("{e:#}")))?;
     Ok(json!({"text": text}))
 }
 
-fn send(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, Fail> {
-    let session = resolve_terminal(state, caller, args)?;
-    let text = str_arg(args, "text").unwrap_or("");
-    let tmux = |e: anyhow::Error| ("tmux", format!("{e:#}"));
-    if !text.is_empty() {
-        state.tmux.send_literal(&session, text).map_err(tmux)?;
-    }
-    if args.get("enter").and_then(Value::as_bool).unwrap_or(false) {
-        state.tmux.send_enter(&session).map_err(tmux)?;
-    }
+fn send<H: Host>(host: &H, caller: &Caller, args: &Value) -> Result<Value, Fail> {
+    let tab = resolve_terminal(host.state(), caller, args)?;
+    let input = Input::Text {
+        text: str_arg(args, "text").unwrap_or(""),
+        enter: args.get("enter").and_then(Value::as_bool).unwrap_or(false),
+    };
+    term_control::act(host, &caller.id.0, &tab.id, Via::Cli, input)
+        .map_err(denied)?
+        .map_err(|e| ("tmux", format!("{e:#}")))?;
     Ok(json!({}))
 }
 
@@ -254,15 +255,16 @@ fn close(
     args: &Value,
     sink: &mut impl EventSink,
 ) -> Result<Value, Fail> {
-    let (id, _, kind, by_cli) = resolve(state, caller, args)?;
-    if kind != AgentKind::Shell || !by_cli {
+    let tab = resolve(state, caller, args)?;
+    let opened = |l: &TermLink| l.opened && l.agent_id == caller.id;
+    if tab.kind != AgentKind::Shell || !tab.link.as_ref().is_some_and(opened) {
         return fail(
             "forbidden",
-            "only terminals opened with `hmux term new` can be closed",
+            "only terminals you opened with `hmux term new` can be closed",
         );
     }
     state
-        .remove_agent(&id.0, sink)
+        .remove_agent(&tab.id.0, sink)
         .map_err(|e| ("tmux", format!("{e:#}")))?;
     Ok(json!({}))
 }
@@ -291,6 +293,27 @@ mod tests {
         fn notify(&self, _b: Banner) {}
     }
 
+    #[derive(Clone)]
+    struct TestHost {
+        state: Arc<AppState>,
+        poller: Arc<crate::usage_poller::Poller>,
+    }
+    impl Host for TestHost {
+        fn emit(&self, _: &str, _: serde_json::Value) {}
+        fn state(&self) -> &AppState {
+            &self.state
+        }
+        fn ticket_engine(&self) -> Option<&crate::tickets::engine::TicketEngine> {
+            None
+        }
+        fn poller(&self) -> &Arc<crate::usage_poller::Poller> {
+            &self.poller
+        }
+        fn window_active(&self) -> Option<bool> {
+            None
+        }
+    }
+
     #[derive(Default)]
     struct Sink {
         changed: usize,
@@ -308,7 +331,8 @@ mod tests {
 
     struct Fx {
         socket: String,
-        state: AppState,
+        state: Arc<AppState>,
+        host: TestHost,
         ws: WorkspaceId,
         caller: AgentId,
         dir: tempfile::TempDir,
@@ -339,11 +363,16 @@ mod tests {
         let mut store = Store::load(&paths.store).unwrap();
         let ws = store.add_workspace("p", dir.path()).unwrap().0;
         let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
-        let state = AppState::new(core, tmux);
+        let state = Arc::new(AppState::new(core.clone(), tmux));
+        let host = TestHost {
+            state: state.clone(),
+            poller: Arc::new(crate::usage_poller::Poller::new(core)),
+        };
         let caller = state.spawn_agent(&ws, Some("boss"), sleep_cmd()).unwrap();
         Fx {
             socket: socket_name,
             state,
+            host,
             ws,
             caller,
             dir,
@@ -361,7 +390,7 @@ mod tests {
             pane: None,
             session_id: None,
         };
-        (handle(&f.state, req, &mut sink), sink)
+        (handle(&f.host, req, &mut sink), sink)
     }
 
     fn ok(r: Response) -> serde_json::Value {
@@ -666,6 +695,91 @@ mod tests {
         }
     }
 
+    /// The error's code and message.
+    fn refused(f: &Fx, who: &AgentId, op: &str, target: &AgentId) -> (String, String) {
+        let args = json!({"target": target.0, "text": "x"});
+        let e = call(f, &who.0, op, args).0.error.expect(op);
+        (e.code, e.message)
+    }
+
+    fn denied(d: Denied) -> (String, String) {
+        ("forbidden".into(), d.text().into())
+    }
+
+    fn open(f: &Fx, name: &str) -> AgentId {
+        let d = ok(call(f, &f.caller.0, "term.new", json!({"name": name})).0);
+        AgentId(d["id"].as_str().unwrap().into())
+    }
+
+    #[test]
+    fn an_agent_keeps_using_what_it_opened() {
+        let f = fx();
+        let id = open(&f, "sh");
+        let link = lock(&f.state.store).agent(&id).unwrap().link.clone();
+        assert_eq!(link, Some(TermLink::new(f.caller.clone(), true)));
+        // Several lines at once, and an end tmux would take for its own.
+        let text = "echo m$((40+2))\necho n$((40+2)) \\;";
+        let args = json!({"target": id.0, "text": text, "enter": true});
+        ok(call(&f, &f.caller.0, "term.send", args).0);
+        read_until(&f, &id.0, "m42");
+        read_until(&f, &id.0, "n42 ;");
+        ok(call(&f, &f.caller.0, "term.close", json!({"target": id.0})).0);
+    }
+
+    #[test]
+    fn the_owners_terminal_needs_a_link() {
+        let f = fx();
+        let kind = AgentKind::Shell;
+        let id = f
+            .state
+            .spawn_agent_kind(&f.ws, Some("usertab"), kind, sleep_cmd())
+            .unwrap();
+        for op in ["term.read", "term.send"] {
+            assert_eq!(refused(&f, &f.caller, op, &id), denied(Denied::NotLinked));
+        }
+        term_control::link(&f.host, &id, &f.caller).unwrap();
+        for op in ["term.read", "term.send"] {
+            ok(call(&f, &f.caller.0, op, json!({"target": id.0, "text": "x"})).0);
+        }
+        // Only what it opened itself may it close.
+        assert_eq!(refused(&f, &f.caller, "term.close", &id).0, "forbidden");
+    }
+
+    #[test]
+    fn another_agents_terminal_is_closed() {
+        let f = fx();
+        let id = open(&f, "dev");
+        let other = f
+            .state
+            .spawn_agent(&f.ws, Some("other"), sleep_cmd())
+            .unwrap();
+        for op in ["term.read", "term.send"] {
+            assert_eq!(refused(&f, &other, op, &id), denied(Denied::NotLinked));
+        }
+        assert_eq!(refused(&f, &other, "term.close", &id).0, "forbidden");
+    }
+
+    #[test]
+    fn unlinked_from_its_opener() {
+        let f = fx();
+        let id = open(&f, "dev");
+        assert!(term_control::unlink(&f.host, &id).unwrap());
+        for op in ["term.read", "term.send", "term.close"] {
+            assert_eq!(refused(&f, &f.caller, op, &id).0, "forbidden", "{op}");
+        }
+    }
+
+    #[test]
+    fn agent_tabs_are_not_typed_into() {
+        let f = fx();
+        let other = f
+            .state
+            .spawn_agent(&f.ws, Some("other"), sleep_cmd())
+            .unwrap();
+        let got = refused(&f, &f.caller, "term.send", &other);
+        assert_eq!(got, denied(Denied::AgentTab));
+    }
+
     #[test]
     fn close_refuses_claude_agent_and_uncreated_shell() {
         let f = fx();
@@ -733,7 +847,7 @@ mod tests {
             .spawn_full(
                 |_| {},
                 |_| {},
-                move |req| handle(&st.state, req, &mut Sink::default()),
+                move |req| handle(&st.host, req, &mut Sink::default()),
             );
         let req = Request {
             v: PROTOCOL_VERSION,

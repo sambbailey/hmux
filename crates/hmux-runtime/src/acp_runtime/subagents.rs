@@ -588,8 +588,11 @@ impl AcpRuntime {
             if self.0.core.learns_rules() && !read_only {
                 f.push("rules");
             }
-            if self.0.core.agents_get_simulators() && self.may_use_simulators(agent_id) {
+            if self.0.core.agents_get_simulators() && self.may_use_panes(agent_id) {
                 f.push("sims");
+            }
+            if self.0.core.settings().agent_terminals && self.may_use_panes(agent_id) {
+                f.push("terms");
             }
             ("lead", f.join(","))
         } else if self.is_teammate(agent_id) {
@@ -643,8 +646,9 @@ impl AcpRuntime {
         }
     }
 
-    /// A Claude chat that leads its tab, and is no ticket's planner or reviewer.
-    pub(crate) fn may_use_simulators(&self, agent_id: &str) -> bool {
+    /// May use simulators and linked terminals: a Claude chat that leads its
+    /// tab, and is no ticket's planner or reviewer.
+    pub(crate) fn may_use_panes(&self, agent_id: &str) -> bool {
         self.is_claude(agent_id)
             && self.caller_role(agent_id) == Some(CallerRole::Lead)
             && !self.ticket_tools().is_some_and(|t| {
@@ -1107,6 +1111,15 @@ impl AcpRuntime {
         notes.join("\n")
     }
 
+    /// Starts a turn of `agent_id`'s with a note from hmux, once it is idle. Call
+    /// it with no lock held.
+    pub fn wake_with(&self, agent_id: &str, text: &str) {
+        let note = render_note(&NoteKind::FromHmux { text: text.into() });
+        self.with_info(agent_id, |i| i.pending_wakes.push(note));
+        self.mark_due(agent_id);
+        self.deliver_due();
+    }
+
     /// Send each lead its queued wake-ups (as one prompt) when it is idle.
     /// Called after every adapter message and at startup.
     pub fn deliver_pending_all(&self) {
@@ -1191,10 +1204,7 @@ impl AcpRuntime {
             if wakes.is_empty() {
                 continue;
             }
-            eventlog::log(format!(
-                "acp {lead} wake for {} finished subagent turn(s)",
-                wakes.len()
-            ));
+            eventlog::log(format!("acp {lead} wake with {} note(s)", wakes.len()));
             let _ = self.prompt_from(&lead, &wakes.join("\n"), &[], Origin::Owner);
         }
     }

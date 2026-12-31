@@ -30,6 +30,25 @@ describe('HmuxApi', () => {
     channels.length = 0;
   });
 
+  it('linked terminals: each method calls its command', async () => {
+    const api = new HmuxApi();
+    await api.linkTerminal('t1', 'a1');
+    await api.setTerminalGuide('t1', true);
+    await api.takeOverTerminal('t1');
+    await api.handBackTerminal('t1');
+    await api.terminalNotAPassword('t1');
+    await api.unlinkTerminal('t1');
+    const t = { terminalId: 't1' };
+    expect(invoke.mock.calls).toEqual([
+      ['link_terminal', { ...t, agentId: 'a1' }],
+      ['set_terminal_guide', { ...t, guide: true }],
+      ['take_over_terminal', t],
+      ['hand_back_terminal', t],
+      ['terminal_not_a_password', t],
+      ['unlink_terminal', t],
+    ]);
+  });
+
   it('acpAnswerQuestion invokes acp_answer_question with camelCase args', async () => {
     const api = new HmuxApi();
     await api.acpAnswerQuestion('a1', '41', 'accept', { question_0: 'Blue', question_1: ['x', 'y'] });

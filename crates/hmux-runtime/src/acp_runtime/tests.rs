@@ -4710,6 +4710,36 @@ fn lead_origin_finish_wakes_idle_lead_owner_origin_does_not() {
 }
 
 #[test]
+fn wake_with_starts_one_turn_when_idle_and_after_a_running_one() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("idle", || {
+        prompt_count(&f) == 1 && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    f.rt.wake_with(&f.id, "Your wait is over.");
+    wait_for("woken", || {
+        prompt_count(&f) == 2 && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    let note = "<hmux-note>[hmux, not the user: Your wait is over.]</hmux-note>";
+    assert_eq!(last_prompt_text(&f), note);
+
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("running", || prompt_count(&f) == 1);
+    f.rt.wake_with(&f.id, "Your wait is over.");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(prompt_count(&f), 1, "not into a running turn");
+    f.rt.cancel(&f.id);
+    wait_for("woken", || prompt_count(&f) == 2);
+    assert_eq!(last_prompt_text(&f), note);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(prompt_count(&f), 2, "once");
+}
+
+#[test]
 fn a_lead_blocked_in_wait_is_not_woken() {
     let f = fx(Script::default());
     let s = spawn(&f, "tests", "go");
@@ -6695,12 +6725,12 @@ fn lead_features_follow_settings() {
     f.rt.enable_mcp("/sock".into(), "/hook".into());
     let srv = f.rt.mcp_servers(&f.id);
     assert_eq!(env_of(&srv, "HMUX_MCP_ROLE").as_deref(), Some("lead"));
-    assert_eq!(env_of(&srv, "HMUX_MCP_FEATURES").as_deref(), Some(""));
+    assert_eq!(env_of(&srv, "HMUX_MCP_FEATURES").as_deref(), Some("terms"));
     teams_on(&f);
     set_folders(&f, "lead");
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some("teams,worktree")
+        Some("teams,worktree,terms")
     );
 }
 
@@ -10511,29 +10541,29 @@ fn ticket_feature_only_for_ticket_leads() {
     };
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some(""),
+        Some("terms"),
         "no engine wired yet"
     );
     let tools = ticket_tools_for(&f, &[&f.id]);
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some("tickets")
+        Some("tickets,terms")
     );
     lock(&tools.scheduled).push(f.id.clone());
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some("tickets,scheduled")
+        Some("tickets,scheduled,terms")
     );
     lock(&tools.scheduled).clear();
     assert_eq!(
         env_of(&f.rt.mcp_servers(&lead2), "HMUX_MCP_FEATURES").as_deref(),
-        Some("board"),
+        Some("board,terms"),
         "a chat tab gets the board instead"
     );
     teams_on(&f);
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some("teams,tickets")
+        Some("teams,tickets,terms")
     );
 }
 
@@ -10761,7 +10791,7 @@ fn epic_overview_routes_for_subtask_agent_reviewer_and_lead_only() {
     assert_eq!(mcp_text(&ask("epic_overview").unwrap()), "overview");
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some("tickets,epic_view")
+        Some("tickets,epic_view,terms")
     );
     // Its epic tools stay refused.
     let r = ask("epic_status").unwrap();
@@ -10787,7 +10817,7 @@ fn epic_tools_route_only_for_an_epic_lead_and_feature_is_listed() {
     assert_eq!(r.error.unwrap().code, "unsupported");
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some("teams,tickets")
+        Some("teams,tickets,terms")
     );
     lock(&tools.leads).push(f.id.clone());
     // Building the server list rotates the tab's token.
@@ -10796,7 +10826,7 @@ fn epic_tools_route_only_for_an_epic_lead_and_feature_is_listed() {
     assert_eq!(mcp_text(&r), "led epic_status");
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some("teams,tickets,epic")
+        Some("teams,tickets,epic,terms")
     );
     // A teammate never gets them.
     let tm = spawn_tm(&f, "alpha");
@@ -10827,20 +10857,20 @@ fn lead_chat_tab_lists_board_feature_ticket_tab_does_not() {
     f.rt.enable_mcp("/sock".into(), "/hook".into());
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some(""),
+        Some("terms"),
         "no engine, no board"
     );
     ticket_tools_for(&f, &[]);
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some("board")
+        Some("board,terms")
     );
     let g = fx(Script::default());
     g.rt.enable_mcp("/sock".into(), "/hook".into());
     ticket_tools_for(&g, &[&g.id]);
     assert_eq!(
         env_of(&g.rt.mcp_servers(&g.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some("tickets")
+        Some("tickets,terms")
     );
 }
 
@@ -10852,7 +10882,7 @@ fn ended_ticket_tab_gets_no_board_tools() {
     lock(&tools.history).push(f.id.clone());
     assert_eq!(
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
-        Some("")
+        Some("terms")
     );
     let tok = f.rt.issue_token(&f.id);
     let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "board_list", &tok, json!({}))).unwrap();
@@ -11931,12 +11961,12 @@ fn lead_and_ticket_tabs_list_the_rules_feature() {
     f.rt.enable_mcp("/sock".into(), "/hook".into());
     learning(&f);
     ticket_tools_for(&f, &[]);
-    assert_eq!(features(&f, &f.id).as_deref(), Some("board,rules"));
+    assert_eq!(features(&f, &f.id).as_deref(), Some("board,rules,terms"));
     let g = fx(Script::default());
     g.rt.enable_mcp("/sock".into(), "/hook".into());
     learning(&g);
     ticket_tools_for(&g, &[&g.id]);
-    assert_eq!(features(&g, &g.id).as_deref(), Some("tickets,rules"));
+    assert_eq!(features(&g, &g.id).as_deref(), Some("tickets,rules,terms"));
 }
 
 #[test]
@@ -11961,7 +11991,7 @@ fn learning_off_lists_no_rules_feature() {
     let f = fx(Script::default());
     f.rt.enable_mcp("/sock".into(), "/hook".into());
     learning(&f).set_enabled(false).unwrap();
-    assert_eq!(features(&f, &f.id).as_deref(), Some(""));
+    assert_eq!(features(&f, &f.id).as_deref(), Some("terms"));
 }
 
 #[test]
@@ -12001,46 +12031,66 @@ fn a_teammate_and_a_reviewer_are_refused_suggest_rule() {
 fn a_lead_lists_sims_only_while_agents_may_use_them() {
     let f = fx(Script::default());
     f.rt.enable_mcp("/sock".into(), "/hook".into());
-    assert_eq!(features(&f, &f.id).as_deref(), Some(""), "no probe");
+    assert_eq!(features(&f, &f.id).as_deref(), Some("terms"), "no probe");
     let xcode = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let has = xcode.clone();
     let probe = move || has.load(std::sync::atomic::Ordering::SeqCst);
     assert!(f.core.sim_probe.set(Box::new(probe)).is_ok());
-    assert_eq!(features(&f, &f.id).as_deref(), Some(""), "no Xcode");
+    assert_eq!(features(&f, &f.id).as_deref(), Some("terms"), "no Xcode");
     xcode.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(features(&f, &f.id).as_deref(), Some("sims"));
+    assert_eq!(features(&f, &f.id).as_deref(), Some("sims,terms"));
     let tools = ticket_tools_for(&f, &[]);
     lock(&tools.planners).push(f.id.clone());
     assert_eq!(features(&f, &f.id).as_deref(), Some("plan"));
     lock(&tools.planners).clear();
-    assert_eq!(features(&f, &f.id).as_deref(), Some("board,sims"));
+    assert_eq!(features(&f, &f.id).as_deref(), Some("board,sims,terms"));
     let off = hmux_core::settings::Settings {
         agent_simulators: false,
         ..f.core.settings()
     };
     f.core.update_settings(off).unwrap();
-    assert_eq!(features(&f, &f.id).as_deref(), Some("board"));
+    assert_eq!(features(&f, &f.id).as_deref(), Some("board,terms"));
 }
 
 #[test]
-fn claude_leads_and_ticket_agents_may_use_simulators() {
+fn a_lead_lists_terms_unless_the_owner_switched_them_off() {
     let f = fx(Script::default());
     teams_on(&f);
-    assert!(f.rt.may_use_simulators(&f.id), "no ticket engine yet");
-    let tools = ticket_tools_for(&f, &[&f.id]);
-    assert!(f.rt.may_use_simulators(&f.id), "a ticket's agent");
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    assert_eq!(features(&f, &f.id).as_deref(), Some("teams,terms"));
     let tm = spawn_tm(&f, "alpha");
-    assert!(!f.rt.may_use_simulators(&tm.id), "a teammate");
-    let sub = f.rt.spawn_subagent(&f.id, None, "go", None).unwrap();
-    assert!(!f.rt.may_use_simulators(&sub.id), "a subagent");
+    assert_eq!(features(&f, &tm.id).as_deref(), Some("teams"));
+    let tools = ticket_tools_for(&f, &[]);
     lock(&tools.planners).push(f.id.clone());
-    assert!(!f.rt.may_use_simulators(&f.id), "a planner");
+    assert_eq!(features(&f, &f.id).as_deref(), Some("plan"));
+    lock(&tools.planners).clear();
+    let off = hmux_core::settings::Settings {
+        agent_terminals: false,
+        ..f.core.settings()
+    };
+    f.core.update_settings(off).unwrap();
+    assert_eq!(features(&f, &f.id).as_deref(), Some("teams,board"));
+}
+
+#[test]
+fn claude_leads_and_ticket_agents_may_use_panes() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    assert!(f.rt.may_use_panes(&f.id), "no ticket engine yet");
+    let tools = ticket_tools_for(&f, &[&f.id]);
+    assert!(f.rt.may_use_panes(&f.id), "a ticket's agent");
+    let tm = spawn_tm(&f, "alpha");
+    assert!(!f.rt.may_use_panes(&tm.id), "a teammate");
+    let sub = f.rt.spawn_subagent(&f.id, None, "go", None).unwrap();
+    assert!(!f.rt.may_use_panes(&sub.id), "a subagent");
+    lock(&tools.planners).push(f.id.clone());
+    assert!(!f.rt.may_use_panes(&f.id), "a planner");
     lock(&tools.planners).clear();
     lock(&tools.reviewers).push(f.id.clone());
-    assert!(!f.rt.may_use_simulators(&f.id), "a reviewer");
-    assert!(!f.rt.may_use_simulators("anope"));
+    assert!(!f.rt.may_use_panes(&f.id), "a reviewer");
+    assert!(!f.rt.may_use_panes("anope"));
     let c = fx_codex(Script::default());
-    assert!(!c.rt.may_use_simulators(&c.id), "a Codex chat");
+    assert!(!c.rt.may_use_panes(&c.id), "a Codex chat");
 }
 
 // ---- open cards from afar, and the one list of questions ----
