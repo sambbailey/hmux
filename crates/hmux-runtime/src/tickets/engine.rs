@@ -120,6 +120,9 @@ pub(super) struct Inner {
     pub(super) start_retry: Mutex<Vec<(String, u32, String)>>,
     /// Worktree volumes low on space (see `disk_guard`).
     pub(super) disk: Mutex<super::disk_guard::DiskMap>,
+    /// Which projects saw a low disk and what the board was told (see
+    /// `disk_tick`).
+    pub(super) disk_seen: Mutex<super::disk_guard::DiskSeen>,
     /// Live Proof agents by (project, ticket).
     pub(super) proofs: Mutex<HashMap<(String, u32), Arc<super::proof_agent::Session>>>,
     /// Same for reviewer slots (`schedule_reviewers`).
@@ -299,6 +302,7 @@ impl TicketEngine {
                 resetting: Mutex::new(HashSet::new()),
                 proofs: Mutex::default(),
                 disk: Mutex::default(),
+                disk_seen: Mutex::default(),
                 start_retry: Mutex::default(),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),

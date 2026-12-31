@@ -4,7 +4,7 @@
 //! room again the board starts by itself. It only waits and tells: it never
 //! deletes anything. The levels are in `hmux_core::disk`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use hmux_core::disk::{self, Limits};
@@ -27,6 +27,19 @@ pub(super) struct DiskLow {
 
 /// The volumes now low, by worktree root.
 pub(super) type DiskMap = HashMap<PathBuf, DiskLow>;
+
+/// What `disk_tick` acts on, by project. Any caller of `disk_low` may be the
+/// first to see a volume get low or come back, so the tick never compares
+/// [`DiskMap`] before and after its own reads: it would miss a change seen
+/// first by someone else.
+#[derive(Debug, Default)]
+pub(super) struct DiskSeen {
+    /// Projects seen low since the tick last scheduled them. The tick takes
+    /// a project out, and schedules it, once its volume has room again.
+    held: HashSet<String>,
+    /// Projects the board was told are low.
+    told: HashSet<String>,
+}
 
 impl TicketEngine {
     /// Where `project`'s worktrees go; its volume is the one watched.
@@ -78,6 +91,9 @@ impl TicketEngine {
             }
             (low, alert)
         };
+        if low {
+            lock(&self.inner.disk_seen).held.insert(project.to_string());
+        }
         if alert {
             self.alert_disk(free, limits);
         }
@@ -112,6 +128,7 @@ impl TicketEngine {
             }
             first && was.is_none()
         };
+        lock(&self.inner.disk_seen).held.insert(project.to_string());
         if first {
             let free = self.host().free_bytes(&root);
             self.alert_disk(free, self.host().disk_limits());
@@ -133,9 +150,9 @@ impl TicketEngine {
         );
     }
 
-    /// Called every few seconds: a project whose volume has room again is
-    /// scheduled; one that just got low tells the board, which shows what
-    /// waits.
+    /// Called every few seconds: a project seen low (by anyone) whose volume
+    /// has room again is scheduled; one that is low and the board was not
+    /// told of yet tells the board, which shows what waits.
     pub fn disk_tick(&self) {
         if self.host().quiet() {
             return;
@@ -148,14 +165,22 @@ impl TicketEngine {
                 return;
             }
         };
-        // Before any is read, as projects may share a volume.
-        let before: Vec<bool> = projects.iter().map(|p| self.disk_low_now(p)).collect();
-        let after: Vec<bool> = projects.iter().map(|p| self.disk_low(p)).collect();
-        for ((p, was), low) in projects.iter().zip(before).zip(after) {
-            match (was, low) {
-                (true, false) => self.after(p),
-                (false, true) => self.host().board_changed(p),
-                _ => {}
+        for p in &projects {
+            let low = self.disk_low(p);
+            let (tell, back) = {
+                let mut seen = lock(&self.inner.disk_seen);
+                if low {
+                    (seen.told.insert(p.clone()), false)
+                } else {
+                    seen.told.remove(p);
+                    (false, seen.held.remove(p))
+                }
+            };
+            // Neither lock is held here: `after` takes the scheduler's.
+            if back {
+                self.after(p);
+            } else if tell {
+                self.host().board_changed(p);
             }
         }
     }

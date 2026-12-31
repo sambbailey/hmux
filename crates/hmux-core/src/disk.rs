@@ -109,11 +109,9 @@ pub fn is_full(e: &anyhow::Error) -> bool {
 
 /// Whether `s` holds the words of a full disk, in any case: the C library
 /// says "No space left on device", Node and npm "ENOSPC: no space left on
-/// device". The error codes count too.
+/// device". A bare code does not count: Linux also says ENOSPC when a
+/// process runs out of file watchers.
 pub fn is_full_text(s: &str) -> bool {
-    if s.contains("ENOSPC") || s.contains("EDQUOT") {
-        return true;
-    }
     let lower = s.to_lowercase();
     lower.contains("no space left on device") || lower.contains("disk quota exceeded")
 }
@@ -164,6 +162,9 @@ mod tests {
         assert!(is_full_text("Error: EDQUOT: disk quota exceeded, write"));
         assert!(is_full_text("DISK QUOTA EXCEEDED"));
         assert!(!is_full_text("plenty of space left on this device"));
+        assert!(!is_full_text(
+            "Error: ENOSPC: System limit for number of file watchers reached, watch '/app/src'"
+        ));
         let other = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert!(!is_full(&anyhow::Error::from(other)));
     }

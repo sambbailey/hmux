@@ -101,6 +101,50 @@ fn space_back_schedules_the_project() {
     assert_eq!(board_changes(&e), before + 2, "space back runs `after`");
 }
 
+/// Projects without a `worktree_root` share one volume entry. When another
+/// caller sees the space come back first, the tick still schedules both.
+#[test]
+fn space_seen_back_by_someone_else_still_starts_both_projects() {
+    let Some(e) = env(json!({})) else {
+        return;
+    };
+    e.host.set_free_gb(5);
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.create("q", nt("y", false)).unwrap();
+    e.eng.idle();
+    e.eng.disk_tick();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    assert_eq!(
+        e.eng.detail("q", 1).unwrap().ticket.state,
+        TicketState::Backlog
+    );
+    e.host.set_free_gb(30);
+    assert!(!e.eng.disk_low(P), "seen back first, not by the tick");
+    e.eng.disk_tick();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(
+        e.eng.detail("q", 1).unwrap().ticket.state,
+        TicketState::InProgress
+    );
+    assert_eq!(alerts(&e).len(), 1);
+}
+
+/// The board hears of a low disk even when a schedule saw it first.
+#[test]
+fn low_seen_first_by_a_schedule_still_tells_the_board() {
+    let Some(e) = env(json!({})) else {
+        return;
+    };
+    e.eng.create(P, nt("parked", true)).unwrap();
+    e.eng.idle();
+    e.host.set_free_gb(5);
+    assert!(e.eng.disk_low(P));
+    let before = board_changes(&e);
+    e.eng.disk_tick();
+    assert_eq!(board_changes(&e), before + 1);
+}
+
 fn count(e: &Env, f: impl Fn(&HostCall) -> bool) -> usize {
     e.host.calls().iter().filter(|c| f(c)).count()
 }
@@ -359,6 +403,55 @@ fn npm_out_of_space_below_the_stop_level_is_a_wait() {
     assert_eq!(counters(&e), (0, 0));
 }
 
+/// Writes the gate file when dropped.
+struct OpenOnDrop<'a>(&'a Path);
+
+impl Drop for OpenOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.0, "");
+    }
+}
+
+/// A check waiting for disk space sees the space back before the tick. A
+/// ticket held in Backlog still starts at the tick, while those checks run.
+#[test]
+fn a_waiting_check_seeing_space_first_does_not_hold_the_backlog() {
+    let d = tempfile::tempdir().unwrap();
+    let gate = d.path().join("gate");
+    let cmd = format!("while [ ! -f '{}' ]; do sleep 0.05; done", gate.display());
+    let Some(e) = env(json!({ "check_command": cmd, "max_concurrent": 2 })) else {
+        return;
+    };
+    // Dropped before `e`: a failing assert still lets the check end.
+    let _open = OpenOnDrop(&gate);
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    e.host.set_free_gb(5);
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("checks wait for disk", || {
+        checks_state(&e) == Some(ChecksState::Disk)
+    });
+    e.eng.create(P, nt("held", false)).unwrap();
+    e.eng.disk_tick();
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    e.host.set_free_gb(30);
+    wait_until("the check sees the space", || {
+        checks_state(&e) == Some(ChecksState::Running)
+    });
+    e.eng.disk_tick();
+    wait_until("the held ticket starts", || {
+        state(&e, 2).state == TicketState::InProgress
+    });
+    assert_eq!(
+        checks_state(&e),
+        Some(ChecksState::Running),
+        "checks still on"
+    );
+    std::fs::write(&gate, "").unwrap();
+    wait_until("review", || state(&e, 1).state == TicketState::Review);
+    e.eng.idle();
+}
+
 #[test]
 fn no_space_in_the_output_with_room_free_is_a_failure() {
     let Some(e) = submitted("echo 'write: No space left on device'; exit 1", false) else {
@@ -472,6 +565,21 @@ fn a_full_disk_in_npm_words_is_a_full_disk_too() {
     assert_eq!(state(&e, 2).state, TicketState::Backlog, "the second waits");
     assert_eq!(runs(&d.path().join("log")), 1);
     assert!(e.eng.disk_low_now(P));
+}
+
+/// Linux says ENOSPC when it runs out of file watchers: that is a failed
+/// start, not a full disk.
+#[test]
+fn out_of_file_watchers_is_not_a_full_disk() {
+    let Some((e, _d)) = full_disk_start_saying(
+        "Error: ENOSPC: System limit for number of file watchers reached, watch",
+    ) else {
+        return;
+    };
+    let r = state(&e, 1).blocked_reason.unwrap();
+    assert!(r.starts_with("start:"), "{r}");
+    assert!(!e.eng.disk_low_now(P));
+    assert!(alerts(&e).is_empty());
 }
 
 #[test]
