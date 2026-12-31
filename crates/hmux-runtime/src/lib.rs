@@ -58,6 +58,8 @@ pub mod subagents_runtime;
 pub mod tab_mcp;
 pub mod teams_runtime;
 pub mod term_ops;
+#[cfg(test)]
+mod test_tmux;
 pub mod tickets;
 pub mod tmux_recovery;
 pub mod usage_history;
