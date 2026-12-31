@@ -339,6 +339,35 @@ describe('RoutingTransport', () => {
     expect(local.calls.at(-1)![0]).toBe('acp_remove_subagent');
   });
 
+  describe('linked terminals', () => {
+    const use = (termId: string) => ({ termId, by: 'agent', agentId: 'a', name: 'n', secret: false });
+    const ids = (l: unknown) => (l as { termId: string }[]).map((u) => u.termId);
+
+    it('a command goes to the machine that has the terminal', async () => {
+      const { local, box, r } = setup();
+      await r.call('get_state');
+      await r.call('take_over_terminal', { terminalId: 'ar' });
+      expect(box.calls.at(-1)).toEqual(['take_over_terminal', { terminalId: 'ar' }]);
+      await r.call('take_over_terminal', { terminalId: 'al' });
+      expect(local.calls.at(-1)).toEqual(['take_over_terminal', { terminalId: 'al' }]);
+    });
+
+    it('terminal_uses is the union, also in the event, and goes with a remote', async () => {
+      const { local, box, r } = setup();
+      local.results.set('terminal_uses', [use('al')]);
+      box.results.set('terminal_uses', [use('ar')]);
+      expect(ids(await r.call('terminal_uses'))).toEqual(['al', 'ar']);
+      const cb = vi.fn();
+      await r.on('terminals-changed', cb);
+      local.emit('terminals-changed', [use('al2')]);
+      expect(ids(cb.mock.calls.at(-1)![0])).toEqual(['al2', 'ar']);
+      expect(() => box.emit('terminals-changed', { no: 'list' })).not.toThrow();
+      expect(ids(cb.mock.calls.at(-1)![0])).toEqual(['al2', 'ar']);
+      r.removeRemote('box');
+      expect(ids(cb.mock.calls.at(-1)![0])).toEqual(['al2']);
+    });
+  });
+
   describe('board confirms', () => {
     const confirm = (id: number, agentId: string) => ({ id, agentId, workspaceId: 'w', ticketId: 1, ticketTitle: 't', action: 'move', expiresMs: 1 });
 
