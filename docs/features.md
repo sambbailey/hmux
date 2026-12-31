@@ -99,7 +99,7 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 - **Plan with Claude:** plan a ticket in a chat, with steps, a design and mocks, then approve the plan.
 - Attach screenshots, and set "Done when".
 - An optional setup command runs for a new worktree.
-- An optional check command must pass before review. Failures go back to the agent, up to a retry limit.
+- An optional check command and an optional reviewer start together on submit, and both must pass before a merge. Failed checks stop the review and go back to the agent, up to a retry limit; a reviewer's send-back stops the checks.
 - Review shows the diff, commits, checks and the agent's summary. **Approve & merge** or **Send back** with notes.
 - What you approve is what lands: a commit added later is not merged until it is checked and approved again.
 - Merges are local: merge commit, squash or fast-forward only.
