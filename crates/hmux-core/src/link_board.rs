@@ -13,6 +13,13 @@ pub const READY: &str = r#"{"linkBoard":1}"#;
 /// Stands for the calling chat, which has no tab on that machine.
 pub const LINKED_CHAT: &str = "linked-mac";
 
+/// The tools a Mac's hmux itself calls, for `ask_agent` and `@`: whom a name
+/// means, a question, its answer, and an agent's chat.
+pub const WHO_TOOL: &str = "agent_who";
+pub const TELL_TOOL: &str = "agent_tell";
+pub const WAIT_TOOL: &str = "agent_wait";
+pub const CHAT_TOOL: &str = "agent_chat";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Call {
     /// The workspace's id on the machine.

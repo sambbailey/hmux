@@ -417,14 +417,18 @@ fn ask_agent_tool(chat: bool) -> Value {
             "The mentioned agent's name or id.",
         )
     };
-    json!({
+    let mut tool = json!({
         "name": "ask_agent",
         "description": description,
         "inputSchema": {"type": "object", "properties": {
             "agent": {"type": "string", "description": agent},
             "text": {"type": "string", "description": "The question or task, complete on its own."}
         }, "required": ["agent", "text"]}
-    })
+    });
+    if chat {
+        tool["inputSchema"]["properties"]["machine"] = json!({"type": "string", "description": "In a linked workspace, the other machine's name, to message an agent there: one the user mentioned, or by its board's own setting the agent building a ticket of that board. Leave out for this machine."});
+    }
+    tool
 }
 
 fn reply_agent_tool() -> Value {

@@ -31,6 +31,9 @@ export function homeOf(list: Ws[], id: string): string {
   return id;
 }
 
+/** A tab of the pair's other machine, as this one's chat names it. The runtime builds the same name (`named` in `linked_asks.rs`). */
+export const linkedName = (agent: string, machine: string) => `${agent} · ${machine}`;
+
 /** Last seen twins, by their home's id. */
 export type Saved = Record<string, WorkspaceDto>;
 

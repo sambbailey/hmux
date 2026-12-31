@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
 use hmux_core::ids::AgentId;
-use hmux_core::store::{Agent, AskGrant, AskedMidTurn, Store};
+use hmux_core::store::{Agent, AskGrant, AskedMidTurn, LinkedAnswer, Store};
 
 use super::notes::{self, render_note, NoteKind, Origin};
 use super::subagents::CallerRole;
@@ -24,7 +24,7 @@ pub(super) const ASK_GRACE_MS: u64 = 5_000;
 /// A dead tmux server is noticed, and its agents' revival begun, well within this.
 const REVIVAL_STARTS_WITHIN: Duration = Duration::from_secs(10);
 
-fn asks_mut<'a>(store: &'a mut Store, asker: &str) -> Option<&'a mut Vec<AskGrant>> {
+pub(super) fn asks_mut<'a>(store: &'a mut Store, asker: &str) -> Option<&'a mut Vec<AskGrant>> {
     let a = store.agent_mut(&AgentId(asker.to_string()))?;
     Some(&mut a.acp.as_mut()?.asks)
 }
@@ -35,17 +35,95 @@ fn not_a_ticket_agent(who: &str) -> String {
     )
 }
 
-fn save(store: &Store) {
+pub(super) fn save(store: &Store) {
     if let Err(e) = store.save() {
         eventlog::log(format!("store save failed: {e:#}"));
     }
+}
+
+/// A question's number: a time, so that [`AcpRuntime::sweep_asks`] knows its
+/// age; and never one in use.
+pub(super) fn next_question(store: &Store) -> u64 {
+    let last = store
+        .workspaces
+        .iter()
+        .flat_map(|w| &w.agents)
+        .filter_map(|a| a.acp.as_ref())
+        .flat_map(|i| &i.asks)
+        .filter_map(|g| g.waiting)
+        .chain(store.linked_asks.iter().map(|q| q.question))
+        .max()
+        .unwrap_or(0);
+    now_ms().max(last + 1)
+}
+
+/// Whether `g` has a message left; `covered`: the board setting allows it too.
+fn may_send(g: &AskGrant, covered: bool) -> bool {
+    g.left > 0 || covered && g.asked < ASKS_PER_MENTION
+}
+
+/// Why `grant` can't be used now, if it can't.
+pub(super) fn refusal(grant: &AskGrant, name: &str, covered: bool) -> Option<String> {
+    if grant.waiting.is_some() {
+        return Some(format!(
+            "Agent \"{name}\" has not answered your last message yet. You will be told when it does."
+        ));
+    }
+    if may_send(grant, covered) {
+        return None;
+    }
+    Some(if covered {
+        format!(
+            "You have sent \"{name}\" {ASKS_PER_MENTION} messages since the user last wrote here. Tell the user where things stand; you can message it again after they write."
+        )
+    } else if grant.by_setting {
+        not_a_ticket_agent(name)
+    } else {
+        format!(
+            "You have used the {ASKS_PER_MENTION} messages this mention allowed. Tell the user where things stand; they can mention \"{name}\" again for more."
+        )
+    })
+}
+
+/// What Claude is told of a sent message. The chat reads the name back:
+/// `agentAsked` in `transcript-view.ts`.
+pub(super) fn sent_text(name: &str, usage: &str, left: u8, covered: bool) -> String {
+    let left = match left {
+        1 => "1 message".to_string(),
+        n => format!("{n} messages"),
+    };
+    let until = if covered {
+        "until the user writes again"
+    } else {
+        "for this mention"
+    };
+    format!(
+        "Sent to \"{name}\". You will be told when it answers; don't wait or check. {usage} {left} left {until}."
+    )
+}
+
+pub(super) fn fits(text: &str) -> Result<(), String> {
+    if text.chars().count() > notes::CLIP {
+        return Err(format!(
+            "Not sent: a message can be {} characters at most. Point to files instead of pasting them.",
+            notes::CLIP
+        ));
+    }
+    Ok(())
+}
+
+/// A message taken from a grant, not yet sent.
+pub(super) struct Reserved {
+    pub n: u64,
+    took: u8,
+    pub left: u8,
 }
 
 impl AcpRuntime {
     /// A chat the owner talks in, a ticket's planning chat included: no terminal,
     /// subagent, or ticket reviewer or merger.
     /// Not a Local one: asking it would carry a private chat to Anthropic.
-    fn can_be_asked(&self, a: &Agent) -> bool {
+    pub(super) fn can_be_asked(&self, a: &Agent) -> bool {
         a.acp
             .as_ref()
             .is_some_and(|i| i.agent != "local" && i.parent_id.is_none() && i.review_of.is_none())
@@ -55,7 +133,7 @@ impl AcpRuntime {
     }
 
     /// One that may ask others too: a planner has only its plan tools.
-    fn is_plain_chat(&self, a: &Agent) -> bool {
+    pub(super) fn is_plain_chat(&self, a: &Agent) -> bool {
         self.can_be_asked(a)
             && a.acp.as_ref().is_some_and(|i| i.plan_of.is_none())
             && !self
@@ -88,7 +166,7 @@ impl AcpRuntime {
             .filter(|a| a.workspace_id == me.workspace_id && self.can_be_asked(a))
             .map(|a| (a.id.0, a.name))
             .collect();
-        self.add_asks(asker, named);
+        self.add_asks(asker, named, None);
     }
 
     /// hmux lets `asker` (the merger) message `targets`, as if the owner had
@@ -103,7 +181,7 @@ impl AcpRuntime {
                 .map(|a| (a.id.0.clone(), a.name.clone()))
                 .collect()
         };
-        self.add_asks(asker, named);
+        self.add_asks(asker, named, None);
     }
 
     /// Tell `agent_id` `note` with its next message.
@@ -111,7 +189,8 @@ impl AcpRuntime {
         self.with_info(agent_id, |i| i.pending_notes.push(note));
     }
 
-    fn add_asks(&self, asker: &str, named: Vec<(String, String)>) {
+    /// `linked`: the remote they are on, when it is not this machine.
+    pub(super) fn add_asks(&self, asker: &str, named: Vec<(String, String)>, linked: Option<&str>) {
         if named.is_empty() {
             return;
         }
@@ -123,7 +202,11 @@ impl AcpRuntime {
             return;
         };
         for (id, name) in named {
-            match info.asks.iter_mut().find(|g| g.agent == id) {
+            match info
+                .asks
+                .iter_mut()
+                .find(|g| g.agent == id && g.linked.as_deref() == linked)
+            {
                 Some(g) => {
                     g.left = ASKS_PER_MENTION;
                     g.name = name;
@@ -139,6 +222,7 @@ impl AcpRuntime {
                     asked: 0,
                     by_setting: false,
                     waiting: None,
+                    linked: linked.map(String::from),
                 }),
             }
         }
@@ -197,7 +281,7 @@ impl AcpRuntime {
     /// Whether `me` is a chat the board setting can cover: a Claude tab's lead,
     /// a plain chat, never one that worked a ticket or checks a plan.
     /// Asks the ticket engine: never call it under the store lock.
-    fn may_use_setting(&self, me: &Agent) -> bool {
+    pub(super) fn may_use_setting(&self, me: &Agent) -> bool {
         me.acp.as_ref().is_some_and(|i| i.is_claude())
             && self.caller_role(&me.id.0) == Some(CallerRole::Lead)
             && self.is_plain_chat(me)
@@ -249,7 +333,8 @@ impl AcpRuntime {
         let may_use = self.may_use_setting(&me);
         let on = may_use && self.setting_on(&me);
         // An entry the setting made does not count while it is off.
-        asks.retain(|g| !g.by_setting || on);
+        // The other machine's own setting is asked when it is messaged.
+        asks.retain(|g| !g.by_setting || on || g.linked.is_some());
         if let Some(g) = asks.iter().find(|g| g.agent == who) {
             return Ok(g.clone());
         }
@@ -268,6 +353,7 @@ impl AcpRuntime {
                     asked: 0,
                     by_setting: true,
                     waiting: None,
+                    linked: None,
                 })
         };
         let ticket = if on {
@@ -340,13 +426,11 @@ impl AcpRuntime {
     /// `asker` messages the mentioned agent `who`. The result, or why nothing
     /// was sent, is told to Claude as it is.
     pub fn ask_agent(&self, asker: &str, who: &str, text: &str) -> Result<String, String> {
-        if text.chars().count() > notes::CLIP {
-            return Err(format!(
-                "Not sent: a message can be {} characters at most. Point to files instead of pasting them.",
-                notes::CLIP
-            ));
-        }
+        fits(text)?;
         let grant = self.resolve_ask(asker, who)?;
+        if grant.linked.is_some() {
+            return self.ask_linked(asker, &grant.agent, None, text);
+        }
         let to = grant.agent.as_str();
         let (me, target) = {
             let store = lock(&self.0.core.store);
@@ -359,29 +443,35 @@ impl AcpRuntime {
             return Err(format!("Agent \"{}\" can't be messaged.", target.name));
         }
         let covered = self.setting_covers(&me, &target);
-        let may_send = move |g: &AskGrant| g.left > 0 || covered && g.asked < ASKS_PER_MENTION;
         let (from, name) = (me.name, target.name);
         // Another Mac's account pays for a `run_on` tab: this machine's says nothing of it.
         let elsewhere = target.acp.as_ref().is_some_and(|i| i.run_on.is_some());
         let agent = target.acp.map(|i| i.agent).unwrap_or_default();
-        if grant.waiting.is_some() {
-            return Err(format!(
-                "Agent \"{name}\" has not answered your last message yet. You will be told when it does."
-            ));
+        if let Some(why) = refusal(&grant, &name, covered) {
+            return Err(why);
         }
-        if !may_send(&grant) {
-            if covered {
-                return Err(format!(
-                    "You have sent \"{name}\" {ASKS_PER_MENTION} messages since the user last wrote here. Tell the user where things stand; you can message it again after they write."
-                ));
-            }
-            if grant.by_setting {
-                return Err(not_a_ticket_agent(&name));
-            }
-            return Err(format!(
-                "You have used the {ASKS_PER_MENTION} messages this mention allowed. Tell the user where things stand; they can mention \"{name}\" again for more."
-            ));
+        let usage = self.usage_for_ask(to, &name, &agent, elsewhere)?;
+        let sent = self.reserve(asker, &grant, covered)?;
+        let note = render_note(&NoteKind::AgentAsked {
+            from,
+            text: text.to_string(),
+        });
+        if let Err(e) = self.prompt_from(to, &note, &[], Origin::Agent(sent.n)) {
+            self.unreserve(asker, &sent);
+            return Err(format!("Not sent to \"{name}\": {e}"));
         }
+        eventlog::log(format!("acp {asker} asked {to}"));
+        Ok(sent_text(&name, &usage, sent.left, covered))
+    }
+
+    /// Whether `to` can take a question now: what its account has left, or why not.
+    pub(super) fn usage_for_ask(
+        &self,
+        to: &str,
+        name: &str,
+        agent: &str,
+        elsewhere: bool,
+    ) -> Result<String, String> {
         if self.0.core.holds_agent(to) || self.tabs().get(to).is_some_and(|t| t.owner_stopped) {
             return Err(format!(
                 "The user stopped agent \"{name}\". Ask them to start it again first."
@@ -390,99 +480,82 @@ impl AcpRuntime {
         let usage = if elsewhere {
             AskUsage::Unknown
         } else {
-            ask_usage::check(&self.0.core, &agent, now_ms())
+            ask_usage::check(&self.0.core, agent, now_ms())
         };
-        let usage = match usage {
-            AskUsage::Ok(s) => format!("{s}."),
-            AskUsage::Unknown => "Its usage is unknown.".to_string(),
-            AskUsage::Stop(why) => {
-                return Err(format!(
-                    "Not sent: {why}. Tell the user; they can still write to \"{name}\" themselves."
-                ))
-            }
-        };
-        // Saved before it goes out, so an answer always finds who asked.
-        let (n, took, left) = {
-            let mut store = lock(&self.0.core.store);
-            let last = store
-                .workspaces
-                .iter()
-                .flat_map(|w| &w.agents)
-                .filter_map(|a| a.acp.as_ref())
-                .flat_map(|i| &i.asks)
-                .filter_map(|g| g.waiting)
-                .max()
-                .unwrap_or(0);
-            // A time, so that [`Self::sweep_asks`] knows its age; and never one in use.
-            let n = now_ms().max(last + 1);
-            let asks = asks_mut(&mut store, asker).ok_or("This tab is gone.")?;
-            // The setting's first message to it: saved with the message it takes.
-            if grant.by_setting && !asks.iter().any(|g| g.agent == to) {
-                asks.push(grant.clone());
-            }
-            let g = asks
-                .iter_mut()
-                .find(|g| g.agent == to)
-                .filter(|g| g.waiting.is_none() && may_send(g))
-                .ok_or("Another message to it is already on its way.")?;
-            let took = u8::from(g.left > 0);
-            g.left -= took;
-            g.asked = g.asked.saturating_add(1);
-            g.waiting = Some(n);
-            let by_setting = if covered {
-                ASKS_PER_MENTION.saturating_sub(g.asked)
-            } else {
-                0
-            };
-            let left = g.left.max(by_setting);
-            save(&store);
-            (n, took, left)
-        };
-        let note = render_note(&NoteKind::AgentAsked {
-            from,
-            text: text.to_string(),
-        });
-        if let Err(e) = self.prompt_from(to, &note, &[], Origin::Agent(n)) {
-            let mut store = lock(&self.0.core.store);
-            if let Some(g) = asks_mut(&mut store, asker)
-                .and_then(|l| l.iter_mut().find(|g| g.waiting == Some(n)))
-            {
-                g.left += took;
-                g.asked = g.asked.saturating_sub(1);
-                g.waiting = None;
-            }
-            save(&store);
-            return Err(format!("Not sent to \"{name}\": {e}"));
+        match usage {
+            AskUsage::Ok(s) => Ok(format!("{s}.")),
+            AskUsage::Unknown => Ok("Its usage is unknown.".to_string()),
+            AskUsage::Stop(why) => Err(format!(
+                "Not sent: {why}. Tell the user; they can still write to \"{name}\" themselves."
+            )),
         }
-        eventlog::log(format!("acp {asker} asked {to}"));
-        let left = match left {
-            1 => "1 message".to_string(),
-            n => format!("{n} messages"),
-        };
-        let until = if covered {
-            "until the user writes again"
+    }
+
+    /// Take a message from `grant`. Saved before it goes out, so an answer
+    /// always finds who asked.
+    pub(super) fn reserve(
+        &self,
+        asker: &str,
+        grant: &AskGrant,
+        covered: bool,
+    ) -> Result<Reserved, String> {
+        let mut store = lock(&self.0.core.store);
+        let n = next_question(&store);
+        let same = |g: &AskGrant| g.agent == grant.agent && g.linked == grant.linked;
+        let asks = asks_mut(&mut store, asker).ok_or("This tab is gone.")?;
+        // The setting's first message to it: saved with the message it takes.
+        if grant.by_setting && !asks.iter().any(same) {
+            asks.push(grant.clone());
+        }
+        let g = asks
+            .iter_mut()
+            .find(|g| same(g))
+            .filter(|g| g.waiting.is_none() && may_send(g, covered))
+            .ok_or("Another message to it is already on its way.")?;
+        let took = u8::from(g.left > 0);
+        g.left -= took;
+        g.asked = g.asked.saturating_add(1);
+        g.waiting = Some(n);
+        let by_setting = if covered {
+            ASKS_PER_MENTION.saturating_sub(g.asked)
         } else {
-            "for this mention"
+            0
         };
-        Ok(format!(
-            "Sent to \"{name}\". You will be told when it answers; don't wait or check. {usage} {left} left {until}."
-        ))
+        let left = g.left.max(by_setting);
+        save(&store);
+        Ok(Reserved { n, took, left })
+    }
+
+    /// It was not sent: the message is given back.
+    pub(super) fn unreserve(&self, asker: &str, sent: &Reserved) {
+        let mut store = lock(&self.0.core.store);
+        if let Some(g) = asks_mut(&mut store, asker)
+            .and_then(|l| l.iter_mut().find(|g| g.waiting == Some(sent.n)))
+        {
+            g.left += sent.took;
+            g.asked = g.asked.saturating_sub(1);
+            g.waiting = None;
+        }
+        save(&store);
     }
 
     /// The tab `question` of `target`'s is still open for: its asker's name.
     pub(super) fn open_ask(&self, target: &str, question: u64) -> Option<String> {
-        lock(&self.0.core.store)
-            .workspaces
-            .iter()
-            .flat_map(|w| &w.agents)
-            .find(|a| {
-                a.acp.as_ref().is_some_and(|i| {
-                    i.asks
-                        .iter()
-                        .any(|g| g.agent == target && g.waiting == Some(question))
-                })
+        let store = lock(&self.0.core.store);
+        let here = store.workspaces.iter().flat_map(|w| &w.agents).find(|a| {
+            a.acp.as_ref().is_some_and(|i| {
+                i.asks
+                    .iter()
+                    .any(|g| g.agent == target && g.linked.is_none() && g.waiting == Some(question))
             })
-            .map(|a| a.name.clone())
+        });
+        here.map(|a| a.name.clone()).or_else(|| {
+            store
+                .linked_asks
+                .iter()
+                .find(|q| q.agent == target && q.question == question && q.answer.is_none())
+                .map(|q| q.from.clone())
+        })
     }
 
     /// Whether another agent's question can join the running turn. Never a
@@ -638,6 +711,19 @@ impl AcpRuntime {
                 i.pending_wakes.push(render_note(&note));
                 Some(a.id.0.clone())
             });
+        if asker.is_none() {
+            // A linked Mac's: kept for it to fetch.
+            let asked = store
+                .linked_asks
+                .iter_mut()
+                .find(|q| q.question == n && q.answer.is_none());
+            if let Some(q) = asked {
+                q.answer = Some(LinkedAnswer {
+                    text: text.chars().take(notes::CLIP).collect(),
+                    failed,
+                });
+            }
+        }
         save(&store);
         drop(store);
         if let Some(asker) = asker {
@@ -649,14 +735,24 @@ impl AcpRuntime {
     /// or their tab stopped, crashed, was closed or was lost in a restart.
     pub(super) fn sweep_asks(&self, grace_ms: u64) {
         let old = now_ms().saturating_sub(grace_ms);
-        let open: Vec<(String, u64)> = lock(&self.0.core.store)
-            .workspaces
-            .iter()
-            .flat_map(|w| &w.agents)
-            .filter_map(|a| a.acp.as_ref())
-            .flat_map(|i| &i.asks)
-            .filter_map(|g| Some((g.agent.clone(), g.waiting.filter(|n| *n <= old)?)))
-            .collect();
+        let open: Vec<(String, u64)> = {
+            let store = lock(&self.0.core.store);
+            let here = store
+                .workspaces
+                .iter()
+                .flat_map(|w| &w.agents)
+                .filter_map(|a| a.acp.as_ref())
+                .flat_map(|i| &i.asks)
+                // One on the other machine is that machine's to report.
+                .filter(|g| g.linked.is_none())
+                .filter_map(|g| Some((g.agent.clone(), g.waiting?)));
+            let linked = store
+                .linked_asks
+                .iter()
+                .filter(|q| q.answer.is_none())
+                .map(|q| (q.agent.clone(), q.question));
+            here.chain(linked).filter(|(_, n)| *n <= old).collect()
+        };
         if open.is_empty() || self.0.core.recovering() {
             return;
         }
