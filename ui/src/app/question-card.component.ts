@@ -33,8 +33,11 @@ const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 
               <button type="button" role="tab" class="q-tab" [class.done]="form.answered(g)" [attr.aria-selected]="i === step()" (click)="step.set(i)">{{ g[0].title || 'Question ' + (i + 1) }}</button>
             }
           </div>
-        } @else {
+        } @else if (!mock()) {
           <span class="q-status">Waiting for input</span>
+        }
+        @if (mock()) {
+          <button type="button" class="hmx-tb strong q-mock" (click)="openMock.emit()">Open mock</button>
         }
         <button type="button" class="q-toggle" [attr.aria-expanded]="!collapsed()" [attr.aria-label]="collapsed() ? 'Expand question' : 'Collapse question'" [title]="collapsed() ? 'Expand question' : 'Collapse question'" (click)="collapsed.set(!collapsed())">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="collapsed() ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'" /></svg>
@@ -120,7 +123,8 @@ const isOther = (f: QuestionField): boolean => f.kind === 'text' && f.title === 
     .q-icon { flex: none; width: 13px; height: 13px; fill: none; stroke: var(--accent); stroke-width: 1.3; stroke-linecap: round; }
     .q-head-title { color: var(--text); font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; }
     .q-status { margin-left: auto; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
-    .q-tabs + .q-toggle, .q-status + .q-toggle { margin-left: 0; }
+    .q-mock { margin-left: auto; }
+    .q-tabs + .q-mock, .q-tabs + .q-toggle, .q-status + .q-toggle, .q-mock + .q-toggle { margin-left: 0; }
     .q-toggle {
       flex: none; display: grid; place-content: center; width: 22px; height: 22px; padding: 0; border: none; border-radius: 5px;
       background: transparent; color: var(--text-2); cursor: default;
@@ -204,6 +208,10 @@ export class QuestionCardComponent {
   readonly answer = output<QuestionContent>();
   /** Skip: decline the question. */
   readonly skip = output<void>();
+  /** The ticket this question is about has a saved mock: the header offers Open mock. */
+  readonly mock = input(false);
+  /** Open mock: only opens it; the question, its step and picks stay as they are. */
+  readonly openMock = output<void>();
 
   /** Radio groups need a name unique to this card instance. */
   protected readonly uid = `hmx-q${++nextId}-`;

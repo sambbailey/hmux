@@ -17,6 +17,7 @@ const WITHOUT_RUNTIME: &[&str] = &[
     "clipboard_write_text",
     "install_update",
     "open_login_items",
+    "open_mock_html",
     "open_url",
     "preview_alert_sound",
     "qa_result",
@@ -155,6 +156,7 @@ mod tests {
             include_str!("updater.rs"),
             include_str!("remote_cmds.rs"),
             include_str!("voice/mod.rs"),
+            include_str!("ticket_cmds.rs"),
         ]
         .concat();
         for name in WITHOUT_RUNTIME {

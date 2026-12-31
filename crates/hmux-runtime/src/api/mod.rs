@@ -280,6 +280,7 @@ rpc_commands! {
     ticket_ask_picture(TicketFileArgs) => ticket_ask_picture;
     ticket_file_path(TicketFileArgs) => ticket_file_path;
     ticket_mock_path(TicketMockArgs) => ticket_mock_path;
+    ticket_mock_html(TicketMockArgs) => ticket_mock_html;
     ticket_plan_change_approve(TicketArgs) => ticket_plan_change_approve;
     ticket_resume(TicketResumeArgs) => ticket_resume;
     ticket_send_back(TicketSendBackArgs) => ticket_send_back;

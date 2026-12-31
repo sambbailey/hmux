@@ -26,6 +26,7 @@ import type {
   TermUse,
   MergeViewDto, StopDto,
   AboutYouDto,
+  OpenAskDto,
   SavedServer,
   ServerDto,
   ServerInput,
@@ -2145,7 +2146,16 @@ export class MockHmuxApi implements Api {
     this.boardChanged(workspaceId);
   }
   async ticketAnswer(_w: string, _id: number, _text: string): Promise<void> {}
-  async ticketOpenAsk(_agentId: string): Promise<null> {
+  /** The planner of a ticket that is asking has one question, so its card shows Open mock. */
+  async ticketOpenAsk(agentId: string): Promise<OpenAskDto | null> {
+    for (const [key, a] of this.planners) {
+      if (a !== agentId) continue;
+      const [ws, id] = [key.slice(0, key.lastIndexOf(':')), Number(key.slice(key.lastIndexOf(':') + 1))];
+      if (this.ticketOf(ws, id).autoPlan !== 'asking') return null;
+      const question = 'Where should the log be kept?';
+      const plan = [{ question, detail: '', choices: [{ name: 'In the workspace (Recommended)', line: 'Beside the commands file' }, { name: 'In hmux’s own folder', line: 'Out of the repo' }] }];
+      return { workspaceId: ws, id, question, detail: null, file: null, approval: false, plan };
+    }
     return null;
   }
   async openTicketMock(_w: string, _id: number): Promise<void> {}
@@ -2245,7 +2255,9 @@ export class MockHmuxApi implements Api {
       { id: 2, ms: Date.now() - 800_000, kind: 'model_started', payload: { model: 'claude-sonnet-5-5', tier: 'base', by: 'planner', reason: 'One settings label, with a clear cause.' } },
       { id: 3, ms: Date.now() - 700_000, kind: 'advisor_escalated', payload: { from: 'claude-sonnet-5-5', to: 'claude-opus-5-5', reason: 'reviewer sent it back' } },
     ];
-    return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events, planAgent: this.planners.get(`${workspaceId}:${id}`) ?? null };
+    const t = this.ticketOf(workspaceId, id);
+    const mockPath = t.autoPlan === 'asking' ? `/mocks/${workspaceId}/T-${id}.html` : null;
+    return { ticket: { ...t, mockPath }, run: null, checks: [], events, planAgent: this.planners.get(`${workspaceId}:${id}`) ?? null };
   }
   async ticketChanges(_w: string, _id: number, _sinceReview: boolean): Promise<FileChangeDto[]> {
     return [];

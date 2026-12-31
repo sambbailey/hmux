@@ -52,6 +52,43 @@ function setup() {
 }
 
 describe('RoutingTransport', () => {
+  it('opens a remote ticket\'s mock on this machine', async () => {
+    const { r, local, box } = setup();
+    await r.call('get_state');
+    local.calls = [];
+    box.calls = [];
+    box.results.set('ticket_mock_html', '<p>x</p>');
+    await r.call('ticket_open_mock', { workspaceId: 'wr', id: 4 });
+    expect(box.calls).toEqual([['ticket_mock_html', { workspaceId: 'wr', id: 4 }]]);
+    expect(local.calls).toEqual([['open_mock_html', { workspaceId: 'wr', id: 4, html: '<p>x</p>' }]]);
+  });
+
+  it('a local ticket\'s mock opens as before', async () => {
+    const { r, local, box } = setup();
+    await r.call('get_state');
+    local.calls = [];
+    box.calls = [];
+    await r.call('ticket_open_mock', { workspaceId: 'wl', id: 4 });
+    expect(local.calls).toEqual([['ticket_open_mock', { workspaceId: 'wl', id: 4 }]]);
+    expect(box.calls).toEqual([]);
+  });
+
+  it('an older remote says to update', async () => {
+    const { r, local, box } = setup();
+    await r.call('get_state');
+    local.calls = [];
+    box.fail = 'no such method: ticket_mock_html';
+    await expect(r.call('ticket_open_mock', { workspaceId: 'wr', id: 4 })).rejects.toThrow('Update hmux on the remote to open its mocks.');
+    expect(local.calls).toEqual([]);
+  });
+
+  it('a remote\'s other errors pass on unchanged', async () => {
+    const { r, box } = setup();
+    await r.call('get_state');
+    box.fail = 'T-4 has no mock';
+    await expect(r.call('ticket_open_mock', { workspaceId: 'wr', id: 4 })).rejects.toBe('T-4 has no mock');
+  });
+
   it('tells a machine when its tab is no longer on screen, or is covered', async () => {
     const { r, local, box } = setup();
     await r.call('get_state');

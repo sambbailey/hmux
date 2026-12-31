@@ -254,6 +254,76 @@ pub async fn ticket_open_mock(app: AppHandle, workspace_id: String, id: u32) -> 
     open_ticket_path(app, "ticket_mock_path", args).await
 }
 
+/// The ticket's saved mock as HTML (asked of a remote's hmux).
+#[tauri::command(async)]
+pub fn ticket_mock_html(app: AppHandle, workspace_id: String, id: u32) -> Result<String, String> {
+    api::ticket_mock_html(&TauriHost(app), api::TicketMockArgs { workspace_id, id })
+}
+
+/// The most of a remote's mock that is written here.
+const MOCK_HTML_LIMIT: usize = 10_000_000;
+
+/// Open a remote ticket's mock: its HTML, which this Mac cannot read from
+/// the remote, goes into a sandboxed copy in the temp folder.
+#[tauri::command]
+pub async fn open_mock_html(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    html: String,
+) -> Result<(), String> {
+    off_main(move || {
+        use tauri_plugin_opener::OpenerExt;
+        if html.len() > MOCK_HTML_LIMIT {
+            return Err("the mock is too large to open".into());
+        }
+        let root = std::env::temp_dir().join("hmux-mocks");
+        let path = write_mock_copy(&root, &workspace_id, id, &html).map_err(|e| e.to_string())?;
+        app.opener()
+            .open_path(path.to_string_lossy(), None::<&str>)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// A page that shows a remote's untrusted `html` in a frame that may run its
+/// scripts but has no origin, no popups, no way to move the top page, and
+/// (the policy is inherited) no network or local files.
+fn sandboxed(html: &str) -> String {
+    let doc = html.replace('&', "&amp;").replace('"', "&quot;");
+    format!(
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:\">\n\
+         <title>Mock</title>\n\
+         <style>html,body{{margin:0;height:100%}}iframe{{display:block;width:100%;height:100%;border:0}}</style>\n\
+         </head><body><iframe sandbox=\"allow-scripts\" srcdoc=\"{doc}\"></iframe></body></html>\n"
+    )
+}
+
+/// Write the sandboxed copy as `root/<workspace>-T-<id>.html`, replacing an
+/// earlier one. The workspace part keeps only `[A-Za-z0-9_-]`.
+fn write_mock_copy(
+    root: &std::path::Path,
+    workspace_id: &str,
+    id: u32,
+    html: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let ws: String = workspace_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    std::fs::create_dir_all(root)?;
+    let path = root.join(format!("{ws}-T-{id}.html"));
+    std::fs::write(&path, sandboxed(html))?;
+    Ok(path)
+}
+
 async fn open_ticket_path(
     app: AppHandle,
     method: &'static str,
@@ -599,6 +669,37 @@ pub fn board_config_set(
 
 #[cfg(test)]
 mod tests {
+    use super::{sandboxed, write_mock_copy};
+
+    #[test]
+    fn a_remote_mock_cannot_leave_its_frame() {
+        let out = sandboxed("</iframe><script>x</script>\" onload=\"y & z");
+        assert_eq!(out.matches("<iframe").count(), 1);
+        let sb: Vec<&str> = out.split("sandbox=\"").skip(1).collect();
+        assert_eq!(sb.len(), 1);
+        assert!(sb[0].starts_with("allow-scripts\""));
+        let csp = out.find("Content-Security-Policy").unwrap();
+        assert!(out.contains("content=\"default-src 'none';"));
+        assert!(csp < out.find("<iframe").unwrap());
+        assert!(!out.contains("\" onload="));
+        assert!(out.contains("&quot; onload=&quot;y &amp; z"));
+        assert!(!out.contains("allow-same-origin"));
+    }
+
+    #[test]
+    fn a_mock_copy_stays_in_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("hmux-mocks");
+        let a = write_mock_copy(&root, "../../a/b", 3, "one").unwrap();
+        assert_eq!(a.parent().unwrap(), root);
+        assert_eq!(a.file_name().unwrap(), "______a_b-T-3.html");
+        let b = write_mock_copy(&root, "../../a/b", 3, "two").unwrap();
+        assert_eq!(a, b);
+        let text = std::fs::read_to_string(&b).unwrap();
+        assert!(text.contains("srcdoc=\"two\""));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    }
+
     /// A sync Tauri command runs on the main thread, and these do git (numstat,
     /// diffs, worktree removal, branch facts): all of them must be `(async)`.
     #[test]
