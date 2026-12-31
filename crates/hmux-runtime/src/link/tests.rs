@@ -370,6 +370,28 @@ fn unlinking_drops_only_the_private_refs() {
 }
 
 #[test]
+fn unlinking_remembers_the_remote_until_its_moves_are_finished() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    remove(&mac, &mac.ws).unwrap();
+    let unlinked = || {
+        lock(&mac.state().store)
+            .workspace(&WorkspaceId(mac.ws.clone()))
+            .unwrap()
+            .unlinked
+            .clone()
+    };
+    assert_eq!(link_of(&mac, &mac.ws), None);
+    let left = unlinked();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].remote_id, "devbox");
+    assert_eq!(left[0].remote_workspace_id, "w-box");
+    forget(&mac, &mac.ws, "devbox", "w-box").unwrap();
+    assert!(unlinked().is_empty());
+    forget(&mac, &mac.ws, "devbox", "w-box").unwrap();
+}
+
+#[test]
 fn sent_commits_cannot_be_undone_or_amended() {
     let t = twin();
     let (mac, _) = linked(&t);

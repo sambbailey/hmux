@@ -139,6 +139,9 @@ pub struct WorkspaceDto {
     /// The remote this workspace brings work in from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<hmux_core::store::WorkspaceLink>,
+    /// Remotes unlinked while a ticket move may be cut off there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unlinked: Vec<hmux_core::store::UnlinkedPair>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -317,6 +320,7 @@ impl WorkspaceDto {
             sims: w.sims.clone(),
             sim_choice: w.sim_choice.clone(),
             link: w.link.clone(),
+            unlinked: w.unlinked.clone(),
             id: w.id.0.clone(),
             name: w.name.clone(),
             path: w.path.to_string_lossy().into_owned(),

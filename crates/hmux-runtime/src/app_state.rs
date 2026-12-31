@@ -1012,6 +1012,25 @@ impl CoreState {
         Ok(())
     }
 
+    /// Forget an unlinked pair (see [`Store::forget_unlinked`]), persist and
+    /// emit `workspaces-changed`.
+    pub fn forget_unlinked(
+        &self,
+        workspace_id: &str,
+        remote_id: &str,
+        remote_workspace_id: &str,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
+        {
+            let mut store = lock(&self.store);
+            let id = WorkspaceId(workspace_id.to_string());
+            store.forget_unlinked(&id, remote_id, remote_workspace_id)?;
+            store.save()?;
+        }
+        sink.workspaces_changed();
+        Ok(())
+    }
+
     /// Reorder to `ids` (a permutation of all workspace ids), persist and
     /// emit `workspaces-changed`.
     pub fn reorder_workspaces(
