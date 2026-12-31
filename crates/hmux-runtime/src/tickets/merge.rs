@@ -22,6 +22,7 @@ use super::effects::vars;
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git::{self, CatchUp, MergeError, WorktreeMerge};
 use super::machine::{ConflictWith, Input, SUB_MERGING};
+use super::merge_turn;
 use super::prompt;
 use super::proof_agent::ReplayAfter;
 use super::stops::StopKind;
@@ -46,8 +47,8 @@ pub(super) struct BranchFacts {
     pub diff: Option<(u32, u32, u32)>,
 }
 
-/// How many times a merge catches up with a base that keeps moving before
-/// it gives up.
+/// How many times a merge catches up with a base that keeps moving before it
+/// gives up, or, unattended, takes right of way (see `merge_turn`).
 const CATCH_UP_TRIES: u32 = 3;
 
 /// The repo's own answer to whether a moved base needs the checks again,
@@ -256,7 +257,10 @@ impl TicketEngine {
         // waiting on the base checkout loops over it again and again.
         let mut noted = None;
         let mut locks = LockWait::default();
-        while catch_ups < CATCH_UP_TRIES {
+        // Given up by every way out, and while waiting on the owner's checkout
+        // or a lock file, so a place never holds up others for good.
+        let mut turn: Option<merge_turn::Turn> = None;
+        loop {
             let attempt = pass;
             pass += 1;
             let merged_now = match self.catch_up(project, id, &run, &repo, &base, &cfg)? {
@@ -264,6 +268,7 @@ impl TicketEngine {
                 CatchUpStep::Merged => true,
                 CatchUpStep::Stopped => return Ok(()),
                 CatchUpStep::Waiting(error) => {
+                    turn = None;
                     self.apply(
                         project,
                         id,
@@ -281,6 +286,7 @@ impl TicketEngine {
                     // Nothing was checked: this pass does not count.
                     pass = attempt;
                     let at = LockedAt::CatchUp;
+                    turn = None;
                     if !self.wait_on_lock(&ticket, &run, &lock, at, &mut locks, my_approve)? {
                         return Ok(());
                     }
@@ -357,6 +363,21 @@ impl TicketEngine {
                     ReplayAfter::Stopped => return Ok(()),
                 }
             }
+            // Another merge has right of way: hold back, unless the owner
+            // approved this one. The ticket goes on showing "merging".
+            let mut waited = false;
+            while merge_turn::others_first(&repo, &base, project, id)
+                && !self.owner_approved(project, id)?
+            {
+                std::thread::sleep(DIRTY_WAIT);
+                waited = true;
+                if !self.still_merging(project, id, run.id, my_approve)? {
+                    return Ok(());
+                }
+            }
+            if waited {
+                continue; // catch up with what landed meanwhile
+            }
             // One merge at a time per repo. Catch-up and checks ran outside the
             // lock, so the base may have moved since: look again before merging.
             let repo_guard = repo_lock(&repo);
@@ -370,6 +391,21 @@ impl TicketEngine {
             let base_tip = git::rev(&repo, &format!("refs/heads/{base}"))?;
             if !git::contains(&repo, &tip, &base_tip) {
                 catch_ups += 1;
+                drop(_merging);
+                let raced = json!({"base": base, "lost": catch_ups});
+                let now_ms = self.host().now_ms();
+                self.with_db(|db| db.add_event(project, id, "merge_raced", &raced, now_ms))?;
+                if catch_ups >= CATCH_UP_TRIES {
+                    let mut now_cfg = cfg.clone();
+                    now_cfg.take_live_merger(&self.with_db(|db| config::load(db, project))?);
+                    if !now_cfg.resolved().unattended {
+                        break;
+                    }
+                    turn.get_or_insert_with(|| merge_turn::take(&repo, &base, project, id));
+                    if !self.still_merging(project, id, run.id, my_approve)? {
+                        return Ok(());
+                    }
+                }
                 continue; // moved again: catch up again
             }
             let msg = prompt::render(
@@ -406,6 +442,7 @@ impl TicketEngine {
                     drop(_merging);
                     drop(repo_guard);
                     let at = LockedAt::Merge;
+                    turn = None;
                     if !self.wait_on_lock(&ticket, &run, &lock, at, &mut locks, my_approve)? {
                         return Ok(());
                     }
@@ -445,6 +482,7 @@ impl TicketEngine {
                     self.apply(project, id, Input::MergeWaiting { error, alert })?;
                     drop(_merging);
                     drop(repo_guard);
+                    turn = None;
                     if !self.wait_and_resume(project, id, my_approve)? {
                         return Ok(());
                     }
@@ -470,6 +508,17 @@ impl TicketEngine {
             conflict: false,
         };
         self.apply(project, id, gave_up).map(|_| ())
+    }
+
+    /// The ticket still wants this worker's merge.
+    fn still_merging(
+        &self,
+        project: &str,
+        id: u32,
+        run_id: i64,
+        my_approve: Option<i64>,
+    ) -> Result<bool> {
+        Ok(self.at_checks(project, id, run_id) && self.latest_approve(project, id)? == my_approve)
     }
 
     /// Keep a merge a lock file kept out waiting, alerting the owner once when
