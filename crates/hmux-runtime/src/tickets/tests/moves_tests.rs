@@ -605,3 +605,28 @@ fn a_held_copy_the_mac_knows_nothing_about_is_left_alone() {
     );
     assert!(devbox.eng.start_if_free(P, there).is_err());
 }
+
+#[test]
+fn an_unlink_waits_for_a_ticket_being_removed() {
+    let (mac, devbox) = (machine(), machine());
+    let id = mac.add("Ship it", |_| {});
+    let (pkg, _) = carry(&mac, &devbox, id);
+    let ends = crate::tickets::engine::lock(&mac.eng.inner.move_ends);
+    let eng = mac.eng.clone();
+    let key = pkg.key.clone();
+    let remove = std::thread::spawn(move || move_end(&eng, P, &key, MoveEnd::Remove).unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(mac.eng.with_db(|db| db.ticket(P, id)).unwrap().is_some());
+    assert_eq!(held(&mac).len(), 1);
+    drop(ends);
+    let row = remove.join().unwrap();
+    assert_eq!(row.status, "moved");
+    assert!(mac.eng.with_db(|db| db.ticket(P, id)).unwrap().is_none());
+    keep_all(&mac.eng, P).unwrap();
+    let row = mac
+        .eng
+        .with_db(|db| db.move_row(P, &pkg.key, "out"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.status, "moved");
+}
