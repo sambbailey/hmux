@@ -19,12 +19,12 @@ use crate::tickets::trigger::{Schedule, TriggerInput};
 
 use super::NoArgs;
 
-fn engine<H: Host>(host: &H) -> Result<&TicketEngine, String> {
+pub(super) fn engine<H: Host>(host: &H) -> Result<&TicketEngine, String> {
     host.ticket_engine()
         .ok_or_else(|| "the ticket board is not available".to_string())
 }
 
-fn msg(e: anyhow::Error) -> String {
+pub(super) fn msg(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
 
