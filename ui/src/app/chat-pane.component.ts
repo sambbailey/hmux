@@ -235,7 +235,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
                       <textarea #qField class="q-field" rows="1" aria-label="Edit queued message" [value]="editText()" [style.height.px]="editHeight()"
                         (input)="onEditInput($any($event.target))" (keydown)="onEditKey($event)" (blur)="saveEdit()"></textarea>
                     } @else {
-                    <span class="q-text" [title]="queuedText(m)">{{ queuedText(m) }}</span>
+                    <span class="q-text" [title]="queuedText(m)"><hmx-mention-text [text]="queuedLinks(m)" [among]="named()" /></span>
                     @if (m.why) {
                       <span class="q-why" [title]="m.why">{{ m.why }}</span>
                     }
@@ -362,7 +362,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
       flex: 1; min-width: 0; min-height: 0; max-height: 160px; margin: 0; padding: 0; border: 0; outline: 0; resize: none; overflow: hidden; background: transparent;
       color: var(--text); font: inherit; line-height: calc(20px * var(--text-scale, 1));
     }
-    .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .q-text { flex: 1; min-width: 0; line-height: calc(20px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .q-item:hover .q-text { color: var(--text-2); }
     /* Actions show on hover or keyboard focus only. */
     .q-actions { flex: none; display: inline-flex; align-items: center; gap: 2px; opacity: 0; transition: opacity 120ms var(--ease); }
@@ -1201,8 +1201,13 @@ export class ChatPaneComponent implements OnInit, Findable {
   }
 
   protected queuedText(m: AcpQueued): string {
+    return plainMentions(this.queuedLinks(m));
+  }
+
+  /** The same with its mentions still links, for their chips. */
+  protected queuedLinks(m: AcpQueued): string {
     const mentions = unlinked(m.text, m.files).map((f) => `@${this.baseName(f)}`).join(' ');
-    const text = plainMentions(m.text.replace(/<\/?hmux-note>/g, '').trim());
+    const text = m.text.replace(/<\/?hmux-note>/g, '').trim();
     const said = agentNote(text);
     return [said ? `${said.name}: ${said.text}` : text, mentions].filter(Boolean).join(' ');
   }
