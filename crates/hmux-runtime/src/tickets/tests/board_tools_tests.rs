@@ -80,7 +80,7 @@ fn user_ticket(e: &Env, title: &str) -> Ticket {
                 created_by: CreatedBy::User,
                 proposed: false,
                 screenshots: Vec::new(),
-                starts_after: None,
+                starts_after: Vec::new(),
                 kind: crate::tickets::TicketKind::Task,
                 parent_id: None,
             },
@@ -253,7 +253,7 @@ fn parked(e: &Env, title: &str, by: CreatedBy) -> Ticket {
                 created_by: by,
                 proposed: true,
                 screenshots: Vec::new(),
-                starts_after: None,
+                starts_after: Vec::new(),
                 kind: crate::tickets::TicketKind::Task,
                 parent_id: None,
             },
@@ -1072,7 +1072,10 @@ fn deleting_a_link_does_not_start_the_rest_early() {
     e.eng.delete(P, 3).unwrap();
     e.eng.idle();
     assert_eq!(running(&e), [2]);
-    assert_eq!(ticket(&e, 4).unwrap().starts_after, Some(2));
+    assert_eq!(
+        ticket(&e, 4).unwrap().starts_after,
+        [crate::tickets::Wait::Ticket(2)]
+    );
 }
 
 #[test]
@@ -1083,7 +1086,7 @@ fn after_names_what_to_wait_for_and_refuses_bad_references() {
     epic_with_subs(&e, &[json!({}), json!({})]);
     let top = call(&e, "board_create", json!({"title": "Alone"})).unwrap();
     assert!(!top.contains("starts after"), "{top}");
-    assert_eq!(ticket(&e, 4).unwrap().starts_after, None);
+    assert_eq!(ticket(&e, 4).unwrap().starts_after, []);
     let out = call(
         &e,
         "board_create",
@@ -1130,7 +1133,10 @@ fn board_update_sets_and_clears_what_a_ticket_starts_after() {
     assert!(out.contains("Starts after: T-5"), "{out}");
     // Other edits leave the order alone.
     call(&e, "board_update", json!({"id": 4, "title": "A2"})).unwrap();
-    assert_eq!(ticket(&e, 4).unwrap().starts_after, Some(5));
+    assert_eq!(
+        ticket(&e, 4).unwrap().starts_after,
+        [crate::tickets::Wait::Ticket(5)]
+    );
     set(5, "T-6").unwrap();
     set(1, "T-4").unwrap();
     for (id, after, want) in [
@@ -1147,12 +1153,15 @@ fn board_update_sets_and_clears_what_a_ticket_starts_after() {
         let err = set(id, after).unwrap_err();
         assert!(err.contains(want), "{id} after {after}: {err}");
     }
-    assert_eq!(ticket(&e, 4).unwrap().starts_after, Some(5));
+    assert_eq!(
+        ticket(&e, 4).unwrap().starts_after,
+        [crate::tickets::Wait::Ticket(5)]
+    );
     let out = set(4, "none").unwrap();
     assert!(out.contains("waits for no other ticket"), "{out}");
-    assert_eq!(ticket(&e, 4).unwrap().starts_after, None);
+    assert_eq!(ticket(&e, 4).unwrap().starts_after, []);
     set(3, "none").unwrap();
-    assert_eq!(ticket(&e, 3).unwrap().starts_after, None);
+    assert_eq!(ticket(&e, 3).unwrap().starts_after, []);
 }
 
 #[test]
@@ -1190,7 +1199,7 @@ fn a_leads_sub_task_on_a_running_epic_is_not_gated() {
                 created_by: CreatedBy::Chat,
                 proposed: true,
                 screenshots: Vec::new(),
-                starts_after: None,
+                starts_after: Vec::new(),
                 kind: crate::tickets::TicketKind::Epic,
                 parent_id: None,
             },
@@ -1207,7 +1216,7 @@ fn a_leads_sub_task_on_a_running_epic_is_not_gated() {
                 created_by: CreatedBy::Ticket(epic.id),
                 proposed: false,
                 screenshots: Vec::new(),
-                starts_after: None,
+                starts_after: Vec::new(),
                 kind: crate::tickets::TicketKind::Task,
                 parent_id: Some(epic.id),
             },

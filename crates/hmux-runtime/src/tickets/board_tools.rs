@@ -19,7 +19,7 @@ use super::db::Db;
 use super::engine::{StartOutcome, TicketEngine};
 use super::machine::{block_kind, BLOCK_ASK};
 use super::machine::{SUB_CHECKING_AND_REVIEWING, SUB_RUNNING_CHECKS};
-use super::{CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
+use super::{CreatedBy, NewTicket, Ticket, TicketKind, TicketState, Wait};
 use crate::eventlog;
 
 const ID_HELP: &str = "give the ticket number, e.g. 4 or T-4 (a sub-task: T-18.1)";
@@ -121,14 +121,9 @@ impl Order {
     }
 
     /// The `starts_after` of a new ticket under `parent` (None: top level).
-    pub(crate) fn resolve(
-        &self,
-        db: &Db,
-        project: &str,
-        parent: Option<u32>,
-    ) -> Result<Option<u32>> {
+    pub(crate) fn resolve(&self, db: &Db, project: &str, parent: Option<u32>) -> Result<Vec<Wait>> {
         let Some(r) = &self.after else {
-            return Ok(match parent {
+            let sibling = match parent {
                 Some(epic) if !self.parallel => db
                     .children(project, epic)?
                     .into_iter()
@@ -137,7 +132,8 @@ impl Order {
                     .find(|c| !(c.proposed && matches!(c.created_by, CreatedBy::Reviewer(_))))
                     .map(|c| c.id),
                 _ => None,
-            });
+            };
+            return Ok(sibling.map(Wait::Ticket).into_iter().collect());
         };
         let (found, name) = match *r {
             TicketRef::Id(n) => (db.ticket(project, n)?, format!("T-{n}")),
@@ -152,7 +148,7 @@ impl Order {
                 );
             }
         }
-        Ok(Some(found.id))
+        Ok(vec![Wait::Ticket(found.id)])
     }
 
     /// The order an edit asks for: None leaves it alone, an empty string or
@@ -172,12 +168,12 @@ impl Order {
     }
 
     /// `resolve` for a ticket that already exists, which could close a loop.
-    pub(crate) fn resolve_edit(&self, db: &Db, project: &str, id: u32) -> Result<Option<u32>> {
+    pub(crate) fn resolve_edit(&self, db: &Db, project: &str, id: u32) -> Result<Vec<Wait>> {
         let t = db
             .ticket(project, id)?
             .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
         let after = self.resolve(db, project, t.parent_id)?;
-        if let Some(after) = after {
+        for after in after.iter().filter_map(Wait::ticket) {
             refuse_loop(db, project, &t, after)?;
         }
         Ok(after)
@@ -213,7 +209,7 @@ pub(crate) fn refuse_loop(db: &Db, project: &str, t: &Ticket, after: u32) -> Res
                 .into_iter()
                 .flatten()
                 .filter(|w| w.state == TicketState::Backlog)
-                .filter_map(|w| w.starts_after),
+                .flat_map(|w| w.starts_after.iter().filter_map(Wait::ticket)),
         );
         next.extend(all.iter().filter(|c| c.parent_id == Some(id)).map(|c| c.id));
     }
@@ -736,7 +732,7 @@ impl TicketEngine {
                 created_by: CreatedBy::Chat,
                 proposed,
                 screenshots: Vec::new(),
-                starts_after: None,
+                starts_after: Vec::new(),
                 kind,
                 parent_id,
             },
@@ -748,7 +744,7 @@ impl TicketEngine {
 
     /// "T-20.2 starts after T-20.1.", if `t` has something to wait for.
     pub(crate) fn waits_note(&self, project: &str, t: &Ticket) -> Option<String> {
-        let after = t.starts_after?;
+        let after = t.starts_after.iter().find_map(Wait::ticket)?;
         let all = self.tickets(project).ok()?;
         super::is_waiting(t, &all).then(|| {
             format!(

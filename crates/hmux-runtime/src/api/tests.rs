@@ -4679,7 +4679,7 @@ mod waiting_plans {
                         created_by: by,
                         proposed: false,
                         screenshots: Vec::new(),
-                        starts_after: None,
+                        starts_after: Vec::new(),
                         kind: TicketKind::Task,
                         parent_id: None,
                     },
@@ -4995,7 +4995,7 @@ mod waiting_plans {
             created_by: CreatedBy::Reviewer(9),
             proposed: false,
             screenshots: Vec::new(),
-            starts_after: None,
+            starts_after: Vec::new(),
             kind,
             parent_id,
         };

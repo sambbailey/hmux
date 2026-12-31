@@ -581,7 +581,7 @@ fn the_remote_lists_its_merged_tickets() {
             created_by: crate::tickets::CreatedBy::User,
             proposed: false,
             screenshots: vec![],
-            starts_after: None,
+            starts_after: Vec::new(),
             kind: crate::tickets::TicketKind::Task,
             parent_id: None,
         };
@@ -1254,7 +1254,7 @@ fn unlinking_releases_a_ticket_on_its_way() {
                 created_by: crate::tickets::CreatedBy::User,
                 proposed: true,
                 screenshots: vec![],
-                starts_after: None,
+                starts_after: Vec::new(),
                 kind: crate::tickets::TicketKind::Task,
                 parent_id: None,
             },
@@ -1282,7 +1282,7 @@ fn submit_gated_check(h: &TestHost, gate: &Path) -> u32 {
         created_by: crate::tickets::CreatedBy::User,
         proposed: false,
         screenshots: Vec::new(),
-        starts_after: None,
+        starts_after: Vec::new(),
         kind: crate::tickets::TicketKind::Task,
         parent_id: None,
     };

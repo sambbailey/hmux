@@ -1110,7 +1110,7 @@ mod tests {
             created_ms: 0,
             updated_ms: 0,
             screenshots: vec![],
-            starts_after: None,
+            starts_after: Vec::new(),
             base_conflicts: vec![],
             rebase_status: None,
             rebase_at: None,

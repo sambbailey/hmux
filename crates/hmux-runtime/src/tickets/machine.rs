@@ -1854,7 +1854,7 @@ mod tests {
             created_ms: 0,
             updated_ms: 0,
             screenshots: Vec::new(),
-            starts_after: None,
+            starts_after: Vec::new(),
             base_conflicts: Vec::new(),
             rebase_status: None,
             rebase_at: None,

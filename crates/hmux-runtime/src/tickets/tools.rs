@@ -600,7 +600,7 @@ impl TicketEngine {
                     created_by: CreatedBy::Ticket(id),
                     proposed: approved,
                     screenshots: Vec::new(),
-                    starts_after: after,
+                    starts_after: after.into_iter().map(super::Wait::Ticket).collect(),
                     kind: TicketKind::Task,
                     parent_id: Some(id),
                 },
@@ -753,7 +753,7 @@ impl TicketEngine {
                     created_by: CreatedBy::Reviewer(id),
                     proposed: true,
                     screenshots: Vec::new(),
-                    starts_after: None,
+                    starts_after: Vec::new(),
                     kind: crate::tickets::TicketKind::Task,
                     parent_id,
                 },
@@ -1094,7 +1094,10 @@ impl TicketEngine {
                     created_by: CreatedBy::Ticket(id),
                     proposed,
                     screenshots: Vec::new(),
-                    starts_after: after_this.then_some(id),
+                    starts_after: after_this
+                        .then_some(super::Wait::Ticket(id))
+                        .into_iter()
+                        .collect(),
                     kind: crate::tickets::TicketKind::Task,
                     parent_id: None,
                 },

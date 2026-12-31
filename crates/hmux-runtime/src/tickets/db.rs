@@ -19,7 +19,7 @@ use super::proof_replay::Submission;
 use super::trigger::{Fired, Trigger, TriggerInput};
 use super::{
     CheckRecord, CreatedBy, EventRow, ModelPick, NewTicket, PlanChange, PlanStep, Run, Ticket,
-    TicketKind, TicketState,
+    TicketKind, TicketState, Wait,
 };
 use crate::eventlog;
 
@@ -260,6 +260,11 @@ CREATE TABLE ticket_moves (
     PRIMARY KEY (project_id, key, dir)
 );
 "#,
+    // "Start after" holds a list. `starts_after` is no longer read.
+    r#"
+ALTER TABLE tickets ADD COLUMN waits TEXT NOT NULL DEFAULT '[]';
+UPDATE tickets SET waits = '[{"ticket":' || starts_after || '}]' WHERE starts_after IS NOT NULL;
+"#,
 ];
 
 const AUTO_PLAN_COLS: &str =
@@ -376,7 +381,7 @@ const GLOBAL_CONFIG_KEY: &str = "";
 
 const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
      position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots, \
-     base_conflicts, starts_after, rebase_status, rebase_at, kind, parent_id, sub_no, design, plan, plan_approved_ms, plan_change, merge_sha, merge_in, model_pick";
+     base_conflicts, waits, rebase_status, rebase_at, kind, parent_id, sub_no, design, plan, plan_approved_ms, plan_change, merge_sha, merge_in, model_pick";
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
@@ -466,6 +471,7 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
     let kind: String = r.get(20)?;
     let plan: String = r.get(24)?;
     let plan_change: Option<String> = r.get(26)?;
+    let waits: String = r.get(17)?;
     Ok(Ticket {
         project_id: r.get(0)?,
         id: r.get(1)?,
@@ -485,7 +491,7 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
         screenshots: serde_json::from_str(&shots).map_err(|_| bad("screenshots", &shots))?,
         base_conflicts: serde_json::from_str(&conflicts)
             .map_err(|_| bad("base_conflicts", &conflicts))?,
-        starts_after: r.get(17)?,
+        starts_after: serde_json::from_str(&waits).map_err(|_| bad("waits", &waits))?,
         rebase_status: r.get(18)?,
         rebase_at: r.get(19)?,
         kind: TicketKind::parse(&kind).ok_or_else(|| bad("kind", &kind))?,
@@ -679,7 +685,7 @@ fn create_from_trigger(
         created_by: CreatedBy::Trigger(t.id),
         proposed: false,
         screenshots: Vec::new(),
-        starts_after: None,
+        starts_after: Vec::new(),
         kind: TicketKind::Task,
         parent_id: None,
     };
@@ -722,7 +728,7 @@ fn insert_ticket(conn: &Connection, project: &str, t: NewTicket, now_ms: u64) ->
     conn.execute(
         "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
          sub_status, position, blocked_reason, created_by, proposed, progress, behind_base, \
-         created_ms, updated_ms, screenshots, starts_after, kind, parent_id, sub_no) \
+         created_ms, updated_ms, screenshots, waits, kind, parent_id, sub_no) \
          VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             project,
@@ -735,7 +741,7 @@ fn insert_ticket(conn: &Connection, project: &str, t: NewTicket, now_ms: u64) ->
             t.proposed,
             now_ms,
             serde_json::to_string(&t.screenshots)?,
-            t.starts_after,
+            serde_json::to_string(&t.starts_after)?,
             t.kind.as_str(),
             t.parent_id,
             sub_no
@@ -937,7 +943,7 @@ impl Db {
             let mut new = m.new.clone();
             new.parent_id = new.parent_id.and_then(|old| new_id(&ids, old));
             // A sibling may come later: set once every id is known.
-            new.starts_after = None;
+            new.starts_after = Vec::new();
             let t = insert_ticket(&tx, project, new, now_ms)?;
             ids.push((m.old_id, t.id));
         }
@@ -952,12 +958,21 @@ impl Db {
                 .map(serde_json::to_string)
                 .transpose()?;
             tx.execute(
-                "UPDATE tickets SET starts_after = ?3, design = ?4, plan = ?5, \
+                "UPDATE tickets SET waits = ?3, design = ?4, plan = ?5, \
                  plan_approved_ms = ?6, model_pick = ?7 WHERE project_id = ?1 AND id = ?2",
                 params![
                     project,
                     id,
-                    m.new.starts_after.and_then(|old| new_id(&ids, old)),
+                    serde_json::to_string(
+                        &m.new
+                            .starts_after
+                            .iter()
+                            .filter_map(|w| match w {
+                                Wait::Ticket(old) => new_id(&ids, *old).map(Wait::Ticket),
+                                branch => Some(branch.clone()),
+                            })
+                            .collect::<Vec<_>>()
+                    )?,
                     m.design,
                     serde_json::to_string(&plan)?,
                     m.plan_approved_ms,
@@ -1120,7 +1135,7 @@ impl Db {
         tx.execute(
             "UPDATE tickets SET title = ?3, description = ?4, acceptance = ?5, state = ?6, \
              sub_status = ?7, position = ?8, blocked_reason = ?9, proposed = ?10, progress = ?11, \
-             behind_base = ?12, updated_ms = ?13, base_conflicts = ?14, starts_after = ?15, \
+             behind_base = ?12, updated_ms = ?13, base_conflicts = ?14, waits = ?15, \
              rebase_status = ?16, rebase_at = ?17, plan_approved_ms = ?18, plan = ?19, \
              screenshots = ?20 \
              WHERE project_id = ?1 AND id = ?2",
@@ -1139,7 +1154,7 @@ impl Db {
                 t.behind_base,
                 t.updated_ms,
                 serde_json::to_string(&t.base_conflicts)?,
-                t.starts_after,
+                serde_json::to_string(&t.starts_after)?,
                 t.rebase_status,
                 t.rebase_at,
                 t.plan_approved_ms,
@@ -1258,12 +1273,36 @@ impl Db {
         )?;
         // Whatever waited for it now waits for what it waited for, so
         // deleting a link does not start the rest of a chain early.
-        tx.execute(
-            "UPDATE tickets SET starts_after = \
-             (SELECT starts_after FROM tickets WHERE project_id = ?1 AND id = ?2) \
-             WHERE project_id = ?1 AND starts_after = ?2",
-            params![project, id],
-        )?;
+        let waiting: Vec<(u32, String)> = {
+            let mut stmt = tx
+                .prepare("SELECT id, waits FROM tickets WHERE project_id = ?1 AND waits != '[]'")?;
+            let rows = stmt.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let gone = Wait::Ticket(id);
+        for (other, json) in waiting {
+            let waits: Vec<Wait> = serde_json::from_str(&json).map_err(|_| bad("waits", &json))?;
+            if !waits.contains(&gone) {
+                continue;
+            }
+            let mut next: Vec<Wait> = Vec::new();
+            let handed = waits.iter().flat_map(|w| {
+                if *w == gone {
+                    t.starts_after.as_slice()
+                } else {
+                    std::slice::from_ref(w)
+                }
+            });
+            for w in handed {
+                if w.ticket() != Some(other) && !next.iter().any(|n| n.same(w)) {
+                    next.push(w.clone());
+                }
+            }
+            tx.execute(
+                "UPDATE tickets SET waits = ?3 WHERE project_id = ?1 AND id = ?2",
+                params![project, other, serde_json::to_string(&next)?],
+            )?;
+        }
         tx.execute(
             "DELETE FROM tickets WHERE project_id = ?1 AND id = ?2",
             params![project, id],
@@ -2132,7 +2171,7 @@ mod tests {
             created_by: CreatedBy::User,
             proposed: false,
             screenshots: Vec::new(),
-            starts_after: None,
+            starts_after: Vec::new(),
             kind: TicketKind::Task,
             parent_id: None,
         }
@@ -2748,15 +2787,76 @@ mod tests {
     fn starts_after_roundtrips() {
         let mut db = Db::open_in_memory().unwrap();
         let mut n = nt("child");
-        n.starts_after = Some(7);
-        db.create_ticket("A", n, 1).unwrap();
-        assert_eq!(db.ticket("A", 1).unwrap().unwrap().starts_after, Some(7));
+        n.starts_after = vec![Wait::Ticket(7), branch("planning-page")];
+        db.create_ticket("A", n.clone(), 1).unwrap();
+        assert_eq!(
+            db.ticket("A", 1).unwrap().unwrap().starts_after,
+            n.starts_after
+        );
         db.transition("A", 1, |t| {
-            t.starts_after = None;
+            t.starts_after = Vec::new();
             Ok(vec![])
         })
         .unwrap();
-        assert_eq!(db.ticket("A", 1).unwrap().unwrap().starts_after, None);
+        assert!(db.ticket("A", 1).unwrap().unwrap().starts_after.is_empty());
+    }
+
+    fn branch(name: &str) -> Wait {
+        Wait::Branch(crate::tickets::BranchWait {
+            name: name.into(),
+            tip: Some("abc".into()),
+            own: true,
+            state: crate::tickets::BranchState::Open,
+        })
+    }
+
+    #[test]
+    fn old_single_start_after_becomes_a_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL)")
+                .unwrap();
+            let waits = MIGRATIONS
+                .iter()
+                .position(|m| m.contains("ADD COLUMN waits"))
+                .unwrap();
+            for m in &MIGRATIONS[..waits] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute("INSERT INTO schema_version (version) VALUES (?1)", [waits])
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
+                 position, created_by, proposed, behind_base, created_ms, updated_ms, starts_after) \
+                 VALUES ('A', 1, 't', '', '', 'backlog', 1, 'user', 0, 0, 1, 1, 3), \
+                        ('A', 2, 'u', '', '', 'backlog', 2, 'user', 0, 0, 1, 1, NULL)",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let waits = |id| db.ticket("A", id).unwrap().unwrap().starts_after;
+        assert_eq!(waits(1), [Wait::Ticket(3)]);
+        assert!(waits(2).is_empty());
+    }
+
+    #[test]
+    fn deleting_a_ticket_hands_its_waits_on() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut add = |waits: Vec<Wait>| {
+            let mut n = nt("t");
+            n.starts_after = waits;
+            db.create_ticket("A", n, 1).unwrap().id
+        };
+        let first = add(vec![]);
+        let middle = add(vec![Wait::Ticket(first), branch("b")]);
+        let last = add(vec![Wait::Ticket(middle), Wait::Ticket(first)]);
+        db.delete_ticket("A", middle, 2).unwrap();
+        assert_eq!(
+            db.ticket("A", last).unwrap().unwrap().starts_after,
+            [Wait::Ticket(first), branch("b")]
+        );
     }
 
     fn run_for(project: &str, ticket: u32, agent: &str) -> Run {
@@ -3030,7 +3130,7 @@ mod tests {
             .unwrap();
         }
         let db = Db::open(&p).unwrap();
-        assert_eq!(db.ticket("A", 1).unwrap().unwrap().starts_after, None);
+        assert!(db.ticket("A", 1).unwrap().unwrap().starts_after.is_empty());
         let v: i64 = db
             .conn
             .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
@@ -3528,10 +3628,10 @@ mod tests {
         epic.plan[1].sub = Some(9);
         epic.plan_approved_ms = Some(5);
         epic.phase = Some(Phase::Ready);
-        let child = |old, after| {
+        let child = |old, after: Option<u32>| {
             let mut m = moved(old, nt("sub"));
             m.new.parent_id = Some(7);
-            m.new.starts_after = after;
+            m.new.starts_after = after.into_iter().map(Wait::Ticket).collect();
             m
         };
         let mut lost = child(8, Some(9));
@@ -3555,7 +3655,10 @@ mod tests {
         assert_eq!(t.plan_approved_ms, Some(5));
         assert_eq!(db.auto_plan("A", 2).unwrap().unwrap().phase, Phase::Ready);
         let c = db.ticket("A", 3).unwrap().unwrap();
-        assert_eq!((c.parent_id, c.starts_after), (Some(2), Some(4)));
+        assert_eq!(
+            (c.parent_id, c.starts_after),
+            (Some(2), vec![Wait::Ticket(4)])
+        );
         let kinds: Vec<_> = db
             .events("A", 3)
             .unwrap()

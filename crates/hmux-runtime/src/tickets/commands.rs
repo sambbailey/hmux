@@ -22,7 +22,7 @@ use super::stops::Stop;
 use super::trigger::{next_due, Schedule, Trigger, TriggerInput};
 use super::{
     is_waiting, plan_stage, CheckRecord, CreatedBy, EventRow, ModelTier, NewTicket, PickedBy,
-    PlanChange, PlanStep, Run, StepStatus, Ticket, TicketKind, TicketState,
+    PlanChange, PlanStep, Run, StepStatus, Ticket, TicketKind, TicketState, Wait,
 };
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
@@ -361,7 +361,7 @@ fn ticket_dto(
             CreatedBy::Trigger(_) => Some("schedule".to_string()),
         },
         proposed: t.proposed,
-        starts_after: t.starts_after,
+        starts_after: t.starts_after.iter().find_map(Wait::ticket),
         waiting: false,
         progress: t.progress.clone(),
         behind_base: t.behind_base,
@@ -811,7 +811,7 @@ pub fn ticket_create(
                 // `ticket_ready` or Start.
                 proposed: draft,
                 screenshots: stored.clone(),
-                starts_after: None,
+                starts_after: Vec::new(),
                 kind,
                 parent_id,
             },
@@ -1074,17 +1074,30 @@ pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<StartO
     }
     let now = eng.host().now_ms();
     eng.with_db(|db| {
+        let all = db.tickets(project)?;
+        let label = |n: u32| {
+            all.iter()
+                .find(|t| t.id == n)
+                .map_or_else(|| format!("T-{n}"), Ticket::label)
+        };
         db.transition(project, id, |t| {
             let mut events = vec![];
             if t.proposed {
                 t.proposed = false;
                 t.updated_ms = now;
             }
-            if let Some(parent) = t.starts_after.take() {
+            let waited: Vec<String> = std::mem::take(&mut t.starts_after)
+                .iter()
+                .map(|w| match w {
+                    Wait::Ticket(n) => label(*n),
+                    Wait::Branch(b) => b.name.clone(),
+                })
+                .collect();
+            if !waited.is_empty() {
                 t.updated_ms = now;
                 events.push((
                     "start_after_cleared".to_string(),
-                    serde_json::json!({"after": parent}),
+                    serde_json::json!({"after": waited}),
                 ));
             }
             Ok(events)
@@ -1888,7 +1901,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
     let edited = d.events.iter().any(|e| e.kind == "plan_edit");
     ticket.plan_stage = plan_stage(&d.ticket, edited).to_string();
     ticket.naming = naming_from(&d.ticket, &d.events);
-    if d.ticket.starts_after.is_some() {
+    if !d.ticket.starts_after.is_empty() {
         let all = eng.with_db(|db| db.tickets(project))?;
         ticket.waiting = is_waiting(&d.ticket, &all);
     }

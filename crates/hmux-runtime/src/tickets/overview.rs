@@ -122,7 +122,7 @@ mod tests {
             updated_ms: 0,
             screenshots: Vec::new(),
             base_conflicts: Vec::new(),
-            starts_after: None,
+            starts_after: Vec::new(),
             rebase_status: None,
             rebase_at: None,
             kind: TicketKind::Task,

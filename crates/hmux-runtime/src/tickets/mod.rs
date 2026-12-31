@@ -184,10 +184,10 @@ pub struct Ticket {
     /// `git merge-tree`). Empty when the branch is up to date or merges cleanly.
     #[serde(default)]
     pub base_conflicts: Vec<String>,
-    /// Id of a ticket in the same project that must be Done (merged) before
-    /// the scheduler auto-starts this one. Cleared by a manual start.
+    /// What must be finished before the scheduler auto-starts this one: other
+    /// tickets of the project, and local branches. Cleared by a manual start.
     #[serde(default)]
-    pub starts_after: Option<u32>,
+    pub starts_after: Vec<Wait>,
     /// Delivery of the "base moved, rebase" message to the agent: `queued`
     /// (waiting for the agent to be idle or for the steer timeout) or `sent`.
     /// None when there is nothing to deliver (no conflict, or not in progress).
@@ -341,14 +341,70 @@ pub fn is_open_epic(t: &Ticket) -> bool {
         )
 }
 
-/// True while `t` waits for its parent: `starts_after` names a ticket that
-/// still exists on the board (archived Done tickets are not listed) and is not
-/// Done. A missing parent means there is nothing to wait for.
+/// One thing a ticket starts after.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wait {
+    /// A ticket of the same project, finished when Done.
+    Ticket(u32),
+    /// A local git branch, finished when merged into the base branch.
+    Branch(BranchWait),
+}
+
+/// A waited-for branch and what hmux has seen of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BranchWait {
+    pub name: String,
+    /// The last commit seen on it: what is checked once it is deleted.
+    pub tip: Option<String>,
+    /// It has been seen with commits of its own.
+    pub own: bool,
+    pub state: BranchState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchState {
+    Open,
+    Merged,
+    /// Deleted without being merged.
+    Gone,
+}
+
+impl Wait {
+    /// The same ticket or branch, whatever is known about the branch.
+    pub fn same(&self, other: &Wait) -> bool {
+        match (self, other) {
+            (Wait::Ticket(a), Wait::Ticket(b)) => a == b,
+            (Wait::Branch(a), Wait::Branch(b)) => a.name == b.name,
+            _ => false,
+        }
+    }
+
+    pub fn ticket(&self) -> Option<u32> {
+        match self {
+            Wait::Ticket(n) => Some(*n),
+            Wait::Branch(_) => None,
+        }
+    }
+}
+
+/// `w` of a ticket in `project` is finished. A ticket that is no longer on the
+/// board (archived Done tickets are not listed) leaves nothing to wait for.
+pub fn wait_done(w: &Wait, project: &str, all: &[Ticket]) -> bool {
+    match w {
+        Wait::Ticket(n) => !all
+            .iter()
+            .any(|p| p.id == *n && p.project_id == project && p.state != TicketState::Done),
+        Wait::Branch(b) => b.state == BranchState::Merged,
+    }
+}
+
+/// True while anything `t` starts after is unfinished.
 pub fn is_waiting(t: &Ticket, all: &[Ticket]) -> bool {
-    t.starts_after.is_some_and(|n| {
-        all.iter()
-            .any(|p| p.id == n && p.project_id == t.project_id && p.state != TicketState::Done)
-    })
+    t.starts_after
+        .iter()
+        .any(|w| !wait_done(w, &t.project_id, all))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -439,7 +495,7 @@ pub struct NewTicket {
     pub screenshots: Vec<String>,
     /// See [`Ticket::starts_after`].
     #[serde(default)]
-    pub starts_after: Option<u32>,
+    pub starts_after: Vec<Wait>,
     /// See [`Ticket::kind`].
     #[serde(default)]
     pub kind: TicketKind,

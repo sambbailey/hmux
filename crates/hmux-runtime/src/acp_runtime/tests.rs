@@ -12385,7 +12385,7 @@ fn ticket_named(title: &str) -> NewTicket {
         created_by: CreatedBy::User,
         proposed: false,
         screenshots: vec![],
-        starts_after: None,
+        starts_after: Vec::new(),
         kind: Default::default(),
         parent_id: None,
     }
