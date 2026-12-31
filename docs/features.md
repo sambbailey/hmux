@@ -144,6 +144,7 @@ Full guide: [remote-daemon.md](remote-daemon.md).
 ## iPhone app
 
 - One list of open questions from your connected machines. Answer with a tap or a line of text.
+- Also lists, for every workspace, a planner's open questions and Backlog tickets whose plan waits for your approval: pick or type an answer, approve, or request changes, as on the ticket page. An entry that was answered, approved or revised meanwhile says it is no longer waiting. These alert you and keep the computer awake like any question, and show in the Mac's Overview.
 - Alerts when an agent needs you, but not while you are at the Mac.
 - Needs your own Apple push key and an app signed with your own Apple account.
 - It only answers questions: no chats, terminals or board, by design.
