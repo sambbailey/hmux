@@ -48,4 +48,12 @@ describe('BoardService', () => {
       vi.useRealTimers();
     }
   });
+
+  it('an action can name another workspace, the linked pair’s', async () => {
+    const api = { ticketApprove: vi.fn(async () => {}) };
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+    await TestBed.inject(BoardService).approve(7, 'r1');
+    expect(api.ticketApprove).toHaveBeenCalledWith('r1', 7);
+  });
+
 });
