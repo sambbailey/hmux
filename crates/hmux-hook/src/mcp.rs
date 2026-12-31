@@ -564,6 +564,21 @@ fn id_prop() -> Value {
     json!({"type": ["integer", "string"], "description": "The ticket number, e.g. 4 or \"T-4\"."})
 }
 
+fn schedule_prop() -> Value {
+    json!({"type": ["integer", "string"], "description": "The schedule's number or name, as board_schedule_list shows it."})
+}
+
+/// `props` and when a schedule runs, which `create` and `update` share.
+fn schedule_fields(mut props: Value) -> Value {
+    props["at"] = json!({"type": "string", "description": "Time of day, 24-hour \"HH:MM\", on the clock of the machine the board is on."});
+    props["days"] = json!({"type": "array", "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}, "description": "With at: the days it runs. Leave out for every day, or to keep a schedule's days."});
+    props["every_hours"] = json!({"type": "integer", "minimum": 1, "maximum": 168, "description": "Instead of at and days: run every this many hours."});
+    props["done_when"] =
+        json!({"type": "string", "description": "How to tell a run is done (optional)."});
+    props["enabled"] = json!({"type": "boolean", "description": "false turns it off, true on. A new one is on (optional)."});
+    props
+}
+
 fn board_tool(name: &str, description: String, props: Value, required: &[&str]) -> Value {
     json!({"name": name, "description": description, "inputSchema": {"type": "object", "properties": props, "required": required}})
 }
@@ -660,6 +675,29 @@ fn board_tools() -> Vec<Value> {
         board_tool("board_approve", asks("Approve a ticket in Review and merge it into base."), json!({"id": id_prop()}), &["id"]),
         board_tool("board_reset", asks("Reset a ticket to Backlog, discarding its branch and work."), json!({"id": id_prop()}), &["id"]),
         board_tool("board_delete", asks("Delete a ticket for good."), json!({"id": id_prop()}), &["id"]),
+        board_tool("board_schedule_list", "List this board's schedules, which create a ticket at set times: when each runs, whether it is on, its next run and what its last ticket came to.".into(), json!({}), &[]),
+        board_tool("board_schedule_get", "Show one schedule in full, with its task and what its last run said.".into(), json!({"schedule": schedule_prop()}), &["schedule"]),
+        board_tool(
+            "board_schedule_create",
+            asks("Add a schedule: it creates a ticket with this task each time it is due, and skips a run while its last ticket is still open. Only when the user asks for it. For something that runs once, use board_create."),
+            schedule_fields(json!({
+                "name": {"type": "string", "description": "A short name; each ticket's title is the name and the date."},
+                "task": {"type": "string", "description": "What the ticket's agent should do, written for one who knows nothing of this chat."}
+            })),
+            &["name", "task"],
+        ),
+        board_tool(
+            "board_schedule_update",
+            asks("Change a schedule, or turn it on or off. Pass only what changes. Turning one off never asks."),
+            schedule_fields(json!({
+                "schedule": schedule_prop(),
+                "name": {"type": "string", "description": "New name (optional)."},
+                "task": {"type": "string", "description": "The whole new task (optional)."}
+            })),
+            &["schedule"],
+        ),
+        board_tool("board_schedule_run_now", asks("Create a schedule's ticket now, also when it is off. Its next run stays as it is."), json!({"schedule": schedule_prop()}), &["schedule"]),
+        board_tool("board_schedule_delete", asks("Delete a schedule for good. To pause it, turn it off with board_schedule_update. Tickets it created stay."), json!({"schedule": schedule_prop()}), &["schedule"]),
     ];
     for t in &mut tools {
         t["inputSchema"]["properties"]["machine"] = json!({"type": "string", "description": "In a linked workspace, the other machine's name: the call then goes to its board, which has its own ticket numbers. Leave out for this machine."});
@@ -949,7 +987,7 @@ fn reply_of(data: Option<&Value>) -> Reply {
 
 /// Sent when a chat with the board tools connects. Some clients show only tool
 /// names until a tool is looked up, so what the board can do must be said here.
-const BOARD_INSTRUCTIONS: &str = "This workspace has a ticket board. If work has to wait for a ticket, offer to create a ticket that starts after it (board_create with after: \"T-3\"), or set after on an existing Backlog ticket with board_update. It then starts by itself when the board starts tickets automatically. Never tell the user to come back and say when. A ticket can wait for one ticket, not for a branch. A workspace linked to another machine has a board there too: board_list names it, and every board tool takes machine to use it.";
+const BOARD_INSTRUCTIONS: &str = "This workspace has a ticket board. If work has to wait for a ticket, offer to create a ticket that starts after it (board_create with after: \"T-3\"), or set after on an existing Backlog ticket with board_update. It then starts by itself when the board starts tickets automatically. Never tell the user to come back and say when. A ticket can wait for one ticket, not for a branch. For work that repeats, the board has schedules (board_schedule_list, board_schedule_create). A workspace linked to another machine has a board there too: board_list names it, and every board tool takes machine to use it.";
 
 /// The `initialize` result for a tab offered `tools`.
 fn hello(protocol: &str, tools: &Value) -> Value {
@@ -1685,7 +1723,7 @@ mod tests {
         assert_eq!(pass["inputSchema"]["required"], json!(["summary"]));
     }
 
-    const BOARD: [&str; 16] = [
+    const BOARD: [&str; 22] = [
         "board_list",
         "board_get",
         "board_changes",
@@ -1702,6 +1740,12 @@ mod tests {
         "board_approve",
         "board_reset",
         "board_delete",
+        "board_schedule_list",
+        "board_schedule_get",
+        "board_schedule_create",
+        "board_schedule_update",
+        "board_schedule_run_now",
+        "board_schedule_delete",
     ];
 
     #[test]
@@ -1757,6 +1801,10 @@ mod tests {
             "board_approve",
             "board_reset",
             "board_delete",
+            "board_schedule_create",
+            "board_schedule_update",
+            "board_schedule_run_now",
+            "board_schedule_delete",
         ] {
             let d = desc(n);
             assert!(
@@ -1774,6 +1822,8 @@ mod tests {
             "board_reorder",
             "board_answer",
             "board_changes",
+            "board_schedule_list",
+            "board_schedule_get",
         ] {
             assert!(!desc(n).contains("Allow"), "{n}");
         }

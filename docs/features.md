@@ -123,7 +123,7 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 **Running without you**
 
 - **Unattended:** one switch for tickets that run, get reviewed and merge with nobody there.
-- **Schedules:** create tickets every few hours, daily, on weekdays or on chosen days.
+- **Schedules:** create tickets every few hours, daily, on weekdays or on chosen days. Claude can list, add, change, pause, run and delete them from a chat.
 - **Stops log:** each time a ticket stopped, why, for how long and who settled it.
 
 **Settings:** defaults for every workspace, with overrides per workspace. These cover prompts, column names, branch names, merge messages, models, limits and timeouts.
@@ -242,6 +242,7 @@ Which tools an agent has depends on its role and your settings.
 | Teams | `team_message`, `team_roster`, `team_tasks`, `task_add`, `task_claim`, `task_done` |
 | Other agents | `ask_agent`, `reply_agent` |
 | Board, from a chat | `board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`, `board_approve_plan`, `board_message`; asking you first: `board_start`, `board_resume`, `board_move`, `board_send_back`, `board_approve`, `board_reset`, `board_delete` |
+| Schedules, from a chat | `board_schedule_list`, `board_schedule_get`; asking you first: `board_schedule_create`, `board_schedule_update` (turning one off never asks), `board_schedule_run_now`, `board_schedule_delete` |
 | Ticket agent | `ticket_get`, `ticket_progress`, `ticket_step_done`, `ticket_ask`, `ticket_answer`, `ticket_plan_change`, `ticket_create`, `ticket_nothing_to_do`, `ticket_submit_for_review` |
 | Planner | `plan_*` |
 | Reviewer | `review_pass`, `review_send_back`, `review_raise_ticket` |
