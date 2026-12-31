@@ -8,7 +8,7 @@ use anyhow::{anyhow, Result};
 use hmux_core::must_ask::{self, MustAsk, LEVEL_SCALE};
 use serde_json::{json, Value};
 
-use super::board_tools::{Order, TicketRef};
+use super::board_tools::{parse_ref, Order, TicketRef};
 use super::commands::{open_ask, ticket_file_path, AskOption};
 use super::config::{self, AgentTicketMode};
 use super::engine::{lock, snapshot, AskSlot, TicketEngine};
@@ -1809,6 +1809,37 @@ impl TicketTools for TicketEngine {
             None if reviewer => Ok("This ticket is not part of an epic.".into()),
             None => Err("This ticket is not part of an epic.".into()),
         }
+    }
+
+    fn chats_message_ticket_agents(&self, project: &str) -> bool {
+        self.with_db(|db| config::load(db, project))
+            .is_ok_and(|c| c.chats_message_ticket_agents)
+    }
+
+    fn agent_of_ticket(&self, project: &str, ticket: &str) -> Option<Result<String, String>> {
+        let ticket = ticket.trim();
+        if !(ticket.starts_with("T-") || ticket.starts_with("t-")) {
+            return None;
+        }
+        let r = parse_ref(Some(&Value::from(ticket))).ok()?;
+        Some(self.resolve_ref(project, r).and_then(|id| {
+            let found = self
+                .with_db(|db| db.ticket(project, id))
+                .map_err(|e| e.to_string())?;
+            if found.is_none() {
+                return Err(format!("There is no T-{id} on this board."));
+            }
+            match self
+                .with_db(|db| db.active_run(project, id))
+                .map_err(|e| e.to_string())?
+            {
+                Some(run) => Ok(run.agent_id),
+                None => Err(format!(
+                    "{} has no running agent, so nothing was sent. Tell the user.",
+                    self.label_of(project, id)
+                )),
+            }
+        }))
     }
 
     fn is_merger_agent(&self, agent_id: &str) -> bool {

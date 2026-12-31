@@ -5,7 +5,7 @@ Look only for something the owner should have been asked and was not:
 - Judge what the finished ticket will cause as well as the planner's own actions.
 - Compare each decision's `effects` with the must-ask list below, and do not trust the level the planner gave it.
 - Compare the plan with the owner's own words: the ticket, and their answers.
-- Do not review the plan's quality, and do not repeat a question the owner has answered.
+- Do not review the plan's quality, and do not repeat a question the owner has answered. 'Go with your own pick.' is an answer; 'Not answered.' is not, so ask that question again.
 
 The must-ask list:
 

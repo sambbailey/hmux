@@ -10171,9 +10171,44 @@ struct FakeTicketTools {
     planners: Mutex<Vec<String>>,
     /// Ticket agents whose ticket a schedule created.
     scheduled: Mutex<Vec<String>>,
+    /// Workspaces where chats can message ticket agents.
+    chats_message: Mutex<Vec<String>>,
+    /// (workspace, label, building agent) of each ticket.
+    tickets: Mutex<Vec<(String, String, Option<String>)>>,
+    /// Plan checkers.
+    checkers: Mutex<Vec<String>>,
+    /// Merger tabs.
+    mergers: Mutex<Vec<String>>,
 }
 
 impl super::TicketTools for FakeTicketTools {
+    fn chats_message_ticket_agents(&self, project: &str) -> bool {
+        lock(&self.chats_message).iter().any(|p| p == project)
+    }
+    fn agent_of_ticket(&self, project: &str, ticket: &str) -> Option<Result<String, String>> {
+        let ticket = ticket.trim().to_uppercase();
+        if !ticket.starts_with("T-") {
+            return None;
+        }
+        Some(
+            match lock(&self.tickets)
+                .iter()
+                .find(|(p, l, _)| p == project && *l == ticket)
+            {
+                Some((_, _, Some(a))) => Ok(a.clone()),
+                Some(_) => Err(format!(
+                    "{ticket} has no running agent, so nothing was sent. Tell the user."
+                )),
+                None => Err(format!("There is no {ticket} on this board.")),
+            },
+        )
+    }
+    fn is_plan_checker(&self, agent_id: &str) -> bool {
+        lock(&self.checkers).iter().any(|a| a == agent_id)
+    }
+    fn is_merger_agent(&self, agent_id: &str) -> bool {
+        lock(&self.mergers).iter().any(|a| a == agent_id)
+    }
     fn is_scheduled_agent(&self, agent_id: &str) -> bool {
         lock(&self.scheduled).iter().any(|a| a == agent_id)
     }
@@ -10255,6 +10290,10 @@ fn ticket_tools_for(f: &Fx, agents: &[&str]) -> Arc<FakeTicketTools> {
         subtasks: Mutex::new(Vec::new()),
         planners: Mutex::new(Vec::new()),
         scheduled: Mutex::new(Vec::new()),
+        chats_message: Mutex::new(Vec::new()),
+        tickets: Mutex::new(Vec::new()),
+        checkers: Mutex::new(Vec::new()),
+        mergers: Mutex::new(Vec::new()),
     });
     f.rt.set_ticket_tools(t.clone());
     t

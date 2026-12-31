@@ -177,6 +177,13 @@ Run 2026-12-30 (T-45): 8, 9, 10, 11 PASS (10 in dark and light, at 1200 and 700p
 9. T-25. Give a second Claude tab a long job (for example "run `sleep 20` six times, one call each, then say done"), then `@` it from another and ask a question. It takes the question at its next step, calls `reply_agent`, carries on and finishes its job; the asker gets only the reply, not "done".
 10. T-25. Ask a busy Codex tab: the queue row reads "Sends when <name> finishes this turn", cut with an ellipsis in a narrow window, the question text still visible. Check dark and light.
 11. T-25. Ask a busy Claude tab, then quit and reopen hmux before it replies: it replies once, and the asker hears it once.
+12. T-54, not run. With "Chats can message ticket agents" off and a ticket T-44 running, tell a chat "message T-44's agent": it is refused and the answer names the setting.
+13. T-54, not run. Turn the setting on and repeat in a chat that was already open: it is sent, T-44's tab shows "Message from" the chat, and the reply wakes the chat.
+14. T-54, not run. Ask the chat to send four messages in one go: the fourth is refused. Write to the chat again: it is sent.
+15. T-54, not run. Name a ticket with no running agent: the chat says so and nothing is sent.
+16. T-54. The switch in board settings (Agent group, after "Chat confirm timeout"), in the global defaults and in a workspace, at a wide and a narrow window. 2026-12-30:
+    - Mock page (`?mock=1`, headless browser, 1200 and 700px, dark): PASS. The row matches the mock; off at first, a click turns it on and says Saved; a workspace says Inherited; no sideways scroll.
+    - hmux Dev: not run. It builds (`scripts/build-dev.sh`), but a ticket agent may not launch an app. Steps: `npm run build:dev`, open the built `hmux Dev.app` with a new `HMUX_DATA_DIR` and `HMUX_TMUX_SOCKET`, then Settings → Board, globally and for one workspace, wide and narrow.
 
 ## Fixed (re-verify on the next run)
 | ID | Fix |
