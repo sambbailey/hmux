@@ -98,6 +98,13 @@ mod tests {
         "link_here",
         "link_changes",
         "link_base_ready",
+        "ticket_move_out",
+        "ticket_move_file",
+        "ticket_move_put",
+        "ticket_move_in",
+        "ticket_move_end",
+        "ticket_moves",
+        "board_numbers",
         "set_compaction",
     ];
 
@@ -189,6 +196,7 @@ mod tests {
             include_str!("../../ui/src/app/overview/open-questions.service.ts"),
             include_str!("../../ui/src/app/overview/open-tickets.service.ts"),
             include_str!("../../ui/src/app/link/link.service.ts"),
+            include_str!("../../ui/src/app/link/ticket-move.service.ts"),
             include_str!("../../ui/src/app/remotes.service.ts"),
         ]
         .concat();

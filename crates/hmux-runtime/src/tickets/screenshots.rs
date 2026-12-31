@@ -13,7 +13,7 @@ pub const MAX_SCREENSHOTS: usize = 5;
 pub const MAX_BYTES: u64 = 30_000_000;
 
 /// The stored extension for an image path, `None` for anything else.
-fn image_ext(path: &Path) -> Option<&'static str> {
+pub(super) fn image_ext(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         "png" => "png",

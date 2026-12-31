@@ -454,6 +454,12 @@ export interface WorkspaceLinkDto {
   remotePath: string;
   autoBringIn: boolean;
   pushAfter: boolean;
+  /** Tickets the owner makes are made on the remote. */
+  newOnRemote?: boolean;
+  /** This Mac's board settings are copied to the remote. */
+  shareSettings?: boolean;
+  /** The remote's ticket counter has made its jump. */
+  numbered?: boolean;
   /** A tip the owner undid: not brought in by itself again. */
   skipTip?: string | null;
 }
@@ -1057,6 +1063,8 @@ export interface ModelPickDto {
 }
 
 export interface TicketDto {
+  /** Held while it moves between the two machines of a linked workspace. */
+  moving?: { machine: string; out: boolean } | null;
   id: number;
   title: string;
   description: string;
@@ -1384,6 +1392,10 @@ export interface TriggersDto {
 }
 export interface BoardChangedEvent {
   workspaceId: string;
+}
+/** A null workspace: the global defaults changed. */
+export interface BoardConfigChangedEvent {
+  workspaceId: string | null;
 }
 export type BoardConfirmAction = 'start' | 'resume' | 'move' | 'send_back' | 'approve' | 'reset' | 'delete' | 'create' | 'update' | 'run';
 /** A Claude chat tab's board action waiting for the owner's Allow. */
@@ -2463,6 +2475,9 @@ export class HmuxApi {
   /** A project's board changed: refetch its state. */
   onBoardChanged(cb: (e: BoardChangedEvent) => void): Promise<Unlisten> {
     return this.on<BoardChangedEvent>('board-changed', cb);
+  }
+  onBoardConfigChanged(cb: (e: BoardConfigChangedEvent) => void): Promise<Unlisten> {
+    return this.on<BoardConfigChangedEvent>('board-config-changed', cb);
   }
   private on<T>(event: string, cb: (e: T) => void): Promise<Unlisten> {
     return this.t.on<T>(event, cb);

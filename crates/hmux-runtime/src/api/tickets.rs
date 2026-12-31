@@ -19,12 +19,12 @@ use crate::tickets::trigger::{Schedule, TriggerInput};
 
 use super::NoArgs;
 
-fn engine<H: Host>(host: &H) -> Result<&TicketEngine, String> {
+pub(super) fn engine<H: Host>(host: &H) -> Result<&TicketEngine, String> {
     host.ticket_engine()
         .ok_or_else(|| "the ticket board is not available".to_string())
 }
 
-fn msg(e: anyhow::Error) -> String {
+pub(super) fn msg(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
 
@@ -529,7 +529,13 @@ pub fn board_config_set<H: Host>(
     a: BoardConfigSetArgs,
 ) -> Result<BoardConfigDto, ValidationErrors> {
     let eng = engine(host).map_err(ValidationErrors::general)?;
-    c::board_config_set(eng, a.workspace_id.as_deref(), &a.partial)
+    let dto = c::board_config_set(eng, a.workspace_id.as_deref(), &a.partial)?;
+    // `None` is the global defaults, which every workspace reads.
+    host.emit(
+        "board-config-changed",
+        serde_json::json!({ "workspaceId": a.workspace_id }),
+    );
+    Ok(dto)
 }
 
 pub fn board_confirms<H: Host>(host: &H, _: NoArgs) -> Result<Vec<BoardConfirmDto>, String> {

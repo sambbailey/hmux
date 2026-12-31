@@ -8,6 +8,8 @@ import type { RemoteStatus } from '../remotes.service';
 import { WorkspaceStore } from '../workspace-store';
 import { LinkSettingsComponent } from './link-settings.component';
 import { LinkService, LinkState } from './link.service';
+import { SharedSettingsService } from './shared-settings.service';
+import { TicketMoveService } from './ticket-move.service';
 import { MOCK_LINK } from './mock-link';
 import { linkState } from './testing';
 
@@ -21,6 +23,9 @@ describe('LinkSettingsComponent', () => {
   const status = signal<Record<string, RemoteStatus>>({});
   const state = signal<LinkState | null>(null);
   let links: Record<'link' | 'unlink' | 'options' | 'candidates', ReturnType<typeof vi.fn>>;
+  const online = signal(true);
+  const left = signal<string[]>([]);
+  let shared: Record<'share' | 'preview', ReturnType<typeof vi.fn>>;
   let createWorkspace: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -28,6 +33,12 @@ describe('LinkSettingsComponent', () => {
     remotes.set([devbox]);
     status.set({ d: { state: 'connected' } as RemoteStatus });
     state.set(null);
+    online.set(true);
+    left.set([]);
+    shared = {
+      share: vi.fn(async () => {}),
+      preview: vi.fn(async () => [{ key: 'check_command', mac: 'npm test', remote: '' }]),
+    };
     links = {
       link: vi.fn(async () => {}),
       unlink: vi.fn(async () => {}),
@@ -37,7 +48,9 @@ describe('LinkSettingsComponent', () => {
     createWorkspace = vi.fn(async () => ({ ...theirs, id: 'r2' }));
     TestBed.configureTestingModule({
       providers: [
-        { provide: LinkService, useValue: { ...links, state: () => state } },
+        { provide: LinkService, useValue: { ...links, state: () => state, online: () => online } },
+        { provide: TicketMoveService, useValue: { settle: async () => {} } },
+        { provide: SharedSettingsService, useValue: { ...shared, left: () => left } },
         { provide: RemotesService, useValue: { remotes, status } },
         { provide: WorkspaceStore, useValue: { workspaces } },
         { provide: HmuxApi, useValue: { createWorkspace, fsList: async () => ({ path: '/srv', parent: '/', entries: [], isRepo: false }) } },
@@ -78,7 +91,7 @@ describe('LinkSettingsComponent', () => {
     expect(switches().map((s) => s.getAttribute('aria-checked'))).toEqual(['false', 'false']);
     expect(el.textContent).toContain('Sends everything on your master, your own unpushed commits too.');
     switches()[0].click();
-    expect(links.options).toHaveBeenLastCalledWith('w1', true, false);
+    expect(links.options).toHaveBeenLastCalledWith('w1', { autoBringIn: true });
   });
 
   it('a failed link shows why under the row', async () => {
@@ -131,6 +144,63 @@ describe('LinkSettingsComponent', () => {
     expect(text).toContain('5 tickets have not been brought in.');
     expect(links.unlink).not.toHaveBeenCalled();
     ([...el.querySelectorAll('hmx-confirm-dialog button')].at(-1) as HTMLButtonElement).click();
-    expect(links.unlink).toHaveBeenCalledWith('w1');
+    await vi.waitFor(() => expect(links.unlink).toHaveBeenCalledWith('w1'));
   });
+
+  const linkedTo = (over: object = {}) => workspaces.set([{ ...local, link: { ...MOCK_LINK, remoteName: 'devbox', ...over } }, theirs]);
+  const row = (el: HTMLElement, name: string) => el.querySelector<HTMLElement>(`[data-row="${name}"]`)!;
+
+  it('picks where new tickets run', async () => {
+    linkedTo();
+    const { el } = await render();
+    const [mac, remote] = [...row(el, 'new-tickets').querySelectorAll('button')];
+    expect([mac.textContent!.trim(), remote.textContent!.trim()]).toEqual(['This Mac', 'devbox']);
+    expect([mac.getAttribute('aria-pressed'), remote.getAttribute('aria-pressed')]).toEqual(['true', 'false']);
+    remote.click();
+    expect(links.options).toHaveBeenCalledWith('w1', { newOnRemote: true });
+  });
+
+  it('a workspace linked before lists what would change and copies only when told', async () => {
+    linkedTo({ shareSettings: false });
+    const r = await render();
+    const text = () => row(r.el, 'board-settings').textContent!.replace(/\s+/g, ' ');
+    expect(text()).toContain('devbox still uses its own. These would change:');
+    expect(text()).toContain('check_command');
+    expect(text()).toContain('npm test');
+    expect(shared.share).not.toHaveBeenCalled();
+    await r.click('Use this Mac’s settings');
+    expect(shared.share).toHaveBeenCalledWith('w1');
+  });
+
+  it('says so when nothing differs, and disables the button offline', async () => {
+    linkedTo({ shareSettings: false });
+    shared.preview.mockResolvedValue([]);
+    const r = await render();
+    expect(r.el.textContent).toContain('devbox still uses its own, the same as here.');
+    online.set(false);
+    await r.settle();
+    expect(row(r.el, 'board-settings').textContent).toContain('devbox is offline.');
+    expect(row(r.el, 'board-settings').querySelector('button')!.disabled).toBe(true);
+  });
+
+  it('a shared link says what is copied, what waits and what was not taken', async () => {
+    linkedTo({ shareSettings: true });
+    const r = await render();
+    expect(r.el.textContent).toContain('Copied from this Mac, except the worktree folder, base branch and Run at once.');
+    left.set(['reviewer_enabled']);
+    r.f.componentRef.setInput('describe', (k: string) => ({ label: k === 'reviewer_enabled' ? 'Reviewer agent' : k, text: '' }));
+    await r.settle();
+    expect(r.el.textContent).toContain('Copied from this Mac. devbox did not take: Reviewer agent. Update hmux there.');
+    online.set(false);
+    await r.settle();
+    expect(r.el.textContent).toContain('devbox is offline. Changes are copied when it is back.');
+    expect(shared.preview).not.toHaveBeenCalled();
+  });
+
+  it('says before linking that the settings are copied; unlinked has no machine rows', async () => {
+    const { el } = await render();
+    expect(el.textContent).toContain('Linking copies this Mac’s board settings to the remote, except the worktree folder and Run at once.');
+    expect(el.querySelector('[data-row]')).toBeNull();
+  });
+
 });

@@ -113,6 +113,7 @@ pub(crate) fn plan_ticket_edit(
     acceptance: Option<String>,
     order: Option<&Order>,
 ) -> Result<i64> {
+    eng.with_db(|db| super::moves::not_moving(db, project, id))?;
     let sets = (title.is_some(), description.is_some(), acceptance.is_some());
     edit_text(
         eng,
@@ -233,6 +234,7 @@ pub(crate) fn plan_add_subtask(
     if title.trim().is_empty() {
         bail!("a ticket needs a title");
     }
+    eng.with_db(|db| super::moves::not_moving(db, project, parent))?;
     let p = eng
         .with_db(|db| db.ticket(project, parent))?
         .ok_or_else(|| anyhow!("no ticket T-{parent}"))?;
@@ -387,6 +389,7 @@ pub fn plan_save_design(
     markdown: String,
 ) -> Result<i64> {
     let now = eng.host().now_ms();
+    eng.with_db(|db| super::moves::not_moving(db, project, id))?;
     eng.with_db(|db| {
         let t = db
             .ticket(project, id)?
@@ -443,6 +446,7 @@ pub fn plan_pick_model(
     }
     let target = sub.unwrap_or(id);
     let now = eng.host().now_ms();
+    eng.with_db(|db| super::moves::not_moving(db, project, target))?;
     let saved = eng.with_db(|db| {
         let t = db
             .ticket(project, target)?
@@ -478,6 +482,7 @@ pub fn ticket_pick_model(
     tier: ModelTier,
 ) -> Result<()> {
     let now = eng.host().now_ms();
+    eng.with_db(|db| super::moves::not_moving(db, project, id))?;
     eng.with_db(|db| {
         let t = db
             .ticket(project, id)?
@@ -514,6 +519,7 @@ pub fn plan_save_mock(eng: &TicketEngine, project: &str, id: u32, html: String) 
     }
     let now = eng.host().now_ms();
     let path = mock_path(&eng.host().mocks_root(), project, id);
+    eng.with_db(|db| super::moves::not_moving(db, project, id))?;
     eng.with_db(|db| {
         let t = db
             .ticket(project, id)?
@@ -543,6 +549,7 @@ pub fn plan_save_steps(
     id: u32,
     steps: Vec<StepInput>,
 ) -> Result<i64> {
+    eng.with_db(|db| super::moves::not_moving(db, project, id))?;
     let t = eng
         .with_db(|db| db.ticket(project, id))?
         .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
@@ -639,6 +646,7 @@ fn edit_steps(
     id: u32,
     edit: impl Fn(&[PlanStep]) -> Result<(Vec<PlanStep>, Option<usize>)>,
 ) -> Result<i64> {
+    eng.with_db(|db| super::moves::not_moving(db, project, id))?;
     let t = eng
         .with_db(|db| db.ticket(project, id))?
         .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
@@ -750,6 +758,7 @@ pub fn plan_remove_step(eng: &TicketEngine, project: &str, id: u32, n: u32) -> R
 
 /// Reverse one planner edit (`plan_edit` or `plan_subtask`) on a ticket.
 pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) -> Result<()> {
+    eng.with_db(|db| super::moves::not_moving(db, project, id))?;
     let events = eng.with_db(|db| db.events(project, id))?;
     let ev = events
         .iter()
@@ -1019,6 +1028,7 @@ pub(super) fn reset_plan(db: &mut super::db::Db, project: &str, id: u32) -> Resu
 pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<StartOutcome> {
     eng.needs_agent()?;
     let now = eng.host().now_ms();
+    eng.with_db(|db| super::moves::not_moving(db, project, id))?;
     let (planner, waits_for) = eng.with_db(|db| {
         let t = db
             .ticket(project, id)?

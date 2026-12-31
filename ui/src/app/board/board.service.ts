@@ -49,7 +49,7 @@ function errText(e: unknown): string {
 }
 
 /**
- * The open workspace's ticket board. `open` loads it and keeps it fresh: the
+ * The open workspace's ticket board (actions can name another, a linked pair's). `open` loads it and keeps it fresh: the
  * backend's `board-changed` for this workspace triggers a refetch. Actions
  * reject with the backend's message (the board shows it as a toast); the
  * board itself only changes when the backend says so, so a refused move
@@ -208,36 +208,36 @@ export class BoardService {
   gitInit(): Promise<void> {
     return this.act(() => this.api.boardGitInit(this.id()));
   }
-  reorder(ids: number[]): Promise<void> {
-    return this.act(() => this.api.ticketReorder(this.id(), ids));
+  reorder(ids: number[], ws?: string): Promise<void> {
+    return this.act(() => this.api.ticketReorder(ws ?? this.id(), ids));
   }
-  move(id: number, to: TicketState): Promise<void> {
-    return this.act(() => this.api.ticketMove(this.id(), id, to));
+  move(id: number, to: TicketState, ws?: string): Promise<void> {
+    return this.act(() => this.api.ticketMove(ws ?? this.id(), id, to));
   }
   /** Start a ticket; resolves to the queued message when the board is full. */
-  async start(id: number): Promise<string | null> {
+  async start(id: number, ws?: string): Promise<string | null> {
     try {
-      return await this.api.ticketStart(this.id(), id);
+      return await this.api.ticketStart(ws ?? this.id(), id);
     } catch (e) {
       throw new Error(errText(e));
     }
   }
-  answer(id: number, text: string): Promise<void> {
-    return this.act(() => this.api.ticketAnswer(this.id(), id, text));
+  answer(id: number, text: string, ws?: string): Promise<void> {
+    return this.act(() => this.api.ticketAnswer(ws ?? this.id(), id, text));
   }
-  sendBack(id: number, notes: string): Promise<void> {
-    return this.act(() => this.api.ticketSendBack(this.id(), id, notes));
+  sendBack(id: number, notes: string, ws?: string): Promise<void> {
+    return this.act(() => this.api.ticketSendBack(ws ?? this.id(), id, notes));
   }
-  approve(id: number): Promise<void> {
-    return this.act(() => this.api.ticketApprove(this.id(), id));
+  approve(id: number, ws?: string): Promise<void> {
+    return this.act(() => this.api.ticketApprove(ws ?? this.id(), id));
   }
-  reset(id: number): Promise<void> {
-    return this.act(() => this.api.ticketReset(this.id(), id));
+  reset(id: number, ws?: string): Promise<void> {
+    return this.act(() => this.api.ticketReset(ws ?? this.id(), id));
   }
-  archiveDone(): Promise<void> {
-    return this.act(() => this.api.ticketArchiveDone(this.id()).then(() => undefined));
+  archiveDone(ws?: string): Promise<void> {
+    return this.act(() => this.api.ticketArchiveDone(ws ?? this.id()).then(() => undefined));
   }
-  remove(id: number): Promise<void> {
-    return this.act(() => this.api.ticketDelete(this.id(), id));
+  remove(id: number, ws?: string): Promise<void> {
+    return this.act(() => this.api.ticketDelete(ws ?? this.id(), id));
   }
 }

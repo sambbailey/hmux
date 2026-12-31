@@ -83,12 +83,12 @@ export function labelFor(id: number, t: TicketDto | null | undefined): string {
   selector: 'hmx-ticket-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ClaudeMarkComponent],
-  host: { '[class.blocked]': 'ticket().state === "blocked" || stuck()', '[class.planning]': 'open()' },
+  host: { '[class.blocked]': 'ticket().state === "blocked" || stuck()', '[class.planning]': 'open()', '[class.away]': 'away()' },
   template: `
     @if (ticket().naming) { <div class="title naming" [title]="ticket().title">Naming…</div> } @else { <div class="title">{{ ticket().title }}</div> }
     <div class="row">
       @if (open() || hasAgent()) { <hmx-claude-mark [size]="12" /> }
-      <span class="who" [class.none]="!open() && !hasAgent()">{{ who() }}</span>
+      <span class="who" [class.none]="!open() && !hasAgent()">{{ who() }}@if (machine(); as m) { · {{ m }}}</span>
       @if (isEpic()) { <span class="hmx-tag">EPIC</span> }
       <span class="id mono">{{ label() }}</span>
     </div>
@@ -97,6 +97,8 @@ export function labelFor(id: number, t: TicketDto | null | undefined): string {
       <div class="row">
         @if (s.kind === 'ok') {
           <svg class="tick" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        } @else if (there()) {
+          <span class="dot" data-status="there" aria-hidden="true"></span>
         } @else if (dot() === 'running' || dot() === 'needs_you' || dot() === 'limited' || dot() === 'checks') {
           <span class="dot" [attr.data-status]="dot()" aria-hidden="true"></span>
         }
@@ -124,15 +126,18 @@ export function labelFor(id: number, t: TicketDto | null | undefined): string {
     }
     :host(:hover) { border-color: var(--field-border); }
     :host(.blocked) { background: var(--needs-you-bg); border-color: var(--needs-you-line); }
+    /* Its machine can't be reached. */
+    :host(.away) { opacity: 0.45; }
     /* Being planned with Claude: an outline, not yet a solid card. */
     :host(.planning) { background: transparent; border-style: dashed; }
     .title { color: var(--text); font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
     .title.naming { color: var(--text-3); }
     .row { display: flex; align-items: center; gap: 7px; min-height: 16px; min-width: 0; color: var(--text-3); }
-    .who { color: var(--text-2); white-space: nowrap; }
+    .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); white-space: nowrap; }
     .who.none { color: var(--text-3); }
     .id, .meta { flex: none; margin-left: auto; white-space: nowrap; font-size: calc(11px * var(--text-scale, 1)); }
     .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
+    .dot[data-status='there'] { background: var(--st-done); }
     .dot[data-status='needs_you'] { background: var(--st-needs-you); }
     .dot[data-status='limited'] { box-sizing: border-box; width: 7px; height: 7px; background: transparent; border: 1.5px solid var(--text-3); }
     /* Its checks run: a plain pulsing dot, as on its agent's tab. */
@@ -152,6 +157,12 @@ export function labelFor(id: number, t: TicketDto | null | undefined): string {
 })
 export class TicketCardComponent {
   readonly ticket = input.required<TicketDto>();
+  /** The machine it lives on; '' when the workspace isn't linked. */
+  readonly machine = input('');
+  /** Its machine can't be reached. */
+  readonly away = input(false);
+  /** The remote's name while its merged work is not on this Mac yet. */
+  readonly unbrought = input('');
   /** The ticket `startsAfter` names, for its label. */
   readonly waitsFor = input<TicketDto | null>(null);
   /** Claude is planning it (a planner is open and the plan isn't approved). */
@@ -182,6 +193,8 @@ export class TicketCardComponent {
     const d = ticketDot(this.ticket());
     return d === 'running' && this.limitMs() !== null ? 'limited' : d;
   });
+  /** Merged, but only on the remote so far. */
+  protected readonly there = computed(() => this.ticket().state === 'done' && !!this.unbrought() && !this.ticket().moving);
   protected readonly stuck = computed(() => planStuck(this.ticket().autoPlan));
   /** A planning chat is at work on it; one that only waits or has finished doesn't count. */
   protected readonly open = computed(() => this.planning() && (this.ticket().autoPlan ?? 'planning') === 'planning');
@@ -211,6 +224,7 @@ export class TicketCardComponent {
   /** The one status line, most urgent first; null when there is nothing to say. */
   protected readonly status = computed<CardStatus | null>(() => {
     const t = this.ticket();
+    if (t.moving) return { text: `${t.moving.out ? 'Moving to' : 'Arriving from'} ${t.moving.machine}`, kind: 'plain' };
     if (t.state === 'blocked') return { text: 'Needs you', kind: 'needs' };
     if (t.autoPlan && this.stuck()) return { text: autoPlanWords(t, this.waitsFor()), kind: 'needs' };
     // Before the problems: an earlier failure or retry must not hide what happens now.
@@ -235,6 +249,11 @@ export class TicketCardComponent {
     if (t.state === 'review' && t.proof === 'gave_up') return { text: 'Proof gave up', kind: 'err' };
     // Merged work has no problems left to act on.
     if (t.state === 'done') {
+      const on = this.unbrought();
+      if (on) {
+        const how = t.proof === 'proved' ? ' · proved' : t.proof === 'partly' ? ' · not fully proved' : '';
+        return { text: `Merged on ${on}${how}`, kind: 'plain' };
+      }
       if (t.proof === 'proved') return { text: 'Merged · proved', kind: 'ok' };
       if (t.proof === 'partly') return { text: 'Merged · not fully proved', kind: 'plain' };
       return { text: 'Merged', kind: 'ok' };
@@ -266,6 +285,7 @@ export class TicketCardComponent {
   });
   protected readonly elapsed = computed(() => {
     const t = this.ticket();
+    if (this.away()) return '';
     if (t.checks && t.state !== 'blocked') return formatElapsed(this.now() - t.checks.sinceMs);
     if (t.state !== 'in_progress' && t.state !== 'blocked') return '';
     // `updatedMs` moves on every progress note, diff refresh or base check, so it

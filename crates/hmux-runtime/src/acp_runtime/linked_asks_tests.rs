@@ -37,6 +37,9 @@ fn pair(box_script: Script) -> (Fx, Fx, String) {
         push_after: false,
         undo: None,
         skip_tip: None,
+        new_on_remote: false,
+        share_settings: false,
+        numbered: false,
     });
     connect(&mac, &there, |_, _| None);
     (mac, there, to)

@@ -481,9 +481,11 @@ impl TicketEngine {
         let unchecked = self.with_db(|db| {
             let tickets = db.tickets(project)?;
             let plans = db.auto_plans(project)?;
+            let moving = super::moves::held_ids(db, project, &tickets)?;
             Ok::<_, anyhow::Error>(tickets.into_iter().find(|t| {
                 let a = plans.get(&t.id);
                 unplanned(t, a)
+                    && !moving.contains(&t.id)
                     && held.is_none_or(|at| t.created_ms > at)
                     && a.is_some_and(|a| a.phase == Phase::Checking && a.checker.is_none())
             }))
@@ -499,6 +501,7 @@ impl TicketEngine {
                 let a = plans.get(&t.id);
                 unplanned(t, a) && a.is_some_and(|a| at_work(a.phase))
             });
+            let moving = super::moves::held_ids(db, project, &tickets)?;
             let next = tickets.iter().find(|t| {
                 let a = plans.get(&t.id);
                 // A queued one may hold part of a plan: its planner goes on.
@@ -508,6 +511,7 @@ impl TicketEngine {
                 };
                 unplanned(t, a)
                     && waits_for_us
+                    && !moving.contains(&t.id)
                     && held.is_none_or(|at| t.created_ms > at)
                     && !is_waiting(t, &tickets)
             });
@@ -1146,6 +1150,7 @@ impl TicketEngine {
     /// The owner opened the planner: the planning is theirs.
     pub(super) fn set_plan_manual(&self, project: &str, id: u32) -> Result<()> {
         let (asking, checker) = self.with_db(|db| {
+            super::moves::not_moving(db, project, id)?;
             let Some(t) = db.ticket(project, id)? else {
                 return Ok((None, None));
             };

@@ -30,6 +30,7 @@ import type { TicketField, TicketWords } from './ticket-editor.service';
       <textarea data-app-shortcuts #done class="body" rows="1" aria-label="Done when" spellcheck="false" placeholder="How will you know it works?" [value]="text().acceptance"
         (input)="on('acceptance', $any($event.target))" (focus)="focused.emit('acceptance')" (blur)="focused.emit(null)" (paste)="strip()?.paste($event)"></textarea>
     </section>
+    <ng-content select="[runsOn]" />
     @if (ticket(); as t) {
       @if (t.design || t.mockPath) {
         <section class="in">
