@@ -167,6 +167,9 @@ fn only_the_linked_machine_can_be_named() {
         push_after: false,
         undo: None,
         skip_tip: None,
+        new_on_remote: false,
+        share_settings: false,
+        numbered: false,
     };
     let put = |l: &mut Option<WorkspaceLink>| {
         *l = Some(link.clone());
