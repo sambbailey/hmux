@@ -495,6 +495,20 @@ pub struct Workspace {
     /// The same project on a remote, whose work can be brought in here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<WorkspaceLink>,
+    /// Remotes this workspace was unlinked from whose ticket moves may not
+    /// be finished there yet (see [`Store::set_link`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlinked: Vec<UnlinkedPair>,
+}
+
+/// A remote workspace this one was linked to, kept until the Mac has
+/// finished any ticket move the unlink cut off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlinkedPair {
+    pub remote_id: String,
+    pub remote_name: String,
+    pub remote_workspace_id: String,
 }
 
 /// A workspace's link to its twin on a remote. Kept on the Mac only.
@@ -987,11 +1001,14 @@ impl Store {
             sims: vec![],
             sim_choice: SimChoice::default(),
             link: None,
+            unlinked: vec![],
         });
         Ok((id, true))
     }
 
-    /// Set or drop the workspace's link to a remote.
+    /// Set or drop the workspace's link to a remote. A pair (remote and
+    /// remote workspace) the link leaves is remembered in
+    /// [`Workspace::unlinked`]; linking a remembered pair again forgets it.
     pub fn set_link(
         &mut self,
         id: &WorkspaceId,
@@ -1002,7 +1019,47 @@ impl Store {
             .iter_mut()
             .find(|w| &w.id == id)
             .ok_or_else(|| anyhow!("unknown workspace {}", id.0))?;
+        let same = |a: &WorkspaceLink, b: &WorkspaceLink| {
+            a.remote_id == b.remote_id && a.remote_workspace_id == b.remote_workspace_id
+        };
+        if let Some(old) = &w.link {
+            let kept = link.as_ref().is_some_and(|new| same(old, new));
+            let known = w.unlinked.iter().any(|p| {
+                p.remote_id == old.remote_id && p.remote_workspace_id == old.remote_workspace_id
+            });
+            if !kept && !known {
+                w.unlinked.push(UnlinkedPair {
+                    remote_id: old.remote_id.clone(),
+                    remote_name: old.remote_name.clone(),
+                    remote_workspace_id: old.remote_workspace_id.clone(),
+                });
+            }
+        }
+        if let Some(new) = &link {
+            w.unlinked.retain(|p| {
+                !(p.remote_id == new.remote_id && p.remote_workspace_id == new.remote_workspace_id)
+            });
+        }
         w.link = link;
+        Ok(())
+    }
+
+    /// Forget an unlinked pair once its moves are finished. Forgetting a
+    /// pair that is not remembered is fine.
+    pub fn forget_unlinked(
+        &mut self,
+        id: &WorkspaceId,
+        remote_id: &str,
+        remote_workspace_id: &str,
+    ) -> anyhow::Result<()> {
+        let w = self
+            .workspaces
+            .iter_mut()
+            .find(|w| &w.id == id)
+            .ok_or_else(|| anyhow!("unknown workspace {}", id.0))?;
+        w.unlinked.retain(|p| {
+            !(p.remote_id == remote_id && p.remote_workspace_id == remote_workspace_id)
+        });
         Ok(())
     }
 
@@ -3436,6 +3493,7 @@ mod tests {
             sims: vec![],
             sim_choice: SimChoice::default(),
             link: None,
+            unlinked: vec![],
         });
         s.ensure_home(&real).unwrap();
         assert_eq!(s.workspaces.len(), 1);
@@ -3499,6 +3557,7 @@ mod tests {
                 sims: vec![],
                 sim_choice: SimChoice::default(),
                 link: None,
+                unlinked: vec![],
             });
         }
         s.ensure_home(&home).unwrap();
@@ -3528,6 +3587,7 @@ mod tests {
             sims: vec![],
             sim_choice: SimChoice::default(),
             link: None,
+            unlinked: vec![],
         });
         assert!(
             s.ensure_home(&real).unwrap(),
@@ -3993,6 +4053,78 @@ mod tests {
         let old = r#"{"id":"w1","name":"a","path":"/tmp/a","agents":[]}"#;
         let w: Workspace = serde_json::from_str(old).unwrap();
         assert_eq!(w.link, None);
+        assert!(w.unlinked.is_empty());
+    }
+
+    fn a_link(remote_id: &str, remote_workspace_id: &str) -> WorkspaceLink {
+        WorkspaceLink {
+            remote_id: remote_id.into(),
+            remote_name: format!("{remote_id} box"),
+            remote_workspace_id: remote_workspace_id.into(),
+            remote_path: "/home/sam/code".into(),
+            auto_bring_in: false,
+            push_after: false,
+            new_on_remote: false,
+            share_settings: false,
+            numbered: false,
+            undo: None,
+            skip_tip: None,
+        }
+    }
+
+    #[test]
+    fn unlinking_remembers_the_pair_until_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("store.json");
+        let mut store = Store::load(&file).unwrap();
+        let (id, _) = store.add_workspace("a", dir.path()).unwrap();
+        store.set_link(&id, Some(a_link("devbox", "w9"))).unwrap();
+        store.set_link(&id, None).unwrap();
+        let want = vec![UnlinkedPair {
+            remote_id: "devbox".into(),
+            remote_name: "devbox box".into(),
+            remote_workspace_id: "w9".into(),
+        }];
+        assert_eq!(store.workspace(&id).unwrap().unlinked, want);
+        store.save().unwrap();
+        let mut again = Store::load(&file).unwrap();
+        assert_eq!(again.workspace(&id).unwrap().unlinked, want);
+        again.forget_unlinked(&id, "devbox", "w9").unwrap();
+        assert!(again.workspace(&id).unwrap().unlinked.is_empty());
+        again.forget_unlinked(&id, "devbox", "w9").unwrap();
+        assert!(again
+            .forget_unlinked(&WorkspaceId("nope".into()), "devbox", "w9")
+            .is_err());
+    }
+
+    #[test]
+    fn changing_a_links_settings_remembers_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(&dir.path().join("store.json")).unwrap();
+        let (id, _) = store.add_workspace("a", dir.path()).unwrap();
+        store.set_link(&id, Some(a_link("devbox", "w9"))).unwrap();
+        let mut changed = a_link("devbox", "w9");
+        changed.push_after = true;
+        store.set_link(&id, Some(changed)).unwrap();
+        assert!(store.workspace(&id).unwrap().unlinked.is_empty());
+    }
+
+    #[test]
+    fn linking_the_same_pair_again_forgets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(&dir.path().join("store.json")).unwrap();
+        let (id, _) = store.add_workspace("a", dir.path()).unwrap();
+        store.set_link(&id, Some(a_link("devbox", "w9"))).unwrap();
+        store.set_link(&id, None).unwrap();
+        store.set_link(&id, Some(a_link("devbox", "w9"))).unwrap();
+        assert!(store.workspace(&id).unwrap().unlinked.is_empty());
+
+        // Linking a different pair keeps the first one remembered.
+        store.set_link(&id, Some(a_link("other", "w1"))).unwrap();
+        let left = &store.workspace(&id).unwrap().unlinked;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].remote_id, "devbox");
+        assert_eq!(left[0].remote_workspace_id, "w9");
     }
 
     #[test]

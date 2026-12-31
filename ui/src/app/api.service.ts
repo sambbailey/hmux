@@ -464,6 +464,13 @@ export interface WorkspaceLinkDto {
   /** A tip the owner undid: not brought in by itself again. */
   skipTip?: string | null;
 }
+/** A remote this Mac workspace was unlinked from, kept until the Mac has finished the
+ *  ticket moves the unlink cut off. */
+export interface UnlinkedPairDto {
+  remoteId: string;
+  remoteName: string;
+  remoteWorkspaceId: string;
+}
 export interface WorkspaceDto {
   id: string;
   name: string;
@@ -488,6 +495,8 @@ export interface WorkspaceDto {
   sims?: SimTab[];
   simChoice?: SimChoice;
   link?: WorkspaceLinkDto;
+  /** Remotes unlinked while a ticket move may be cut off there. */
+  unlinked?: UnlinkedPairDto[];
 }
 export interface FsEntryDto {
   name: string;

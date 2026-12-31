@@ -164,7 +164,9 @@ must be connected and running a version of hmux that knows linking.
   carries on, and nothing is lost.
 
 To unlink: Settings › Board → **Unlink**. You get two workspaces again; nothing is
-deleted.
+deleted. A ticket whose move was cut off stays held on the remote until that remote
+next connects to the Mac; the Mac then finishes the move, so the ticket is on one
+machine only.
 
 ## Schedules
 

@@ -1042,6 +1042,137 @@ fn raise_duplicate_open_title_is_skipped() {
     assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().review_raised, 1);
 }
 
+const RAISED: &str = "Earlier reviews of this ticket already raised these";
+
+/// Send the reviewed ticket back and submit it again; returns the next
+/// reviewer's prompt and tab id.
+fn review_again(e: &Env, rv: &str) -> (String, String) {
+    rcall(e, rv, "review_send_back", json!({"notes": "fix it"})).unwrap();
+    e.eng.idle();
+    commit_file(e, "again.txt");
+    call(e, "ticket_submit_for_review", json!({"summary": "again"})).unwrap();
+    e.eng.idle();
+    let next = e
+        .eng
+        .detail(P, 1)
+        .unwrap()
+        .run
+        .and_then(|r| r.review_agent_id)
+        .expect("a second reviewer tab");
+    let prompt = e
+        .host
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            HostCall::Prompt { agent, text, .. } if agent == next => Some(text),
+            _ => None,
+        })
+        .expect("a second review prompt");
+    (prompt, next)
+}
+
+fn raise(e: &Env, rv: &str, title: &str, description: &str) -> String {
+    rcall(
+        e,
+        rv,
+        "review_raise_ticket",
+        json!({"title": title, "description": description}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_later_review_is_given_what_earlier_ones_raised() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    let first = prompts(&e).pop().unwrap();
+    assert!(!first.contains(RAISED), "{first}");
+    raise(&e, &rv, "Fix flaky test", "it flakes\non CI");
+
+    let (second, rv2) = review_again(&e, &rv);
+    assert!(second.contains(RAISED), "{second}");
+    assert!(
+        second.contains("Do not raise the same problem again, even in other words"),
+        "{second}"
+    );
+    assert!(
+        second
+            .lines()
+            .any(|l| l == "- T-2 \"Fix flaky test\": it flakes on CI"),
+        "{second}"
+    );
+    let again = raise(&e, &rv2, "FIX flaky test", "d");
+    assert!(
+        again.contains("Skipped") && again.contains("T-2"),
+        "{again}"
+    );
+}
+
+#[test]
+fn a_later_review_is_given_only_its_own_open_raised_tickets() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    let add = |project: &str, title: &str, by: CreatedBy| {
+        let mut t = new_ticket(title, true, None);
+        t.created_by = by;
+        t.description = String::new();
+        e.eng
+            .with_db(|db| db.create_ticket(project, t, 1))
+            .unwrap()
+            .id
+    };
+    let open = add(P, "Open one", CreatedBy::Reviewer(1));
+    let done = add(P, "Finished one", CreatedBy::Reviewer(1));
+    e.eng
+        .with_db(|db| {
+            db.transition(P, done, |t| {
+                t.state = TicketState::Done;
+                Ok(Vec::new())
+            })
+        })
+        .unwrap();
+    add(P, "Other review", CreatedBy::Reviewer(99));
+    add(P, "Agent follow-up", CreatedBy::Ticket(1));
+    add("q", "Other workspace", CreatedBy::Reviewer(1));
+
+    let (second, _) = review_again(&e, &rv);
+    let line = format!("- T-{open} \"Open one\"");
+    assert!(second.lines().any(|l| l == line), "{second}");
+    for title in [
+        "Finished one",
+        "Other review",
+        "Agent follow-up",
+        "Other workspace",
+    ] {
+        assert!(!second.contains(title), "{title}: {second}");
+    }
+}
+
+#[test]
+fn a_later_review_with_nothing_raised_has_no_empty_section() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    let (second, _) = review_again(&e, &rv);
+    assert!(!second.contains(RAISED), "{second}");
+}
+
+#[test]
+fn a_custom_reviewer_prompt_gets_the_raised_tickets_too() {
+    let Some((e, rv)) = under_review(json!({"reviewer_prompt": "Review {{label}} please."})) else {
+        return;
+    };
+    raise(&e, &rv, "Fix flaky test", &"x".repeat(400));
+    let (second, _) = review_again(&e, &rv);
+    assert!(second.starts_with("Review T-1 please."), "{second}");
+    assert!(second.contains(RAISED), "{second}");
+    assert!(second.contains(&"x".repeat(300)), "{second}");
+    assert!(!second.contains(&"x".repeat(301)), "{second}");
+}
+
 #[test]
 fn reviewer_may_read_and_run_the_check_command_but_edits_are_not_listed() {
     let Some((e, rv)) = under_review(json!({})) else {

@@ -2,8 +2,9 @@
 
 use std::path::Path;
 
+use super::earlier_answers::cut;
 use super::machine::ConflictWith;
-use super::{EventRow, PlanStep, StepStatus};
+use super::{CreatedBy, EventRow, PlanStep, StepStatus, Ticket, TicketState};
 
 pub const DEFAULT_PROMPT: &str = "\
 Your single goal is ticket {{label}}: \"{{title}}\".
@@ -240,6 +241,31 @@ pub fn epic_review_plan_block(steps: &[PlanStep], subs: &[(String, Vec<PlanStep>
         out.push_str(&format!("\n{label}:\n{}", steps_text(steps, true)));
     }
     out
+}
+
+const RAISED_CHARS: usize = 300;
+
+/// For a reviewer of ticket `id`: the tickets earlier reviews of it raised that
+/// are not Done, in the order given. `None` when there are none.
+pub fn raised_earlier_block(id: u32, tickets: &[Ticket]) -> Option<String> {
+    let lines: String = tickets
+        .iter()
+        .filter(|t| t.created_by == CreatedBy::Reviewer(id) && t.state != TicketState::Done)
+        .map(|t| {
+            let mut line = format!("- {} \"{}\"", t.label(), t.title);
+            let about = cut(&t.description, RAISED_CHARS);
+            if !about.is_empty() {
+                line = format!("{line}: {about}");
+            }
+            line + "\n"
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "\nEarlier reviews of this ticket already raised these, and they are still open. \
+             Do not raise the same problem again, even in other words:\n{lines}"
+        )
+    })
 }
 
 /// Rides in a reviewer prompt: what the agent settled without the owner in

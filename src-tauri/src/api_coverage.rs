@@ -85,6 +85,7 @@ mod tests {
         "link_identity",
         "link_identity_fill",
         "link_remove",
+        "link_forget",
         "link_options",
         "link_set",
         "link_fetch",

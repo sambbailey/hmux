@@ -1,5 +1,5 @@
 import { computed, effect, inject, Injectable, Signal, signal, untracked } from '@angular/core';
-import { FileChangeDto, TicketState, WorkspaceDto, WorkspaceLinkDto } from '../api.service';
+import { FileChangeDto, TicketState, UnlinkedPairDto, WorkspaceDto, WorkspaceLinkDto } from '../api.service';
 import { RemotesService } from '../remotes.service';
 import { LOCAL, RoutingTransport } from '../transport-routing';
 import { WorkspaceStore } from '../workspace-store';
@@ -10,6 +10,7 @@ export const LINK_CALLS = [
   'link_identity',
   'link_identity_fill',
   'link_remove',
+  'link_forget',
   'link_options',
   'link_set',
   'link_fetch',
@@ -125,7 +126,8 @@ export class LinkService {
     () => this.store.workspaces().filter((w): w is WorkspaceDto & { link: WorkspaceLinkDto } => !w.connectionId && !!w.link).map((w) => ({ id: w.id, link: w.link })),
     { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
-  private readonly connected = computed(
+  /** Ids of the remotes connected now. */
+  readonly connected = computed(
     () => Object.entries(this.remotes.status()).filter(([, s]) => s.state === 'connected').map(([id]) => id),
     { equal: (a, b) => a.join() === b.join() },
   );
@@ -227,6 +229,11 @@ export class LinkService {
     await this.mac('link_remove', { workspaceId: id });
     this.states.update(({ [id]: _, ...rest }) => rest);
     this.clear(id);
+  }
+
+  /** Forget a remote unlinked earlier, once its moves are finished. */
+  async forget(id: string, pair: UnlinkedPairDto): Promise<void> {
+    await this.mac('link_forget', { workspaceId: id, remoteId: pair.remoteId, remoteWorkspaceId: pair.remoteWorkspaceId });
   }
 
   async options(id: string, o: LinkOptions): Promise<void> {
