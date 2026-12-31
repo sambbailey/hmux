@@ -1974,7 +1974,24 @@ impl TicketTools for TicketEngine {
         tool: &str,
         args: &Value,
     ) -> Result<String, String> {
-        TicketEngine::board_call(self, agent_id, project, tool, args)
+        // Only a chat of this machine comes this way, so a call is passed on once.
+        let machine = args.get("machine").and_then(Value::as_str);
+        let machine = machine.map(str::trim).unwrap_or_default();
+        if !matches!(
+            machine.to_lowercase().as_str(),
+            "" | "this mac" | "this machine"
+        ) {
+            return self.host().linked_board(project, machine, tool, args);
+        }
+        let mut body = TicketEngine::board_call(self, agent_id, project, tool, args)?;
+        if tool == "board_list" {
+            if let Some(m) = self.host().linked_machine(project) {
+                body.push_str(&format!(
+                    "\nThis is this machine's board. This workspace is linked to {m}, which has its own board and ticket numbers: pass machine: \"{m}\" to use it.\n"
+                ));
+            }
+        }
+        Ok(body)
     }
 }
 

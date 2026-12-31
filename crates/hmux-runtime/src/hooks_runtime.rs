@@ -925,6 +925,10 @@ pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
             if let Some(resp) = crate::sim_tools::handle(&request_app, &req) {
                 return resp;
             }
+            // A board call from a linked Mac (`hmux-hook link-board`).
+            if let Some(resp) = crate::link::board::handle(&request_app, &req) {
+                return resp;
+            }
             // A terminal Claude Code tab's board tools (`hmux-hook mcp`, role `tab`).
             let caller = |id: &str| {
                 lock(&state.store)
