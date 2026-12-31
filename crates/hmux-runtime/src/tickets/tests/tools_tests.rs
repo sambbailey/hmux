@@ -1,11 +1,13 @@
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use super::*;
+use crate::link::board::Fail;
 use crate::tickets::db::Db;
 use crate::tickets::engine::{AgentEvent, TicketEngine};
 use crate::tickets::fake_host::{FakeHost, HostCall};
@@ -3935,4 +3937,150 @@ fn chats_message_ticket_agents_reads_the_live_config() {
         })
         .unwrap();
     assert!(e.eng.chats_message_ticket_agents(P));
+}
+
+/// A board with no tickets, in a workspace linked to `machine`.
+fn linked_env(machine: Option<&str>, new_there: bool) -> Option<Env> {
+    let e = env_with(json!({"auto_start": false}), false)?;
+    *e.host.linked.lock().unwrap() = machine.map(String::from);
+    e.host.new_on_linked.store(new_there, Ordering::SeqCst);
+    Some(e)
+}
+
+fn chat_call(e: &Env, tool: &str, args: Value) -> Result<String, String> {
+    TicketTools::board_call(&e.eng, "chat-1", P, tool, &args)
+}
+
+fn says(e: &Env, answer: Result<&str, Fail>) {
+    let answer = answer.map(String::from);
+    e.host.linked_says.lock().unwrap().push_back(answer);
+}
+
+fn linked_calls(e: &Env) -> Vec<(String, String, Value)> {
+    e.host.linked_calls.lock().unwrap().clone()
+}
+
+fn here(e: &Env) -> usize {
+    e.eng.tickets(P).unwrap().len()
+}
+
+#[test]
+fn a_new_ticket_goes_where_new_tickets_run() {
+    let Some(e) = linked_env(Some("devbox"), true) else {
+        return;
+    };
+    says(&e, Ok("Created T-9 in Backlog."));
+    let out = chat_call(&e, "board_create", json!({"title": "Export"})).unwrap();
+    assert!(out.starts_with("Created T-9 in Backlog."), "{out}");
+    assert!(
+        out.contains("devbox's board") && out.contains("machine: \"devbox\""),
+        "{out}"
+    );
+    assert_eq!(linked_calls(&e).len(), 1);
+    assert_eq!(linked_calls(&e)[0].0, "devbox");
+    assert_eq!(linked_calls(&e)[0].1, "board_create");
+    assert_eq!(here(&e), 0);
+    let list = chat_call(&e, "board_list", json!({})).unwrap();
+    assert!(list.contains("New tickets go there"), "{list}");
+
+    // Named, it says so too.
+    says(&e, Ok("Created T-10 in Backlog."));
+    let named = json!({"title": "Named", "machine": "Devbox"});
+    let out = chat_call(&e, "board_create", named).unwrap();
+    assert!(out.contains("devbox's board"), "{out}");
+
+    let Some(e) = linked_env(Some("devbox"), false) else {
+        return;
+    };
+    let out = chat_call(&e, "board_create", json!({"title": "Export"})).unwrap();
+    assert!(out.ends_with("It is on this Mac's board."), "{out}");
+    assert!(linked_calls(&e).is_empty());
+    assert_eq!(here(&e), 1);
+    let list = chat_call(&e, "board_list", json!({})).unwrap();
+    assert!(!list.contains("New tickets go there"), "{list}");
+}
+
+#[test]
+fn a_new_ticket_is_made_here_while_the_remote_is_away() {
+    for why in [
+        Fail::NotSent("devbox did not answer. Nothing was sent.".into()),
+        Fail::Unlinked("devbox is no longer a saved remote.".into()),
+    ] {
+        let Some(e) = linked_env(Some("devbox"), true) else {
+            return;
+        };
+        says(&e, Err(why.clone()));
+        let out = chat_call(&e, "board_create", json!({"title": "Export"})).unwrap();
+        assert!(out.contains(&why.text()), "{out}");
+        assert!(out.contains("on this Mac's board"), "{out}");
+        assert_eq!(here(&e), 1);
+    }
+}
+
+#[test]
+fn a_new_ticket_is_never_made_twice() {
+    for why in [
+        Fail::Lost("The call may have gone through.".into()),
+        Fail::Refused("The board there says no.".into()),
+    ] {
+        let Some(e) = linked_env(Some("devbox"), true) else {
+            return;
+        };
+        says(&e, Err(why.clone()));
+        let err = chat_call(&e, "board_create", json!({"title": "Export"})).unwrap_err();
+        assert_eq!(err, why.text());
+        assert_eq!(here(&e), 0);
+    }
+}
+
+#[test]
+fn this_macs_own_name_means_here() {
+    for (linked, machine) in [
+        ("devbox", "Studio"),
+        ("devbox", "this mac"),
+        ("devbox", "This Machine"),
+        ("studio", "studio"),
+    ] {
+        let Some(e) = linked_env(Some(linked), true) else {
+            return;
+        };
+        let args = json!({"title": "Export", "machine": machine});
+        let out = chat_call(&e, "board_create", args).unwrap();
+        assert!(out.contains("this Mac's board"), "{machine}: {out}");
+        assert!(linked_calls(&e).is_empty(), "{machine}");
+        assert_eq!(here(&e), 1, "{machine}");
+    }
+}
+
+#[test]
+fn a_ticket_number_needs_its_machine() {
+    let Some(e) = linked_env(Some("devbox"), true) else {
+        return;
+    };
+    for extra in [("parent_id", json!(5)), ("after", json!("T-5"))] {
+        let mut args = json!({"title": "Export"});
+        args[extra.0] = extra.1;
+        let err = chat_call(&e, "board_create", args.clone()).unwrap_err();
+        assert!(err.contains("Pass machine"), "{err}");
+        assert!(linked_calls(&e).is_empty());
+        assert_eq!(here(&e), 0);
+        says(&e, Ok("Created T-9 in Backlog."));
+        args["machine"] = json!("devbox");
+        chat_call(&e, "board_create", args).unwrap();
+        assert_eq!(linked_calls(&e).len(), 1);
+        e.host.linked_calls.lock().unwrap().clear();
+    }
+}
+
+#[test]
+fn an_unlinked_board_says_nothing_of_machines() {
+    let Some(e) = linked_env(None, false) else {
+        return;
+    };
+    let out = chat_call(&e, "board_create", json!({"title": "Export"})).unwrap();
+    assert!(
+        !out.contains("board:") && !out.contains("this Mac") && !out.contains("'s board"),
+        "{out}"
+    );
+    assert_eq!(here(&e), 1);
 }
