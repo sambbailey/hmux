@@ -716,6 +716,33 @@ fn board_config_set_reports_field_errors_structurally() {
 }
 
 #[test]
+fn board_config_set_says_what_changed() {
+    let h = host_with_board();
+    let changed = || {
+        h.events
+            .lock()
+            .unwrap()
+            .drain(..)
+            .filter(|(e, _)| e == "board-config-changed")
+            .map(|(_, p)| p)
+            .collect::<Vec<_>>()
+    };
+    let set = |ws: Value, v: Value| {
+        dispatch(
+            &h,
+            "board_config_set",
+            json!({"workspaceId": ws, "partial": {"max_concurrent": v}}),
+        )
+    };
+    set(json!("p"), json!(3)).unwrap();
+    assert_eq!(changed(), [json!({"workspaceId": "p"})]);
+    set(Value::Null, json!(3)).unwrap();
+    assert_eq!(changed(), [json!({"workspaceId": null})]);
+    set(json!("p"), json!("lots")).unwrap_err();
+    assert!(changed().is_empty());
+}
+
+#[test]
 fn ticket_start_reports_started_as_null() {
     let h = host_with_board();
     let t = dispatch(
@@ -4333,6 +4360,67 @@ fn new_agent_look_is_one_nobody_on_the_team_has() {
         .and_then(|i| i.look.clone());
     assert_eq!(saved.as_deref(), look.as_str());
     assert!(new(&lead).is_err(), "not a teammate");
+}
+
+#[test]
+fn a_ticket_moves_between_two_hosts_with_only_json_between_them() {
+    let (mac, devbox) = (host_with_board(), host_with_board());
+    let t = dispatch(
+        &mac,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "Ship it", "description": "d", "acceptance": "a", "draft": true}),
+    )
+    .unwrap();
+    let pkg = dispatch(
+        &mac,
+        "ticket_move_out",
+        json!({"workspaceId": "p", "id": t["id"], "machine": "devbox"}),
+    )
+    .unwrap();
+    let key = pkg["key"].clone();
+    let rows = dispatch(&mac, "ticket_moves", json!({"workspaceId": "p"})).unwrap();
+    assert_eq!(rows[0]["status"], "held");
+    let put =
+        json!({"workspaceId": "p", "key": key, "n": 1, "file": {"name": "a.png", "data": "cG5n"}});
+    dispatch(&devbox, "ticket_move_put", put).unwrap();
+    // No screenshot: nothing to fetch.
+    let one = json!({"workspaceId": "p", "key": key, "n": 1});
+    dispatch(&mac, "ticket_move_file", one).unwrap_err();
+    let id = dispatch(
+        &devbox,
+        "ticket_move_in",
+        json!({"workspaceId": "p", "machine": "This Mac", "package": pkg}),
+    )
+    .unwrap();
+    for (host, end) in [(&mac, "remove"), (&devbox, "settle")] {
+        dispatch(
+            host,
+            "ticket_move_end",
+            json!({"workspaceId": "p", "key": key, "end": end}),
+        )
+        .unwrap();
+    }
+    let board = |h| dispatch(h, "board_state", json!({"workspaceId": "p"})).unwrap();
+    assert!(board(&mac)["tickets"].as_array().unwrap().is_empty());
+    assert_eq!(board(&devbox)["tickets"][0]["title"], "Ship it");
+    assert_eq!(board(&devbox)["tickets"][0]["id"], id);
+}
+
+#[test]
+fn board_numbers_reads_raises_and_never_lowers() {
+    let h = host_with_board();
+    let numbers = |at: Value| {
+        dispatch(
+            &h,
+            "board_numbers",
+            json!({"workspaceId": "p", "atLeast": at}),
+        )
+        .unwrap()
+    };
+    let read = dispatch(&h, "board_numbers", json!({"workspaceId": "p"})).unwrap();
+    assert_eq!(read, 1);
+    assert_eq!(numbers(json!(1000)), 1000);
+    assert_eq!(numbers(json!(7)), 1000);
 }
 
 /// Saved servers whose connections are never made.

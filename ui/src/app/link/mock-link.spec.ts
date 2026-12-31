@@ -5,7 +5,7 @@ import { vi } from 'vitest';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), Channel: class {} }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
-import { createLocalTransport, loadMockApi, seedMockRemote } from '../api.provider';
+import { createHmuxApi, createLocalTransport, loadMockApi, seedMockRemote } from '../api.provider';
 import { RemoteDto, RemoteStatus, RemotesService } from '../remotes.service';
 import { RoutingTransport } from '../transport-routing';
 import { WorkspaceStore } from '../workspace-store';
@@ -53,5 +53,16 @@ describe('the mock link scenes', () => {
     const links = await open('offline');
     expect(links.online('w1')()).toBe(false);
     expect(links.lastSeen('w1')()?.running).toBe(3);
+  });
+
+  it('each machine has its own board, and a move says it is not in the mock', async () => {
+    const api = createHmuxApi(win('ready'));
+    const [mine, theirs] = await Promise.all([api.boardState('w1'), api.boardState('r1')]);
+    expect(theirs.tickets.map((t) => t.id)).toEqual([1000, 1001, 1002, 42, 44, 45]);
+    expect(mine.tickets.some((t) => t.id === 1000)).toBe(false);
+    expect((await api.boardConfigGet('r1')).effective['check_command']).toBe('');
+    const transport = createLocalTransport(win('ready'));
+    await expect(transport.call('ticket_moves')).resolves.toEqual([]);
+    await expect(transport.call('ticket_move_out')).rejects.toMatchObject({ message: 'Not in the browser mock.' });
   });
 });

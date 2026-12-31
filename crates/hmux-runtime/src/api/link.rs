@@ -47,13 +47,13 @@ pub fn link_remove<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<(), String> 
 #[serde(rename_all = "camelCase")]
 pub struct LinkOptionsArgs {
     pub workspace_id: String,
-    pub auto_bring_in: bool,
-    pub push_after: bool,
+    #[serde(flatten)]
+    pub options: link::LinkOptions,
 }
 
-/// The link's two settings. Emits `workspaces-changed`.
+/// The link's settings. Emits `workspaces-changed`.
 pub fn link_options<H: Host>(host: &H, a: LinkOptionsArgs) -> Result<(), String> {
-    link::set_options(host, &a.workspace_id, a.auto_bring_in, a.push_after)
+    link::set_options(host, &a.workspace_id, &a.options)
 }
 
 #[derive(Debug, Deserialize)]

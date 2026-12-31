@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::autoplan::{AutoPlan, Phase};
@@ -246,6 +247,19 @@ CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
     "ALTER TABLE tickets ADD COLUMN model_pick TEXT;",
     "ALTER TABLE ticket_runs ADD COLUMN diff_sha TEXT;
     ALTER TABLE ticket_runs ADD COLUMN diff_stat TEXT;",
+    // Tickets moving between a linked pair: one row per move and direction.
+    r#"
+CREATE TABLE ticket_moves (
+    project_id TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    dir        TEXT NOT NULL,
+    status     TEXT NOT NULL,
+    machine    TEXT NOT NULL,
+    ticket_id  INTEGER,
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (project_id, key, dir)
+);
+"#,
 ];
 
 const AUTO_PLAN_COLS: &str =
@@ -281,6 +295,77 @@ fn write_auto_plan(conn: &Connection, project: &str, id: u32, a: &AutoPlan) -> R
             a.checks,
             a.check_failures,
             serde_json::to_string(&a.asks)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// A move of a ticket to (`out`) or from (`in`) `machine`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveRow {
+    pub key: String,
+    /// `out` or `in`.
+    pub dir: String,
+    /// `held`, then `moved` or `kept` for out, `settled` or `refused` for in.
+    pub status: String,
+    pub machine: String,
+    pub ticket_id: Option<u32>,
+}
+
+/// One ticket of a move, to create here. `new.parent_id`, `new.starts_after`
+/// and the plan's `sub` hold the ids it had there.
+#[derive(Debug, Clone)]
+pub struct MovedRow {
+    pub old_id: u32,
+    pub new: NewTicket,
+    pub design: String,
+    pub plan: Vec<PlanStep>,
+    pub plan_approved_ms: Option<u64>,
+    pub model_pick: Option<ModelPick>,
+    pub phase: Option<Phase>,
+    /// It lost the ticket it started after: it waits as a draft.
+    pub park: bool,
+}
+
+const MOVE_COLS: &str = "key, dir, status, machine, ticket_id";
+
+fn row_move(r: &Row) -> rusqlite::Result<MoveRow> {
+    Ok(MoveRow {
+        key: r.get(0)?,
+        dir: r.get(1)?,
+        status: r.get(2)?,
+        machine: r.get(3)?,
+        ticket_id: r.get(4)?,
+    })
+}
+
+fn load_move(conn: &Connection, project: &str, key: &str, dir: &str) -> Result<Option<MoveRow>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {MOVE_COLS} FROM ticket_moves \
+                 WHERE project_id = ?1 AND key = ?2 AND dir = ?3"
+            ),
+            params![project, key, dir],
+            row_move,
+        )
+        .optional()?)
+}
+
+fn write_move(conn: &Connection, project: &str, row: &MoveRow, now_ms: u64) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO ticket_moves \
+         (project_id, key, dir, status, machine, ticket_id, updated_ms) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            project,
+            row.key,
+            row.dir,
+            row.status,
+            row.machine,
+            row.ticket_id,
+            now_ms
         ],
     )?;
     Ok(())
@@ -738,6 +823,175 @@ impl Db {
 
     pub fn ticket(&self, project: &str, id: u32) -> Result<Option<Ticket>> {
         load_ticket(&self.conn, project, id)
+    }
+
+    /// The id the next ticket gets.
+    pub fn next_id(&self, project: &str) -> Result<u32> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT next_id FROM ticket_counters WHERE project_id = ?1",
+                [project],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(1))
+    }
+
+    /// Raise the counter to at least `at_least`; returns it.
+    pub fn raise_next_id(&mut self, project: &str, at_least: u32) -> Result<u32> {
+        Ok(self.conn.query_row(
+            "INSERT INTO ticket_counters (project_id, next_id) VALUES (?1, MAX(?2, 1)) \
+             ON CONFLICT(project_id) DO UPDATE SET next_id = MAX(next_id, ?2) \
+             RETURNING next_id",
+            params![project, at_least],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn moves(&self, project: &str) -> Result<Vec<MoveRow>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {MOVE_COLS} FROM ticket_moves WHERE project_id = ?1 ORDER BY updated_ms, rowid"
+        ))?;
+        let rows = stmt.query_map([project], row_move)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    pub fn move_row(&self, project: &str, key: &str, dir: &str) -> Result<Option<MoveRow>> {
+        load_move(&self.conn, project, key, dir)
+    }
+
+    pub fn set_move(&mut self, project: &str, row: &MoveRow, now_ms: u64) -> Result<()> {
+        write_move(&self.conn, project, row, now_ms)
+    }
+
+    /// Take back an arrival that hasn't happened: `insert_moved` with this key
+    /// fails from now on. An arrival that got here first is returned as it is.
+    pub fn refuse_move(&mut self, project: &str, key: &str, now_ms: u64) -> Result<MoveRow> {
+        if let Some(row) = load_move(&self.conn, project, key, "in")? {
+            return Ok(row);
+        }
+        let row = MoveRow {
+            key: key.to_string(),
+            dir: "in".into(),
+            status: "refused".into(),
+            machine: String::new(),
+            ticket_id: None,
+        };
+        write_move(&self.conn, project, &row, now_ms)?;
+        Ok(row)
+    }
+
+    /// Store how a held move ended. One that already ended is returned as it is.
+    pub fn end_held(&mut self, project: &str, row: &MoveRow, now_ms: u64) -> Result<MoveRow> {
+        if let Some(old) = load_move(&self.conn, project, &row.key, &row.dir)? {
+            if old.status != "held" {
+                return Ok(old);
+            }
+        }
+        write_move(&self.conn, project, row, now_ms)?;
+        Ok(row.clone())
+    }
+
+    /// The held move of this ticket, or of its epic.
+    pub fn held_move(&self, project: &str, id: u32) -> Result<Option<MoveRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {MOVE_COLS} FROM ticket_moves \
+                     WHERE project_id = ?1 AND status = 'held' AND (ticket_id = ?2 OR ticket_id = \
+                     (SELECT parent_id FROM tickets WHERE project_id = ?1 AND id = ?2))"
+                ),
+                params![project, id],
+                row_move,
+            )
+            .optional()?)
+    }
+
+    /// Create the tickets of an incoming move (the top one first) and hold
+    /// them, all or nothing; returns the top one's id. A key already in
+    /// returns its ticket, a refused one fails. `before_commit` gets the
+    /// (old, new) ids.
+    pub fn insert_moved(
+        &mut self,
+        project: &str,
+        row: &MoveRow,
+        tickets: &[MovedRow],
+        now_ms: u64,
+        before_commit: impl FnOnce(&[(u32, u32)]) -> Result<()>,
+    ) -> Result<u32> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(old) = load_move(&tx, project, &row.key, "in")? {
+            match old.ticket_id {
+                Some(id) if old.status != "refused" => return Ok(id),
+                _ => bail!("this move was taken back"),
+            }
+        }
+        let mut ids: Vec<(u32, u32)> = Vec::with_capacity(tickets.len());
+        let new_id =
+            |ids: &[(u32, u32)], old: u32| ids.iter().find(|(o, _)| *o == old).map(|(_, n)| *n);
+        for m in tickets {
+            let mut new = m.new.clone();
+            new.parent_id = new.parent_id.and_then(|old| new_id(&ids, old));
+            // A sibling may come later: set once every id is known.
+            new.starts_after = None;
+            let t = insert_ticket(&tx, project, new, now_ms)?;
+            ids.push((m.old_id, t.id));
+        }
+        for (m, &(_, id)) in tickets.iter().zip(&ids) {
+            let mut plan = m.plan.clone();
+            for step in &mut plan {
+                step.sub = step.sub.and_then(|old| new_id(&ids, old));
+            }
+            let pick = m
+                .model_pick
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
+            tx.execute(
+                "UPDATE tickets SET starts_after = ?3, design = ?4, plan = ?5, \
+                 plan_approved_ms = ?6, model_pick = ?7 WHERE project_id = ?1 AND id = ?2",
+                params![
+                    project,
+                    id,
+                    m.new.starts_after.and_then(|old| new_id(&ids, old)),
+                    m.design,
+                    serde_json::to_string(&plan)?,
+                    m.plan_approved_ms,
+                    pick
+                ],
+            )?;
+            if let Some(phase) = m.phase {
+                write_auto_plan(&tx, project, id, &AutoPlan::new(phase))?;
+            }
+            insert_event(
+                &tx,
+                project,
+                id,
+                None,
+                now_ms,
+                "moved_in",
+                &serde_json::json!({ "from": row.machine, "old": m.old_id }),
+            )?;
+            if m.park {
+                let kind = super::commands::PARKED_EVENT;
+                insert_event(&tx, project, id, None, now_ms, kind, &serde_json::json!({}))?;
+            }
+        }
+        let top = ids.first().ok_or_else(|| anyhow!("nothing to move"))?.1;
+        let held = MoveRow {
+            dir: "in".into(),
+            status: "held".into(),
+            ticket_id: Some(top),
+            ..row.clone()
+        };
+        write_move(&tx, project, &held, now_ms)?;
+        before_commit(&ids)?;
+        tx.commit()?;
+        Ok(top)
     }
 
     /// Record an event outside a transition (against the active run, if any).
@@ -3226,5 +3480,146 @@ mod tests {
             db.active_run("A", 1).unwrap().unwrap().level_scale,
             OLD_LEVEL_SCALE
         );
+    }
+
+    #[test]
+    fn raise_next_id_raises_and_never_lowers() {
+        let mut db = Db::open_in_memory().unwrap();
+        assert_eq!(db.next_id("A").unwrap(), 1);
+        assert_eq!(db.raise_next_id("A", 1000).unwrap(), 1000);
+        assert_eq!(db.raise_next_id("A", 5).unwrap(), 1000);
+        assert_eq!(db.create_ticket("A", nt("one"), 1).unwrap().id, 1000);
+        assert_eq!(db.next_id("A").unwrap(), 1001);
+        assert_eq!(db.next_id("B").unwrap(), 1);
+    }
+
+    fn moved(old_id: u32, new: NewTicket) -> MovedRow {
+        MovedRow {
+            old_id,
+            new,
+            design: String::new(),
+            plan: vec![],
+            plan_approved_ms: None,
+            model_pick: None,
+            phase: None,
+            park: false,
+        }
+    }
+
+    fn incoming(key: &str) -> MoveRow {
+        MoveRow {
+            key: key.into(),
+            dir: "in".into(),
+            status: "held".into(),
+            machine: "This Mac".into(),
+            ticket_id: None,
+        }
+    }
+
+    #[test]
+    fn insert_moved_maps_an_epics_ids() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("already here"), 1).unwrap();
+        let mut epic = moved(7, nt("epic"));
+        epic.new.kind = TicketKind::Epic;
+        epic.design = "d".into();
+        epic.plan = vec![step(1, "a"), step(2, "b")];
+        epic.plan[0].sub = Some(8);
+        epic.plan[1].sub = Some(9);
+        epic.plan_approved_ms = Some(5);
+        epic.phase = Some(Phase::Ready);
+        let child = |old, after| {
+            let mut m = moved(old, nt("sub"));
+            m.new.parent_id = Some(7);
+            m.new.starts_after = after;
+            m
+        };
+        let mut lost = child(8, Some(9));
+        lost.park = true;
+        let all = [epic, lost, child(9, None)];
+        let mut seen = vec![];
+        let top = db
+            .insert_moved("A", &incoming("k"), &all, 10, |ids| {
+                seen = ids.to_vec();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(top, 2);
+        assert_eq!(seen, [(7, 2), (8, 3), (9, 4)]);
+        let t = db.ticket("A", 2).unwrap().unwrap();
+        assert_eq!(t.design, "d");
+        assert_eq!(
+            t.plan.iter().map(|s| s.sub).collect::<Vec<_>>(),
+            [Some(3), Some(4)]
+        );
+        assert_eq!(t.plan_approved_ms, Some(5));
+        assert_eq!(db.auto_plan("A", 2).unwrap().unwrap().phase, Phase::Ready);
+        let c = db.ticket("A", 3).unwrap().unwrap();
+        assert_eq!((c.parent_id, c.starts_after), (Some(2), Some(4)));
+        let kinds: Vec<_> = db
+            .events("A", 3)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, ["created", "moved_in", "parked"]);
+        // Held: the epic and, through it, its sub-tasks.
+        assert_eq!(db.held_move("A", 3).unwrap().unwrap().ticket_id, Some(2));
+        assert_eq!(db.held_move("A", 1).unwrap(), None);
+        // The same key again creates nothing.
+        let again = db
+            .insert_moved("A", &incoming("k"), &all, 11, |_| panic!("no commit"))
+            .unwrap();
+        assert_eq!(again, 2);
+        assert_eq!(db.tickets("A").unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_move_that_is_no_longer_held_is_not_overwritten() {
+        let mut db = Db::open_in_memory().unwrap();
+        let all = [moved(1, nt("one"))];
+        let id = db
+            .insert_moved("A", &incoming("k"), &all, 1, |_| Ok(()))
+            .unwrap();
+        let row = db.refuse_move("A", "k", 2).unwrap();
+        assert_eq!((row.status.as_str(), row.ticket_id), ("held", Some(id)));
+        assert_eq!(db.move_row("A", "k", "in").unwrap(), Some(row.clone()));
+
+        let as_status = |status: &str| MoveRow {
+            status: status.into(),
+            ..row.clone()
+        };
+        assert_eq!(
+            db.end_held("A", &as_status("settled"), 3).unwrap().status,
+            "settled"
+        );
+        assert_eq!(
+            db.end_held("A", &as_status("refused"), 4).unwrap().status,
+            "settled"
+        );
+
+        assert_eq!(db.refuse_move("A", "new", 5).unwrap().status, "refused");
+        let e = db
+            .insert_moved("A", &incoming("new"), &all, 6, |_| Ok(()))
+            .unwrap_err();
+        assert!(e.to_string().contains("taken back"), "{e}");
+    }
+
+    #[test]
+    fn insert_moved_refuses_a_refused_key_and_rolls_back() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut row = incoming("k");
+        row.status = "refused".into();
+        db.set_move("A", &row, 1).unwrap();
+        let all = [moved(1, nt("one"))];
+        let e = db.insert_moved("A", &row, &all, 2, |_| Ok(())).unwrap_err();
+        assert!(e.to_string().contains("taken back"), "{e}");
+        let e = db
+            .insert_moved("A", &incoming("j"), &all, 2, |_| bail!("no disk"))
+            .unwrap_err();
+        assert!(e.to_string().contains("no disk"));
+        assert!(db.tickets("A").unwrap().is_empty());
+        assert_eq!(db.move_row("A", "j", "in").unwrap(), None);
+        assert_eq!(db.next_id("A").unwrap(), 1);
     }
 }

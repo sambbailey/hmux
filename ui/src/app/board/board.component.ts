@@ -8,6 +8,8 @@ import { TicketCardComponent, ticketDot, ticketLabel } from './ticket-card.compo
 import { ScheduleDialogComponent } from './schedule-dialog.component';
 import { SchedulesMenuComponent } from './schedules-menu.component';
 import { SchedulesService } from './schedules.service';
+import { Card, cardKey, cardsOf, countOf, Far } from './joined';
+import { FarBoardService } from './far-board.service';
 
 /** Done tickets shown before "Show more"; each click reveals this many more. */
 const DONE_PAGE = 10;
@@ -42,33 +44,26 @@ import { ProofChecksViewComponent } from './proof-checks-view.component';
       <h1 class="name">{{ workspaceName() }}</h1>
       @if (board(); as b) {
         @if (b.isGit) {
-          <span class="count">@if (b.running) {<span class="live" aria-hidden="true"></span>}{{ b.running }} of {{ b.maxConcurrent }} running</span>
+          <span class="count">@if (count().running) {<span class="live" aria-hidden="true"></span>}{{ count().running }} of {{ count().max }} running</span>
         }
       }
       <span class="spacer"></span>
-      @if (machines(); as m) {
-        <!-- Until the two boards are one: which machine's this is. -->
-        <div class="hmx-seg machine-seg" role="group" aria-label="Machine">
-          <button type="button" [attr.aria-pressed]="!m.far" (click)="machine.emit(false)">This Mac</button>
-          <button type="button" [attr.aria-pressed]="m.far" [disabled]="m.away" [title]="m.away ? 'Can’t reach ' + m.name : ''" (click)="machine.emit(true)">{{ m.name }}</button>
-        </div>
-      }
       @if (board()?.isGit) {
         <div class="hmx-seg view-seg" role="group" aria-label="View">
           <button type="button" [attr.aria-pressed]="view() === 'board'" (click)="view.set('board')">Board</button>
           <button type="button" [attr.aria-pressed]="view() === 'stops'" (click)="view.set('stops')">Stops@if (openStops()) { · {{ openStops() }}}</button>
-          @if (proofOn() || checks().length) {
-            <button type="button" [attr.aria-pressed]="view() === 'checks'" (click)="view.set('checks')">To check@if (checks().length) { · {{ checks().length }}}</button>
+          @if (proofOn() || openChecks()) {
+            <button type="button" [attr.aria-pressed]="view() === 'checks'" (click)="view.set('checks')">To check@if (openChecks()) { · {{ openChecks() }}}</button>
           }
         </div>
       }
       @if (hasEpics()) {
         <label class="show-sub"><input type="checkbox" [checked]="svc.showSubtasks()" (change)="svc.setShowSubtasks($any($event.target).checked)" />Show sub-tasks</label>
       }
-      @if (board()?.isGit && schedules.data()) {
+      @if (board()?.isGit && (schedules.data() || switching())) {
         <button #schedBtn type="button" class="hmx-pill sched" [class.open]="schedulesOpen()" [class.stuck]="schedules.stuck()" aria-haspopup="dialog" [attr.aria-expanded]="schedulesOpen()" (click)="toggleSchedules()"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Schedules</button>
         @if (schedulesOpen()) {
-          <hmx-schedules-menu [anchor]="schedBtn" (edit)="openForm($event)" (add)="openForm(null)" (closed)="schedulesOpen.set(false); $event && schedBtn.focus()" />
+          <hmx-schedules-menu [anchor]="schedBtn" [machines]="scheduleMachines()" [at]="scheduleWs()" (pick)="pickSchedules($event)" (edit)="openForm($event)" (add)="openForm(null)" (closed)="schedulesOpen.set(false); $event && schedBtn.focus()" />
         }
       }
       @if (board()?.isGit && !claude()) {
@@ -90,9 +85,19 @@ import { ProofChecksViewComponent } from './proof-checks-view.component';
           </div>
         } @else {
           @if (view() === 'stops') {
-            <hmx-stops-view [workspaceId]="workspaceId()" [stops]="stops()" [agentIds]="agentIds()" [now]="now()" (openChat)="openChat($event)" (notify)="notify.emit($event)" />
+            <div class="lists">
+              @for (l of lists(); track l.ws) {
+                @if (l.name) { <h2 class="hmx-set-head">{{ l.name }}</h2> }
+                <hmx-stops-view [workspaceId]="l.ws" [stops]="stops()[l.ws] ?? []" [agentIds]="agentIds()" [now]="now()" (openChat)="openChat($event)" (notify)="notify.emit($event)" />
+              }
+            </div>
           } @else if (view() === 'checks') {
-            <hmx-proof-checks-view [workspaceId]="workspaceId()" [checks]="checks()" (openTicket)="openTicketTab.emit($event)" (changed)="loadChecks()" />
+            <div class="lists">
+              @for (l of lists(); track l.ws) {
+                @if (l.name) { <h2 class="hmx-set-head">{{ l.name }}</h2> }
+                <hmx-proof-checks-view [workspaceId]="l.ws" [checks]="checks()[l.ws] ?? []" (openTicket)="openTicketTab.emit({ workspaceId: l.ws, id: $event })" (changed)="loadChecks(l.ws)" />
+              }
+            </div>
           } @else {
           <div class="work">
             <div class="cols">
@@ -102,27 +107,29 @@ import { ProofChecksViewComponent } from './proof-checks-view.component';
                     @if (i === 0 && claude()) {
                       <button type="button" class="add-btn" aria-label="New ticket" title="New ticket" (click)="newTicket.emit()">+</button>
                     }
-                    @if (i === 3 && column(i).length) {
+                    @if (i === 3 && archivable().length) {
                       <button type="button" class="add-btn archive-btn" aria-label="Archive all done tickets" title="Archive all done tickets" (click)="archiveDone()">Archive all</button>
                     }
                   </h2>
                   <div class="cards">
-                    @for (t of visible(i); track t.id) {
+                    @for (c of visible(i); track c.key) {
+                      @let t = c.t;
                       <hmx-ticket-card
-                        [attr.data-id]="t.id" [ticket]="t" [waitsFor]="waitsFor(t)" [planning]="planningIds().has(t.id)" [now]="now()" [maxRetries]="maxRetries()"
+                        [attr.data-id]="t.id" [attr.data-key]="c.key" [ticket]="t" [waitsFor]="waitsFor(c)" [planning]="planningIds().has(c.key)" [now]="now()" [maxRetries]="maxRetries()"
+                        [machine]="machineOf(c)" [away]="c.away" [unbrought]="unbroughtOf(c)"
                         [agentSinceMs]="t.agentId ? (agentSince()[t.agentId] ?? null) : null"
                         [agentLimitMs]="t.agentId ? (agentLimits()[t.agentId] ?? null) : null"
-                        [class.lifted]="dragged()?.id === t.id" [class.insert-before]="overCard() === t.id"
-                        (pointerdown)="pointerDown(t, $event)" (click)="cardClick(t)"
+                        [class.lifted]="dragged()?.key === c.key" [class.insert-before]="overCard() === c.key"
+                        (pointerdown)="pointerDown(c, $event)" (click)="cardClick(c)"
                       />
-                      @if (t.kind === 'epic' && !svc.showSubtasks() && subtasksOf(t).length) {
-                        <button type="button" class="sub-toggle" [attr.aria-expanded]="expandedEpics().has(t.id)" (click)="toggleEpic(t.id)">
-                          {{ expandedEpics().has(t.id) ? 'Hide' : 'Show' }} sub-tasks
+                      @if (t.kind === 'epic' && !svc.showSubtasks() && subtasksOf(c).length) {
+                        <button type="button" class="sub-toggle" [attr.aria-expanded]="expandedEpics().has(c.key)" (click)="toggleEpic(c.key)">
+                          {{ expandedEpics().has(c.key) ? 'Hide' : 'Show' }} sub-tasks
                         </button>
-                        @if (expandedEpics().has(t.id)) {
+                        @if (expandedEpics().has(c.key)) {
                           <ul class="sub-list">
-                            @for (s of subtasksOf(t); track s.id) {
-                              <li class="sub-row" (click)="openTicketTab.emit(s.id)">
+                            @for (s of subtasksOf(c); track s.id) {
+                              <li class="sub-row" (click)="openTicketTab.emit({ workspaceId: c.ws, id: s.id })">
                                 <span class="sub-dot" [attr.data-status]="dotOf(s)" aria-hidden="true"></span>
                                 <span class="sub-id mono">{{ labelOf(s) }}</span>
                                 <span class="sub-title">{{ s.title }}</span>
@@ -147,7 +154,7 @@ import { ProofChecksViewComponent } from './proof-checks-view.component';
       }
     </div>
     @if (form(); as f) {
-      <hmx-schedule-dialog [workspaceId]="workspaceId()" [workspaceName]="workspaceName()" [trigger]="f.trigger" (closed)="closeForm()" />
+      <hmx-schedule-dialog [workspaceId]="f.ws" [workspaceName]="workspaceName()" [trigger]="f.trigger" (closed)="closeForm()" />
     }
   `,
   styles: `
@@ -196,6 +203,10 @@ import { ProofChecksViewComponent } from './proof-checks-view.component';
     @keyframes spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
     .work { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    /* One list per machine of a linked pair, scrolled together. */
+    .lists { flex: 1; min-width: 0; overflow-y: auto; }
+    .lists > h2 { margin-inline: 42px; }
+    .lists > * { display: block; }
     .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr)); gap: 12px; padding: 12px 40px 20px; overflow-x: auto; }
     .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 0 8px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--sidebar-bg); transition: background 120ms var(--ease); }
     .col-title {
@@ -232,51 +243,87 @@ export class BoardComponent implements OnInit {
   protected readonly schedules = inject(SchedulesService);
   protected readonly schedulesOpen = signal(false);
   /** The add / edit form, while open (`trigger` null adds one). */
-  protected readonly form = signal<{ trigger: TriggerDto | null } | null>(null);
+  protected readonly form = signal<{ trigger: TriggerDto | null; ws: string } | null>(null);
   private readonly schedulesButton = viewChild<ElementRef<HTMLButtonElement>>('schedBtn');
   private readonly store = inject(WorkspaceStore);
-  /** Tickets Claude is planning right now (dashed Planning cards). */
+  private readonly farBoard = inject(FarBoardService);
+  /** The linked remote whose tickets are on this board too. */
+  private readonly twin = computed(() => {
+    const t = this.farBoard.twin();
+    return t && t.home === this.workspaceId() ? t : null;
+  });
+  private readonly far = computed<Far | null>(() => {
+    const t = this.twin();
+    return t ? { ws: t.ws, board: this.farBoard.board(), offline: t.offline } : null;
+  });
+  private readonly cards = computed(() => cardsOf(this.workspaceId(), this.svc.board(), this.far()));
+  protected readonly count = computed(() => countOf(this.svc.board(), this.far()));
+  /** Cards Claude is planning right now (dashed Planning cards). */
   protected readonly planningIds = computed(() => {
-    const agents = this.store.workspaces().find((w) => w.id === this.workspaceId())?.agents ?? [];
-    return new Set((this.svc.board()?.tickets ?? []).filter((t) => isPlanning(t, plannerOf(agents, t.id))).map((t) => t.id));
+    const all = this.store.workspaces();
+    const agentsOf = (ws: string) => all.find((w) => w.id === ws)?.agents ?? [];
+    return new Set(this.cards().filter((c) => isPlanning(c.t, plannerOf(agentsOf(c.ws), c.t.id))).map((c) => c.key));
   });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly chatJump = inject(ChatJump);
   /** Which of the header's views is showing. */
   protected readonly view = signal<'board' | 'stops' | 'checks'>('board');
-  protected readonly checks = signal<ProofCheckDto[]>([]);
-  protected readonly proofOn = signal(false);
-  protected readonly stops = signal<StopDto[]>([]);
-  protected readonly openStops = computed(() => this.stops().filter((s) => s.closedMs === null).length);
-  protected readonly agentIds = computed(
-    () => new Set((this.store.workspaces().find((w) => w.id === this.workspaceId())?.agents ?? []).map((a) => a.id)),
-  );
+  /** By workspace id: each machine of a linked pair has its own. */
+  protected readonly checks = signal<Record<string, ProofCheckDto[]>>({});
+  private readonly proofBy = signal<Record<string, boolean>>({});
+  protected readonly stops = signal<Record<string, StopDto[]>>({});
+  /** The machines whose Stops and To check are listed: a remote that is away is left out. */
+  protected readonly lists = computed(() => {
+    const t = this.twin();
+    const here = { ws: this.workspaceId(), name: t ? 'This Mac' : '' };
+    return t && !t.offline ? [here, { ws: t.ws, name: t.name }] : [here];
+  });
+  protected readonly openStops = computed(() => this.lists().reduce((n, l) => n + (this.stops()[l.ws] ?? []).filter((s) => s.closedMs === null).length, 0));
+  protected readonly openChecks = computed(() => this.lists().reduce((n, l) => n + (this.checks()[l.ws]?.length ?? 0), 0));
+  protected readonly proofOn = computed(() => this.lists().some((l) => this.proofBy()[l.ws]));
+  protected readonly agentIds = computed(() => {
+    const ids = new Set(this.lists().map((l) => l.ws));
+    return new Set(this.store.workspaces().filter((w) => ids.has(w.id)).flatMap((w) => w.agents.map((a) => a.id)));
+  });
+  private readonly switching = signal(false);
+  /** The machine picked in the Schedules list. */
+  private readonly picked = signal<string | null>(null);
+  protected readonly scheduleMachines = computed(() => {
+    const t = this.twin();
+    return t && !t.offline ? [{ ws: this.workspaceId(), name: 'This Mac' }, { ws: t.ws, name: t.name }] : [];
+  });
+  protected readonly scheduleWs = computed(() => this.scheduleMachines().find((m) => m.ws === this.picked())?.ws ?? this.workspaceId());
 
-  /** Merge errors already toasted, by ticket id, so a refetch does not repeat one. */
-  private readonly toasted = new Map<number, string>();
+  /** Merge errors already toasted, by card, so a refetch does not repeat one. */
+  private readonly toasted = new Map<string, string>();
 
   constructor() {
     // No data hides the button: don't let the list come back by itself later.
     effect(() => {
-      if (!this.schedules.data()) this.schedulesOpen.set(false);
+      if (!this.schedules.data() && !this.switching()) this.schedulesOpen.set(false);
+    });
+    // The picked machine went away: the list goes back to this Mac's, and stays there.
+    effect(() => {
+      const picked = this.picked();
+      if (picked && picked !== this.scheduleWs()) untracked(() => this.pickSchedules(this.workspaceId()));
     });
     // The stops change when the board does.
     effect(() => {
-      if (this.board())
-        untracked(() => {
-          void this.loadStops();
-          void this.loadChecks();
-        });
+      if (this.board()) untracked(() => this.loadLists(this.workspaceId()));
+    });
+    effect(() => {
+      const far = this.far();
+      if (far?.board && !far.offline) untracked(() => this.loadLists(far.ws));
     });
     // Keyboard focus moves in from the (inert) panes underneath.
     afterNextRender(() => this.host.nativeElement.focus());
     // A failed merge leaves the ticket in Review: say so once when the error appears.
     effect(() => {
-      for (const t of this.board()?.tickets ?? []) {
+      for (const { key, t } of this.cards()) {
         const e = t.state === 'review' ? (t.lastError ?? '') : '';
-        if (e && this.toasted.get(t.id) !== e) this.notify.emit(`${ticketLabel(t)} merge failed: ${e}`);
-        if (e) this.toasted.set(t.id, e);
-        else this.toasted.delete(t.id);
+        if (e && this.toasted.get(key) !== e) this.notify.emit(`${ticketLabel(t)} merge failed: ${e}`);
+        if (e) this.toasted.set(key, e);
+        else this.toasted.delete(key);
       }
     });
   }
@@ -286,14 +333,10 @@ export class BoardComponent implements OnInit {
   readonly notify = output<string>();
   /** The project's name, for the page title. */
   readonly workspaceName = input<string>('');
-  /** Of a linked workspace: the remote's name, whether this is its board, and whether it is away. */
-  readonly machines = input<{ name: string; far: boolean; away: boolean } | null>(null);
-  /** The other machine's board is asked for: true for the remote's. */
-  readonly machine = output<boolean>();
   /** Show this agent's tab (the app selects it and closes the board). */
   readonly openTab = output<string>();
   /** Open this ticket in its own tab. */
-  readonly openTicketTab = output<number>();
+  readonly openTicketTab = output<{ workspaceId: string; id: number }>();
   /** Claude is added: without it no new tickets, they run on it. */
   readonly claude = input(true);
   readonly addClaude = output<void>();
@@ -309,12 +352,12 @@ export class BoardComponent implements OnInit {
   /** A pointerdown on the dimmed backdrop itself (not the modal) closes the open ticket. */
   protected readonly maxRetries = this.svc.maxRetries;
   protected readonly now = signal(Date.now());
-  /** The ticket being dragged (set once the pointer has moved past the threshold). */
-  protected readonly dragged = signal<TicketDto | null>(null);
+  /** The card being dragged (set once the pointer has moved past the threshold). */
+  protected readonly dragged = signal<Card | null>(null);
   /** The column index under the pointer while dragging, and the Backlog card it would land before. */
   protected readonly overCol = signal<number | null>(null);
-  protected readonly overCard = signal<number | null>(null);
-  private press: { t: TicketDto; x: number; y: number; el: HTMLElement; dx: number; dy: number; pointerId: number } | null = null;
+  protected readonly overCard = signal<string | null>(null);
+  private press: { c: Card; x: number; y: number; el: HTMLElement; dx: number; dy: number; pointerId: number } | null = null;
   private ghost: HTMLElement | null = null;
   private suppressClick = false;
   private stopDrag: (() => void) | null = null;
@@ -322,38 +365,45 @@ export class BoardComponent implements OnInit {
   protected readonly initError = signal('');
 
   private readonly byColumn = computed(() => {
-    const cols: TicketDto[][] = [[], [], [], []];
+    const cols: Card[][] = [[], [], [], []];
     const showSub = this.svc.showSubtasks();
-    for (const t of this.board()?.tickets ?? []) {
+    for (const c of this.cards()) {
       // Sub-tasks live under their epic unless the board header asks for their own cards.
-      if (t.parentId != null && !showSub) continue;
-      cols[t.state === 'blocked' ? 1 : Math.max(0, COLUMN_STATE.indexOf(t.state))].push(t);
+      if (c.t.parentId != null && !showSub) continue;
+      cols[c.t.state === 'blocked' ? 1 : Math.max(0, COLUMN_STATE.indexOf(c.t.state))].push(c);
     }
     // Done: most recently finished first.
-    cols[3].sort((a, b) => b.updatedMs - a.updatedMs);
+    cols[3].sort((a, b) => b.t.updatedMs - a.t.updatedMs);
     return cols;
   });
-  private readonly byId = computed(() => new Map((this.board()?.tickets ?? []).map((t) => [t.id, t])));
-  protected waitsFor(t: TicketDto): TicketDto | null {
-    return t.startsAfter != null ? (this.byId().get(t.startsAfter) ?? null) : null;
+  private readonly byKey = computed(() => new Map(this.cards().map((c) => [c.key, c.t])));
+  protected waitsFor(c: Card): TicketDto | null {
+    return c.t.startsAfter != null ? (this.byKey().get(cardKey(c.ws, c.t.startsAfter)) ?? null) : null;
   }
-  protected readonly hasEpics = computed(() => (this.board()?.tickets ?? []).some((t) => t.kind === 'epic'));
+  protected readonly hasEpics = computed(() => this.cards().some((c) => c.t.kind === 'epic'));
   /** Epics whose compact sub-task list is open. */
-  protected readonly expandedEpics = signal<ReadonlySet<number>>(new Set());
+  protected readonly expandedEpics = signal<ReadonlySet<string>>(new Set());
+  protected machineOf(c: Card): string {
+    const t = this.twin();
+    return t ? (c.far ? t.name : 'This Mac') : '';
+  }
+  protected unbroughtOf(c: Card): string {
+    return c.far && this.farBoard.unbrought()(c.t) ? (this.twin()?.name ?? '') : '';
+  }
+  /** The Done cards Archive all reaches: not those of a machine that is away. */
+  protected readonly archivable = computed(() => this.byColumn()[3].filter((c) => !c.away));
   protected readonly dotOf = ticketDot;
   protected readonly labelOf = ticketLabel;
 
-  protected subtasksOf(t: TicketDto): TicketDto[] {
-    if (t.kind !== 'epic') return [];
-    const all = this.board()?.tickets ?? [];
-    return (t.subtaskIds ?? []).map((id) => all.find((x) => x.id === id)).filter((x): x is TicketDto => !!x);
+  protected subtasksOf(c: Card): TicketDto[] {
+    if (c.t.kind !== 'epic') return [];
+    return (c.t.subtaskIds ?? []).map((id) => this.byKey().get(cardKey(c.ws, id))).filter((x): x is TicketDto => !!x);
   }
 
-
-  protected toggleEpic(id: number): void {
+  protected toggleEpic(key: string): void {
     this.expandedEpics.update((s) => {
       const n = new Set(s);
-      if (!n.delete(id)) n.add(id);
+      if (!n.delete(key)) n.add(key);
       return n;
     });
   }
@@ -363,6 +413,7 @@ export class BoardComponent implements OnInit {
 
   ngOnInit(): void {
     this.svc.open(this.workspaceId(), (m) => this.notify.emit(m)).catch((e) => this.notify.emit(errText(e)));
+    void this.farBoard.refetch();
     void this.schedules.open(this.workspaceId(), (m) => this.notify.emit(m));
     const tick = setInterval(() => this.now.set(Date.now()), 1000);
     this.destroyRef.onDestroy(() => {
@@ -373,26 +424,35 @@ export class BoardComponent implements OnInit {
     });
   }
 
-  private async loadStops(): Promise<void> {
-    const ws = this.workspaceId();
+  private loadLists(ws: string): void {
+    void this.loadStops(ws);
+    void this.loadChecks(ws);
+  }
+
+  private async loadStops(ws: string): Promise<void> {
     try {
       const stops = await this.api.ticketStops(ws);
-      if (ws === this.workspaceId()) this.stops.set(stops);
+      this.stops.update((all) => ({ ...all, [ws]: stops }));
     } catch {
       /* the list keeps what it had */
     }
   }
 
-  protected async loadChecks(): Promise<void> {
-    const ws = this.workspaceId();
+  protected async loadChecks(ws: string): Promise<void> {
     try {
       const [checks, config] = await Promise.all([this.api.ticketProofChecks(ws), this.api.boardConfigGet(ws)]);
-      if (ws !== this.workspaceId()) return;
-      this.checks.set(checks);
-      this.proofOn.set(config.effective['proof_enabled'] === true);
+      this.checks.update((all) => ({ ...all, [ws]: checks }));
+      this.proofBy.update((all) => ({ ...all, [ws]: config.effective['proof_enabled'] === true }));
     } catch {
       /* the list keeps what it had */
     }
+  }
+
+  protected pickSchedules(ws: string): void {
+    this.picked.set(ws === this.workspaceId() ? null : ws);
+    this.switching.set(true);
+    // The other machine's list is on its way: the button and the open list stay.
+    void this.schedules.open(ws, (m) => this.notify.emit(m)).then(() => this.switching.set(false));
   }
 
   protected openChat(at: ChatPlace): void {
@@ -408,7 +468,7 @@ export class BoardComponent implements OnInit {
 
   protected openForm(trigger: TriggerDto | null): void {
     this.schedulesOpen.set(false);
-    this.form.set({ trigger });
+    this.form.set({ trigger, ws: this.scheduleWs() });
   }
 
   protected closeForm(): void {
@@ -416,12 +476,12 @@ export class BoardComponent implements OnInit {
     (this.schedulesButton()?.nativeElement ?? this.host.nativeElement).focus();
   }
 
-  protected column(i: number): TicketDto[] {
+  protected column(i: number): Card[] {
     return this.byColumn()[i] ?? [];
   }
 
   /** The cards shown in a column: Done is capped until "Show more". */
-  protected visible(i: number): TicketDto[] {
+  protected visible(i: number): Card[] {
     const c = this.column(i);
     return i === 3 ? c.slice(0, this.doneShown()) : c;
   }
@@ -432,9 +492,13 @@ export class BoardComponent implements OnInit {
 
   /** Archive every Done ticket (after a native confirm); the board refetches. */
   protected archiveDone(): void {
-    const n = this.column(3).length;
+    const cards = this.archivable();
+    const n = cards.length;
+    const machines = [...new Set(cards.map((c) => c.ws))].sort((a) => (a === this.workspaceId() ? -1 : 1));
     void this.run(() =>
-      this.confirmThen(`Archive ${n} done ticket${n === 1 ? '' : 's'}? They are hidden from the board.`, 'Archive', () => this.svc.archiveDone()),
+      this.confirmThen(`Archive ${n} done ticket${n === 1 ? '' : 's'}? They are hidden from the board.`, 'Archive', async () => {
+        for (const ws of machines) await this.svc.archiveDone(ws);
+      }),
     );
   }
 
@@ -458,12 +522,12 @@ export class BoardComponent implements OnInit {
     }
   }
 
-  protected cardClick(t: TicketDto): void {
+  protected cardClick(c: Card): void {
     if (this.suppressClick) {
       this.suppressClick = false;
       return;
     }
-    this.openTicketTab.emit(t.id);
+    this.openTicketTab.emit({ workspaceId: c.ws, id: c.t.id });
   }
 
   /**
@@ -471,14 +535,14 @@ export class BoardComponent implements OnInit {
    * swallows HTML5 drag events. A press only becomes a drag after moving a few
    * pixels, so a plain click still opens the card.
    */
-  protected pointerDown(t: TicketDto, e: PointerEvent | MouseEvent): void {
-    if (e.button !== 0 || this.press) return;
+  protected pointerDown(c: Card, e: PointerEvent | MouseEvent): void {
+    if (e.button !== 0 || this.press || c.away) return;
     // Stop the press starting a text selection that spreads over the board as the card moves.
     e.preventDefault();
     window.getSelection()?.removeAllRanges();
     const el = e.currentTarget as HTMLElement;
     const r = el.getBoundingClientRect();
-    this.press = { t, x: e.clientX, y: e.clientY, el, dx: e.clientX - r.left, dy: e.clientY - r.top, pointerId: (e as PointerEvent).pointerId };
+    this.press = { c, x: e.clientX, y: e.clientY, el, dx: e.clientX - r.left, dy: e.clientY - r.top, pointerId: (e as PointerEvent).pointerId };
     const move = (ev: Event) => this.pointerMove(ev as PointerEvent);
     const up = (ev: Event) => this.pointerUp(ev as PointerEvent, true);
     const cancel = (ev: Event) => this.pointerUp(ev as PointerEvent, false);
@@ -522,6 +586,7 @@ export class BoardComponent implements OnInit {
     const r = p.el.getBoundingClientRect();
     const g = p.el.cloneNode(true) as HTMLElement;
     g.removeAttribute('data-id');
+    g.removeAttribute('data-key');
     g.setAttribute('aria-hidden', 'true');
     Object.assign(g.style, {
       position: 'fixed', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, margin: '0',
@@ -532,19 +597,19 @@ export class BoardComponent implements OnInit {
     g.classList.add('drag-ghost');
     this.host.nativeElement.appendChild(g);
     this.ghost = g;
-    this.dragged.set(p.t);
+    this.dragged.set(p.c);
   }
 
   /** Which column (and, for a Backlog reorder, which card) is under the point. */
-  private hitTest(x: number, y: number): { col: number | null; card: number | null } {
+  private hitTest(x: number, y: number): { col: number | null; card: string | null } {
     const under = document.elementFromPoint?.(x, y) ?? null;
     const colEl = under?.closest('.col') ?? null;
     if (!colEl) return { col: null, card: null };
     const col = Array.from(this.host.nativeElement.querySelectorAll('.col')).indexOf(colEl);
     const d = this.dragged();
     const cardEl = under?.closest('hmx-ticket-card') ?? null;
-    const id = cardEl ? Number(cardEl.getAttribute('data-id')) : NaN;
-    const card = d?.state === 'backlog' && col === 0 && !Number.isNaN(id) && id !== d.id ? id : null;
+    const key = cardEl?.getAttribute('data-key') ?? null;
+    const card = d?.t.state === 'backlog' && col === 0 && key !== d.key ? key : null;
     return { col: col < 0 ? null : col, card };
   }
 
@@ -576,17 +641,21 @@ export class BoardComponent implements OnInit {
     if (this.suppressClick) setTimeout(() => (this.suppressClick = false));
   }
 
-  private drop(d: TicketDto, col: number, targetId: number | null): void {
+  private drop(c: Card, col: number, target: string | null): void {
+    const d = c.t;
     if (d.state === 'backlog' && col === 0) {
-      if (targetId === null) return;
-      const ids = this.column(0).map((t) => t.id).filter((id) => id !== d.id);
-      ids.splice(this.column(0).findIndex((t) => t.id === targetId), 0, d.id);
-      void this.run(() => this.svc.reorder(ids));
+      if (target === null) return;
+      const order = this.column(0).filter((x) => x.key !== c.key);
+      order.splice(this.column(0).findIndex((x) => x.key === target), 0, c);
+      // Each machine keeps its own order: only the dragged card's is sent.
+      const own = (list: Card[]) => list.filter((x) => x.ws === c.ws).map((x) => x.t.id);
+      const ids = own(order);
+      if (ids.join() !== own(this.column(0)).join()) void this.run(() => this.svc.reorder(ids, c.ws));
       return;
     }
     const to = COLUMN_STATE[col];
     if (!to) return;
-    const call = this.dropAction(d, to);
+    const call = this.dropAction(c, to);
     if (call) void this.run(call);
     else if (!this.sameColumn(d, to)) this.notify.emit(`Can't move a ticket from ${this.columnName(d.state)} to ${this.columnName(to)}`);
   }
@@ -606,18 +675,19 @@ export class BoardComponent implements OnInit {
    * Done approves, anything -> Backlog resets. A blocked card already sits in
    * In Progress.
    */
-  private dropAction(d: TicketDto, to: TicketState): (() => Promise<void>) | null {
+  private dropAction(c: Card, to: TicketState): (() => Promise<void>) | null {
+    const d = c.t;
     if (this.sameColumn(d, to)) return null;
     if (to === 'in_progress' && d.state === 'backlog') return async () => {
-        const queued = await this.svc.start(d.id);
+        const queued = await this.svc.start(d.id, c.ws);
         if (queued) this.notify.emit(`${ticketLabel(d)}: ${queued}`);
       };
     if (to === 'done' && d.state === 'review') {
-      return () => this.confirmThen(`Approve ${ticketLabel(d)} and merge it into the base branch?`, 'Merge', () => this.svc.move(d.id, 'done'));
+      return () => this.confirmThen(`Approve ${ticketLabel(d)} and merge it into the base branch?`, 'Merge', () => this.svc.move(d.id, 'done', c.ws));
     }
     if (to === 'backlog') {
       const msg = `Reset ${ticketLabel(d)} to Backlog? This stops its agent and will delete its worktree and branch, including any commits.`;
-      return () => this.confirmThen(msg, 'Reset', () => this.svc.move(d.id, 'backlog'));
+      return () => this.confirmThen(msg, 'Reset', () => this.svc.move(d.id, 'backlog', c.ws));
     }
     return null;
   }

@@ -4,6 +4,8 @@ import { vi } from 'vitest';
 import { BoardChangedEvent, BoardDto, HmuxApi, TicketDto, TicketState } from '../api.service';
 import { BoardComponent } from './board.component';
 import { trigger, triggers } from './schedules.testing';
+import { signal } from '@angular/core';
+import { FarBoardService, FarTwin } from './far-board.service';
 
 function ticket(id: number, state: TicketState, over: Partial<TicketDto> = {}): TicketDto {
   return {
@@ -18,7 +20,9 @@ function board(tickets: TicketDto[], over: Partial<BoardDto> = {}): BoardDto {
   return { isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets, running: 0, maxConcurrent: 2, ...over };
 }
 
-async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
+const noRemote = () => ({ twin: signal(null), board: signal(null), unbrought: signal(() => false), refetch: async () => {} });
+
+async function setup(b: BoardDto, over: Record<string, unknown> = {}, providers: unknown[] = []) {
   const listeners: ((e: BoardChangedEvent) => void)[] = [];
   const api = {
     triggerList: vi.fn(async () => triggers()),
@@ -42,7 +46,7 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
     savePastedImage: vi.fn(async () => '/data/pasted/pasted-1.png'),
     ...over,
   };
-  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }, { provide: FarBoardService, useValue: noRemote() }, ...(providers as [])] });
   const notes: string[] = [];
   const mount = async (ws = 'w1') => {
     const fixture = TestBed.createComponent(BoardComponent);
@@ -156,7 +160,7 @@ describe('BoardComponent', () => {
     let adds = 0;
     const opened: number[] = [];
     fixture.componentInstance.addClaude.subscribe(() => adds++);
-    fixture.componentInstance.openTicketTab.subscribe((id) => opened.push(id));
+    fixture.componentInstance.openTicketTab.subscribe((o) => opened.push(o.id));
     needs.querySelector('button')!.click();
     expect(adds).toBe(1);
     el.querySelector<HTMLElement>('hmx-ticket-card[data-id="1"]')!.click();
@@ -306,11 +310,11 @@ describe('BoardComponent', () => {
     const { fixture, api, notes, fire } = await setup(sub());
     const c = fixture.componentInstance as any;
     api.ticketStart.mockResolvedValue('Queued behind T-3' as never);
-    await c.dropAction(ticket(7, 'backlog', { parentId: 1, subtaskIndex: 2 }), 'in_progress')();
-    await c.dropAction(sub().tickets[1], 'done')();
+    await c.dropAction({ ws: 'w1', t: ticket(7, 'backlog', { parentId: 1, subtaskIndex: 2 }) }, 'in_progress')();
+    await c.dropAction({ ws: 'w1', t: sub().tickets[1] }, 'done')();
     expect(api.confirmAction.mock.calls.at(-1)).toContain('Approve T-1.2 and merge it into the base branch?');
     expect(notes).toEqual(['T-1.2: Queued behind T-3']);
-    await c.dropAction(sub().tickets[1], 'backlog')();
+    await c.dropAction({ ws: 'w1', t: sub().tickets[1] }, 'backlog')();
     expect((api.confirmAction.mock.calls.at(-1) as unknown[]).join(' ')).toContain('Reset T-1.2 to Backlog?');
     api.boardState.mockResolvedValue(sub({ lastError: 'boom' }));
     fire({ workspaceId: 'w1' });
@@ -371,7 +375,7 @@ describe('BoardComponent', () => {
   it('click without movement opens the card', async () => {
     const { el, fixture, api } = await setup(board([ticket(1, 'backlog')]));
     const opened: number[] = [];
-    fixture.componentInstance.openTicketTab.subscribe((id: number) => opened.push(id));
+    fixture.componentInstance.openTicketTab.subscribe((o) => opened.push(o.id));
     const card = el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement;
     ptr('pointerdown', card, 10, 10);
     ptr('pointermove', card, 12, 11);
@@ -439,7 +443,7 @@ describe('BoardComponent', () => {
   it('card_click_emits_openTicketTab', async () => {
     const { el, fixture } = await setup(board([ticket(1, 'backlog'), ticket(2, 'review')]));
     const opened: number[] = [];
-    fixture.componentInstance.openTicketTab.subscribe((id: number) => opened.push(id));
+    fixture.componentInstance.openTicketTab.subscribe((o) => opened.push(o.id));
     (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
     (el.querySelector('hmx-ticket-card[data-id="2"]') as HTMLElement).click();
     fixture.detectChanges();
@@ -776,5 +780,175 @@ describe('BoardComponent stops', () => {
     fixture.detectChanges();
     expect(el.querySelector('.cols')).toBeNull();
     expect(el.querySelector('hmx-proof-checks-view')!.textContent).toContain('Feels smooth');
+  });
+});
+
+describe('BoardComponent of a linked pair', () => {
+  beforeEach(() => localStorage.clear());
+
+  async function pair(here: TicketDto[], there: TicketDto[], offline = false, over: Record<string, unknown> = {}) {
+    const far = {
+      twin: signal<FarTwin | null>({ ws: 'r1', home: 'w1', name: 'devbox', offline }),
+      board: signal<BoardDto | null>(board(there, { running: 1 })),
+      unbrought: signal((t: TicketDto) => t.state === 'done'),
+      refetch: vi.fn(async () => {}),
+    };
+    const s = await setup(board(here, { running: 1 }), { ticketArchiveDone: vi.fn(async () => {}), ...over }, [{ provide: FarBoardService, useValue: far }]);
+    const at = (key: string) => s.el.querySelector<HTMLElement>(`hmx-ticket-card[data-key="${key}"]`)!;
+    const keys = (col: number) => [...s.el.querySelectorAll('.col')[col].querySelectorAll('hmx-ticket-card')].map((c) => c.getAttribute('data-key'));
+    const drag = async (from: Element, to: Element) => {
+      document.elementFromPoint = () => to as Element;
+      from.dispatchEvent(new MouseEvent('pointerdown', { button: 0, bubbles: true }));
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50 }));
+      window.dispatchEvent(new MouseEvent('pointerup', { clientX: 50, clientY: 50 }));
+      await s.fixture.whenStable();
+    };
+    const opened: { workspaceId: string; id: number }[] = [];
+    s.fixture.componentInstance.openTicketTab.subscribe((o) => opened.push(o));
+    return { ...s, far, at, keys, drag, opened };
+  }
+
+  const stop = (projectId: string, reason: string) => ({
+    id: 1, projectId, ticketId: 4, title: 'Stuck', deleted: false, runId: 1, kind: 'question', level: 10,
+    reason, tries: 1, agentId: null, chatMark: null, openedMs: Date.now(), closedMs: null, endedBy: null, outcome: null,
+  });
+  const settle = async (f: any) => {
+    await new Promise((r) => setTimeout(r));
+    f.detectChanges();
+  };
+  const both = {
+    ticketStops: vi.fn(async (ws: string) => [stop(ws, ws === 'w1' ? 'mine?' : 'theirs?')]),
+    ticketProofChecks: vi.fn(async (ws: string) => [{ proofId: 1, index: 0, ticketId: 4, title: 'x', text: `check of ${ws}`, result: 'needs_you', saw: 's', endedMs: 0, deleted: false }]),
+  };
+  const seg = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>('.view-seg button')];
+  const heads = (el: HTMLElement) => [...el.querySelectorAll('.lists h2')].map((h) => h.textContent!.trim());
+
+  it('Stops and To check count both machines, one list under each name', async () => {
+    const { el, fixture, opened } = await pair([ticket(4, 'blocked')], [ticket(4, 'blocked')], false, both);
+    await settle(fixture);
+    expect(seg(el).map((b) => b.textContent!.trim())).toEqual(['Board', 'Stops · 2', 'To check · 2']);
+    seg(el)[1].click();
+    fixture.detectChanges();
+    expect(heads(el)).toEqual(['This Mac', 'devbox']);
+    expect([...el.querySelectorAll('hmx-stops-view')].map((v) => v.textContent!.includes('theirs?'))).toEqual([false, true]);
+    seg(el)[2].click();
+    fixture.detectChanges();
+    expect(heads(el)).toEqual(['This Mac', 'devbox']);
+    el.querySelectorAll('hmx-proof-checks-view')[1].querySelector<HTMLButtonElement>('.hmx-gbtn')!.click();
+    expect(opened).toEqual([{ workspaceId: 'r1', id: 4 }]);
+  });
+
+  it('leaves the remote’s lists out while it is away', async () => {
+    const { el, fixture } = await pair([ticket(4, 'blocked')], [], true, both);
+    await settle(fixture);
+    expect(seg(el)[1].textContent!.trim()).toBe('Stops · 1');
+    seg(el)[1].click();
+    fixture.detectChanges();
+    expect(heads(el)).toEqual(['This Mac']);
+  });
+
+  it('the schedules list switches machine, and the form gets that workspace', async () => {
+    const list = vi.fn(async (_ws: string) => triggers());
+    const { el, fixture, far } = await pair([], [], false, { triggerList: list, triggerPreview: vi.fn(async () => null) });
+    await settle(fixture);
+    el.querySelector<HTMLButtonElement>('.sched')!.click();
+    fixture.detectChanges();
+    const machines = () => [...el.querySelectorAll<HTMLButtonElement>('hmx-schedules-menu .hmx-seg button')];
+    expect(machines().map((b) => [b.textContent!.trim(), b.getAttribute('aria-pressed')])).toEqual([['This Mac', 'true'], ['devbox', 'false']]);
+    machines()[1].click();
+    fixture.detectChanges();
+    await settle(fixture);
+    expect(list.mock.calls.at(-1)).toEqual(['r1']);
+    expect(machines()[1].getAttribute('aria-pressed')).toBe('true');
+    far.twin.set({ ...far.twin()!, offline: true });
+    fixture.detectChanges();
+    await settle(fixture);
+    expect(list.mock.calls.at(-1)).toEqual(['w1']);
+    far.twin.set({ ...far.twin()!, offline: false });
+    fixture.detectChanges();
+    expect(machines()[0].getAttribute('aria-pressed')).toBe('true');
+    machines()[1].click();
+    fixture.detectChanges();
+    await settle(fixture);
+    el.querySelector<HTMLButtonElement>('hmx-schedules-menu .foot')!.click();
+    fixture.detectChanges();
+    const dialog = fixture.debugElement.query((d) => d.name === 'hmx-schedule-dialog').componentInstance;
+    expect(dialog.workspaceId()).toBe('r1');
+  });
+
+  it('shows both machines’ tickets, each naming its machine and opening its own', async () => {
+    const { at, keys, opened, el } = await pair([ticket(12, 'backlog')], [ticket(12, 'backlog')]);
+    expect(keys(0)).toEqual(['w1:12', 'r1:12']);
+    expect(at('w1:12').textContent).toContain('This Mac');
+    expect(at('r1:12').textContent).toContain('devbox');
+    at('w1:12').click();
+    at('r1:12').click();
+    expect(opened).toEqual([{ workspaceId: 'w1', id: 12 }, { workspaceId: 'r1', id: 12 }]);
+    expect(el.querySelector(".head .hmx-seg:not(.view-seg)")).toBeNull();
+  });
+
+  it('counts both in the header, only this Mac while the remote is away', async () => {
+    const { el, far, fixture } = await pair([], []);
+    const count = () => el.querySelector('.head .count')!.textContent!.trim();
+    expect(count()).toBe('2 of 4 running');
+    far.twin.set({ ...far.twin()!, offline: true });
+    fixture.detectChanges();
+    expect(count()).toBe('1 of 2 running');
+  });
+
+  it('approves a ticket on its own machine', async () => {
+    const { at, el, drag, api } = await pair([], [ticket(3, 'review')]);
+    await drag(at('r1:3'), el.querySelectorAll('.col')[3]);
+    expect(api.ticketMove).toHaveBeenCalledWith('r1', 3, 'done');
+  });
+
+  it('reorders only the dragged ticket’s own machine', async () => {
+    const { at, drag, api } = await pair([ticket(1, 'backlog'), ticket(2, 'backlog')], [ticket(1, 'backlog'), ticket(2, 'backlog')]);
+    await drag(at('r1:2'), at('r1:1'));
+    expect(api.ticketReorder).toHaveBeenCalledWith('r1', [2, 1]);
+  });
+
+  it('keeps the order when dropped among the other machine’s cards', async () => {
+    const { at, drag, api } = await pair([ticket(1, 'backlog'), ticket(2, 'backlog')], [ticket(5, 'backlog')]);
+    await drag(at('r1:5'), at('w1:1'));
+    expect(api.ticketReorder).not.toHaveBeenCalled();
+  });
+
+  it('an away card opens but does not drag', async () => {
+    const { at, el, drag, api, opened } = await pair([], [ticket(3, 'review')], true);
+    expect(at('r1:3').classList).toContain('away');
+    await drag(at('r1:3'), el.querySelectorAll('.col')[3]);
+    expect(api.ticketMove).not.toHaveBeenCalled();
+    at('r1:3').click();
+    expect(opened).toEqual([{ workspaceId: 'r1', id: 3 }]);
+  });
+
+  it('Archive all archives both machines, and says how many', async () => {
+    const { el, api, fixture } = await pair([ticket(1, 'done')], [ticket(1, 'done')]);
+    el.querySelector<HTMLButtonElement>('.archive-btn')!.click();
+    await fixture.whenStable();
+    expect(api.confirmAction).toHaveBeenCalledWith('Archive 2 done tickets? They are hidden from the board.', 'Archive');
+    expect((api as any).ticketArchiveDone.mock.calls).toEqual([['w1'], ['r1']]);
+  });
+
+  it('Archive all leaves an away remote alone', async () => {
+    const { el, api, fixture } = await pair([ticket(1, 'done')], [ticket(1, 'done')], true);
+    el.querySelector<HTMLButtonElement>('.archive-btn')!.click();
+    await fixture.whenStable();
+    expect(api.confirmAction).toHaveBeenCalledWith('Archive 1 done ticket? They are hidden from the board.', 'Archive');
+    expect((api as any).ticketArchiveDone.mock.calls).toEqual([['w1']]);
+  });
+
+  it('lists a remote epic’s own sub-tasks', async () => {
+    const { el, fixture, opened } = await pair(
+      [ticket(2, 'backlog', { title: 'mine' })],
+      [ticket(1, 'in_progress', { kind: 'epic', subtaskIds: [2] }), ticket(2, 'in_progress', { parentId: 1, subtaskIndex: 1, title: 'theirs' })],
+    );
+    el.querySelector<HTMLButtonElement>('.sub-toggle')!.click();
+    fixture.detectChanges();
+    const row = el.querySelector<HTMLElement>('.sub-row')!;
+    expect(row.textContent).toContain('theirs');
+    row.click();
+    expect(opened).toEqual([{ workspaceId: 'r1', id: 2 }]);
   });
 });

@@ -9,6 +9,7 @@ import { MessageBoxComponent } from '../message-box.component';
 import { WorkspaceStore } from '../workspace-store';
 import { BoardService } from './board.service';
 import { plannerOf } from './planning';
+import { RunsOnComponent } from './runs-on.component';
 import { TicketBarComponent } from './ticket-bar.component';
 import { TicketEditorService, TicketField } from './ticket-editor.service';
 import { TicketFieldsComponent } from './ticket-fields.component';
@@ -28,7 +29,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 @Component({
   selector: 'hmx-backlog-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ChatFooterComponent, ChatPaneComponent, ConfirmDialogComponent, MessageBoxComponent, NgTemplateOutlet, TicketBarComponent, TicketFieldsComponent, TicketMenuComponent],
+  imports: [ChatFooterComponent, ChatPaneComponent, ConfirmDialogComponent, MessageBoxComponent, NgTemplateOutlet, RunsOnComponent, TicketBarComponent, TicketFieldsComponent, TicketMenuComponent],
   host: { '(keydown)': 'onKey($event)' },
   template: `
     <hmx-ticket-bar [label]="label()" [state]="status()" (closed)="closed.emit()">
@@ -62,7 +63,9 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
       @if (view() === 'ticket' || (view() === 'planning' && unfolded())) {
         <div class="scroll">
           <hmx-ticket-fields class="doc" [workspaceId]="workspaceId()" [text]="session().text()" [screenshots]="session().screenshots()" [naming]="naming()" [ticket]="ticket()" [subtasks]="subtasks()"
-            (changed)="edit($event.field, $event.value)" (focused)="onField($event)" (screenshotsChange)="session().setScreenshots($event)" (openMock)="openMock()" />
+            (changed)="edit($event.field, $event.value)" (focused)="onField($event)" (screenshotsChange)="session().setScreenshots($event)" (openMock)="openMock()">
+            <hmx-runs-on runsOn [workspaceId]="workspaceId()" [ticketId]="id()" [ticket]="ticket()" [planner]="chatAgentId()" />
+          </hmx-ticket-fields>
         </div>
       }
       @if (agent(); as a) {
@@ -78,6 +81,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
               [takesDrops]="takesDrops" [canSendEmpty]="hasTitle() && !opening()" [agentNeedsWords]="!hasText()" [leaveCmdEnter]="true" (sent)="plan($event.text, $event.files)" (draftChange)="onDraft($event)" />
             <hmx-chat-footer [agent]="null" [voiceKey]="boxKey()" [modes]="false" [held]="held()" (picked)="pick($event.category, $event.value)" />
             <div class="hint mono">⏎ plan with Claude · ⇧⏎ new line</div>
+            @if (view() === 'start') { <hmx-runs-on [workspaceId]="workspaceId()" [ticketId]="id()" [ticket]="ticket()" /> }
             @if (view() === 'start') { <button type="button" class="hmx-tb byhand" (click)="writeMyself()">Write it myself</button> }
           </div>
         </div>
@@ -207,6 +211,7 @@ export class BacklogPageComponent {
   protected readonly status = computed(() => {
     if (this.id() === null) return 'New ticket';
     const t = this.ticket();
+    if (t?.moving) return `${t.moving.out ? 'Moving to' : 'Arriving from'} ${t.moving.machine}`;
     if (t?.autoPlan) {
       // The open board may be another workspace's, with the same ids.
       const tickets = this.board.loadedFor() === this.workspaceId() ? this.board.board()?.tickets : undefined;
@@ -250,7 +255,7 @@ export class BacklogPageComponent {
     const n = this.session().text().acceptance.split('\n').filter((l) => l.trim()).length;
     return n === 0 ? 'No checks yet' : n === 1 ? '1 check' : `${n} checks`;
   });
-  protected readonly canStart = computed(() => this.hasTitle() && !this.acting() && !this.opening() && !this.queued() && this.agent()?.status !== 'running');
+  protected readonly canStart = computed(() => this.hasTitle() && !this.acting() && !this.opening() && !this.queued() && !this.ticket()?.moving && this.agent()?.status !== 'running');
 
   /** What went wrong or is under way, and how the plan stands. */
   protected readonly line = computed<{ kind: 'run' | 'ask' | 'ready' | 'bad' | ''; text: string; retry: boolean; full?: boolean } | null>(() => {
