@@ -189,3 +189,29 @@ fn a_run_inside_the_second_slot_does_not_wait() {
     std::fs::write(d.path().join("go"), "").unwrap();
     assert_eq!(finished(first).0, Some(0));
 }
+
+#[test]
+fn a_waiting_run_starts_when_the_number_goes_up() {
+    let d = tempfile::tempdir().unwrap();
+    let conf = d.path().join("machine.conf");
+    std::fs::write(&conf, "# mine\nHMUX_FULL_RUNS=1\n").unwrap();
+    let first = full_run(
+        d.path(),
+        "touch started; while [ ! -e go ]; do sleep 0.05; done",
+    );
+    wait_for(&d.path().join("started"));
+    let second = full_run(d.path(), "echo \"$HMUX_FULL_RUN_SLOT\" > second");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!d.path().join("second").exists(), "the second did not wait");
+    hmux_core::full_run::save_limit(&conf, 2).unwrap();
+    let (code, said) = finished(second);
+    assert_eq!(code, Some(0), "{said}");
+    let slot = std::fs::read_to_string(d.path().join("second")).unwrap();
+    assert_eq!(slot.trim(), "2");
+    std::fs::write(d.path().join("go"), "").unwrap();
+    assert_eq!(finished(first).0, Some(0));
+    assert_eq!(
+        std::fs::read_to_string(&conf).unwrap(),
+        "# mine\nHMUX_FULL_RUNS=2\n"
+    );
+}
