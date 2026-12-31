@@ -496,3 +496,112 @@ fn a_ticket_held_on_its_way_out_is_on_the_board_at_once() {
     // Cut off here: no end follows, so this is all the board hears.
     assert!(mac.host.calls()[before..].contains(&crate::tickets::fake_host::HostCall::BoardChanged));
 }
+
+/// What the page does for an unlinked pair when `far` connects again: only
+/// `far`'s held rows are looked at, and the Mac's own rows decide.
+fn finish(mac: &Box_, far: &Box_) {
+    for m in moves(&far.eng, P).unwrap() {
+        if m.status != "held" {
+            continue;
+        }
+        if m.dir == "out" {
+            let here = move_end(&mac.eng, P, &m.key, MoveEnd::Refuse).unwrap();
+            let end = if here.status == "refused" {
+                MoveEnd::Keep
+            } else {
+                MoveEnd::Remove
+            };
+            move_end(&far.eng, P, &m.key, end).unwrap();
+        } else {
+            let out = moves(&mac.eng, P)
+                .unwrap()
+                .into_iter()
+                .find(|o| o.key == m.key && o.dir == "out");
+            match out.as_ref().map(|o| o.status.as_str()) {
+                Some("moved") => {
+                    move_end(&far.eng, P, &m.key, MoveEnd::Settle).unwrap();
+                }
+                Some("kept") => {
+                    move_end(&far.eng, P, &m.key, MoveEnd::Drop).unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
+    mac.eng.idle();
+    far.eng.idle();
+}
+
+fn held(b: &Box_) -> Vec<MoveRow> {
+    moves(&b.eng, P)
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.status == "held")
+        .collect()
+}
+
+#[test]
+fn an_unlink_while_the_remote_is_away_leaves_one_ticket() {
+    for steps in 0..=5 {
+        for back in [false, true] {
+            let what = format!("cut after {steps}, back {back}");
+            let (mac, devbox) = (machine(), machine());
+            let (from, to) = if back {
+                (&devbox, &mac)
+            } else {
+                (&mac, &devbox)
+            };
+            let shots = from.shots(&["one.png"]);
+            let id = from.add("Ship it", |n| n.screenshots = shots.clone());
+            from.eng
+                .with_db(|db| db.set_design(P, id, "design"))
+                .unwrap();
+            move_part(from, to, id, steps);
+            // Unlinked with the devbox away: only the Mac lets go.
+            keep_all(&mac.eng, P).unwrap();
+            mac.eng.idle();
+            assert!(held(&mac).is_empty(), "{what}");
+            for m in held(&devbox) {
+                let t = m.ticket_id.unwrap();
+                assert!(devbox.eng.start_if_free(P, t).is_err(), "{what}");
+            }
+
+            finish(&mac, &devbox);
+            finish(&mac, &devbox);
+            let (a, b) = (mac.tickets(), devbox.tickets());
+            assert_eq!(a.len() + b.len(), 1, "{what}");
+            assert!(held(&mac).is_empty() && held(&devbox).is_empty(), "{what}");
+            let (owner, t) = match a.first() {
+                Some(t) => (&mac, t.clone()),
+                None => (&devbox, b[0].clone()),
+            };
+            assert_eq!(
+                (t.title.as_str(), t.design.as_str()),
+                ("Ship it", "design"),
+                "{what}"
+            );
+            assert_eq!(
+                std::fs::read(&t.screenshots[0]).unwrap(),
+                b"bytes of one.png"
+            );
+            owner.eng.start_if_free(P, t.id).unwrap();
+            owner.eng.idle();
+            assert_eq!(owner.ticket(t.id).state, TicketState::InProgress, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_held_copy_the_mac_knows_nothing_about_is_left_alone() {
+    let (mac, devbox, third) = (machine(), machine(), machine());
+    let id = third.add("from elsewhere", |_| {});
+    let (pkg, there) = carry(&third, &devbox, id);
+    finish(&mac, &devbox);
+    let row = held(&devbox);
+    assert_eq!(row.len(), 1);
+    assert_eq!(
+        (row[0].key.as_str(), row[0].ticket_id),
+        (pkg.key.as_str(), Some(there))
+    );
+    assert!(devbox.eng.start_if_free(P, there).is_err());
+}

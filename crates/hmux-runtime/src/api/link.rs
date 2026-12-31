@@ -45,6 +45,20 @@ pub fn link_remove<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<(), String> 
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LinkForgetArgs {
+    pub workspace_id: String,
+    pub remote_id: String,
+    pub remote_workspace_id: String,
+}
+
+/// Forget a remote unlinked earlier, once its moves are finished. Emits
+/// `workspaces-changed`.
+pub fn link_forget<H: Host>(host: &H, a: LinkForgetArgs) -> Result<(), String> {
+    link::forget(host, &a.workspace_id, &a.remote_id, &a.remote_workspace_id)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LinkOptionsArgs {
     pub workspace_id: String,
     #[serde(flatten)]

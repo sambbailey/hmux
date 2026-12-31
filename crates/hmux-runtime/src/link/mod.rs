@@ -161,7 +161,9 @@ fn private_refs(remote_id: &str) -> [String; 3] {
 
 /// Drop the link and the private refs of its remote.
 pub fn remove<H: Host>(host: &H, workspace_id: &str) -> Result<(), String> {
-    // No page will finish a move now: each held ticket stays where it is.
+    // The Mac's held tickets stay where they are. The store remembers the
+    // pair, and the page finishes the remote's side when that remote next
+    // connects (then calls [`forget`]).
     if let Some(engine) = host.ticket_engine() {
         crate::tickets::moves::keep_all(engine, workspace_id).map_err(|e| format!("{e:#}"))?;
     }
@@ -185,6 +187,23 @@ pub fn remove<H: Host>(host: &H, workspace_id: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Forget an unlinked remote once the page has finished its moves.
+pub fn forget<H: Host>(
+    host: &H,
+    workspace_id: &str,
+    remote_id: &str,
+    remote_workspace_id: &str,
+) -> Result<(), String> {
+    host.state()
+        .forget_unlinked(
+            workspace_id,
+            remote_id,
+            remote_workspace_id,
+            &mut AppSink(host.clone()),
+        )
+        .map_err(|e| format!("{e:#}"))
 }
 
 fn delete_ref(repo: &Path, name: &str) {
