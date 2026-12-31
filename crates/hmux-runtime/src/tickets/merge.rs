@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::{anyhow, Result};
 use serde_json::json;
 
+use super::awake::Resting;
 use super::checks;
 use super::commands::effective_base;
 use super::config::{self, MergerFor, RerunChecks};
@@ -76,6 +77,10 @@ struct LockWait {
     catch_up_since_ms: Option<u64>,
     merge_since_ms: Option<u64>,
     alerted: bool,
+    /// Held from the first wait on: the computer may sleep meanwhile. Kept
+    /// through the tries that only fail again, each a moment of `merging`;
+    /// dropped when a try has real work to do (see `merge_run`).
+    rest: Option<Resting>,
 }
 
 /// Which of the two met the lock.
@@ -277,7 +282,7 @@ impl TicketEngine {
                             alert: false,
                         },
                     )?;
-                    if !self.wait_and_resume(project, id, my_approve)? {
+                    if !self.wait_and_resume(project, id, my_approve, &mut locks)? {
                         return Ok(());
                     }
                     continue;
@@ -296,6 +301,8 @@ impl TicketEngine {
             locks.catch_up_since_ms = None;
             caught_up |= merged_now;
             if merged_now {
+                // Real work again: count it.
+                locks.rest = None;
                 // The base moved: an earlier lock on its checkout is over.
                 locks.merge_since_ms = None;
                 let now = git::rev(&repo, &branch_ref)?;
@@ -319,6 +326,7 @@ impl TicketEngine {
                     }
                 };
             if rerun {
+                locks.rest = None;
                 let Some((passed, tail, _shown)) = self.check_once(project, &run, &cfg, None)?
                 else {
                     return Ok(());
@@ -346,6 +354,7 @@ impl TicketEngine {
                 }
             }
             if gated && proved.as_deref() != Some(tip.as_str()) {
+                locks.rest = None;
                 match self.replay_saved(&ticket, &run, &cfg, &tip)? {
                     ReplayAfter::Passed => {
                         self.with_db(|db| db.set_proved_sha(run.id, Some(&tip)))?;
@@ -385,6 +394,7 @@ impl TicketEngine {
             let now = git::rev(&repo, &branch_ref)?;
             if now != tip {
                 drop(_merging);
+                locks.rest = None;
                 self.refuse_changed(project, id, &run, &cfg, &now)?;
                 return Ok(());
             }
@@ -483,7 +493,7 @@ impl TicketEngine {
                     drop(_merging);
                     drop(repo_guard);
                     turn = None;
-                    if !self.wait_and_resume(project, id, my_approve)? {
+                    if !self.wait_and_resume(project, id, my_approve, &mut locks)? {
                         return Ok(());
                     }
                     continue;
@@ -562,7 +572,7 @@ impl TicketEngine {
                 alert: false,
             },
         )?;
-        self.wait_and_resume(project, id, my_approve)
+        self.wait_and_resume(project, id, my_approve, wait)
     }
 
     /// Sleep between two tries of a waiting merge. `false` when the owner
@@ -574,7 +584,16 @@ impl TicketEngine {
     /// an Approve that landed before the resume is already in it. Reading the
     /// log first would leave a gap where an Approve starts a second worker and
     /// this resume, a no-op, still returns a merging ticket.
-    fn wait_and_resume(&self, project: &str, id: u32, my_approve: Option<i64>) -> Result<bool> {
+    fn wait_and_resume(
+        &self,
+        project: &str,
+        id: u32,
+        my_approve: Option<i64>,
+        wait: &mut LockWait,
+    ) -> Result<bool> {
+        if wait.rest.is_none() {
+            wait.rest = Some(self.rest());
+        }
         std::thread::sleep(DIRTY_WAIT);
         let resumed = self.apply(project, id, Input::MergeResume)?;
         Ok(resumed.state == TicketState::Review
