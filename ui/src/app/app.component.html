@@ -327,8 +327,8 @@
         </div>
       }
     </div>
-    @if (boardOpen() && boardAvailable() && !unreachable()) {
-      @for (k of [workspace()!.id]; track k) {
+    @if (boardOpen() && boardAvailable() && (home()?.link || !unreachable())) {
+      @for (k of [home()!.id]; track k) {
         @defer (on immediate) {
           <hmx-board [workspaceId]="k" [claude]="offered().includes('claude')" (addClaude)="openSettingsAt('agents')" [workspaceName]="home()!.name" [agentSince]="agentSince()" [agentLimits]="agentLimits()" [attr.inert]="overview.visible() || settingsOpen() || usageHistoryOpen() || fullViewOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicket($event.workspaceId, $event.id)" (newTicket)="newTicket()" />
         }

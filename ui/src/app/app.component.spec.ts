@@ -7971,9 +7971,9 @@ describe('AppComponent with a linked workspace', () => {
 
   beforeEach(() => ['hmux.linked.offline', 'hmux.overview.folds', 'hmux.sideRail', 'hmux.ticketTabs.w1', 'hmux.ticketTabs.far'].forEach((k) => localStorage.removeItem(k)));
 
-  async function open(state: StateDto = linkedState, up = true) {
+  async function open(state: StateDto = linkedState, up = true, over: Record<string, unknown> = {}) {
     const getState = vi.fn(async () => state);
-    const h = setup(state, { getState });
+    const h = setup(state, { getState, ...over });
     h.remotes.remotes.set([{ id: 'r1', name: 'devbox' }]);
     h.remotes.status.set({ r1: { state: up ? 'connected' : 'offline' } });
     const f = TestBed.createComponent(AppComponent);
@@ -8111,6 +8111,54 @@ describe('AppComponent with a linked workspace', () => {
     await settle(f);
     expect(el.querySelector('.side-remote')).toBeNull();
     expect((f.componentInstance as any).menuWorkspaces().map((w: any) => w.id)).toEqual(['w1', 'far']);
+  });
+
+  /** Each machine's board: the Mac has T-4 to do, the remote T-7 and T-8. */
+  const boards = () => {
+    const t = (id: number, title: string) => ({ id, title, state: 'backlog', position: id, updatedMs: 0, plan: [], planStage: 'talk' });
+    return vi.fn(async (ws: string) => ({
+      isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], running: 0, maxConcurrent: 1,
+      tickets: ws === 'w1' ? [t(4, 'mine')] : [t(7, 'theirs'), t(8, 'more')],
+    }));
+  };
+  const board = (f: any) => f.debugElement.query((d: any) => d.componentInstance instanceof StubBoard)?.componentInstance as StubBoard | undefined;
+
+  for (const up of [true, false]) {
+    it(`⌘B on a remote tab opens the pair’s one board, ${up ? 'connected' : 'away'}`, async () => {
+      const { f } = await open({ ...linkedState, selectedWorkspaceId: 'far' }, up, { boardState: boards() });
+      const app = f.componentInstance as any;
+      app.toggleBoard();
+      await settle(f);
+      expect(board(f)!.workspaceId()).toBe('w1');
+    });
+  }
+
+  it('a remote card opens its ticket in the remote workspace, named while the Mac’s board is loaded', async () => {
+    const { f, el } = await open(linkedState, true, { boardState: boards() });
+    const app = f.componentInstance as any;
+    app.toggleBoard();
+    await settle(f);
+    board(f)!.openTicketTab.emit({ workspaceId: 'far', id: 7 });
+    await settle(f);
+    expect(app.workspace().id).toBe('far');
+    expect(app.ticketTabOpen()).toBe(7);
+    await app.boardSvc.open('w1');
+    await settle(f);
+    expect(app.ticketTabName(7, 'far')).toBe('T-7 theirs');
+    expect(el.querySelector('[data-ticket="7"]')?.textContent).toContain('theirs');
+  });
+
+  it('the board icon counts both machines’ tickets', async () => {
+    const { f } = await open(linkedState, true, { boardState: boards() });
+    expect((f.componentInstance as any).boardCount()).toBe(3);
+  });
+
+  it('an unlinked remote workspace opens its own board', async () => {
+    const alone = { workspaces: [{ ...mac, link: undefined }, far], selectedWorkspaceId: 'far' } as unknown as StateDto;
+    const { f } = await open(alone, true, { boardState: boards() });
+    (f.componentInstance as any).toggleBoard();
+    await settle(f);
+    expect(board(f)!.workspaceId()).toBe('far');
   });
 
   it('a twin kept from memory is not asked for anything until it is fetched again', async () => {

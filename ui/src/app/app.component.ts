@@ -29,7 +29,7 @@ import { PaneClipboard } from './clipboard';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentId, AgentLimitsDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SimTab, SimTabDto, SubagentDto, SettingsDto, StateDto, TabDto, TicketDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto, isSim } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentId, AgentLimitsDto, AgentKind, AgentToastEvent, CommandsDto, GitCommitDto, GroupDto, HmuxApi, NewAgentKind, SimTab, SimTabDto, SubagentDto, SettingsDto, StateDto, TabDto, TicketDto, BoardDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto, isSim } from './api.service';
 import { MachineMeterComponent } from './machine-meter.component';
 import { UsageMeterComponent } from './usage-meter.component';
 import { LinkPillComponent } from './link/link-pill.component';
@@ -89,8 +89,9 @@ import { ScrollEdgesDirective } from './scroll-edges.directive';
 import { SettingsPanelComponent, type SettingsSection } from './settings-panel.component';
 import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
+import { FarBoardService } from './board/far-board.service';
 import { BoardService } from './board/board.service';
-import { BoardCountService } from './board/board-count.service';
+import { BoardCountService, activeTicketCount } from './board/board-count.service';
 import { ChatDrafts } from './chat-pane.component';
 import { TicketPageComponent } from './board/ticket-page.component';
 import { TicketEditorService } from './board/ticket-editor.service';
@@ -300,7 +301,12 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly boardSvc = inject(BoardService);
   /** Active tickets in the current project, for the board icon's badge. */
   private readonly boardCounter = inject(BoardCountService);
-  protected readonly boardCount = this.boardCounter.count;
+  private readonly farBoard = inject(FarBoardService);
+  /** A linked pair's board holds both machines' tickets, so its icon counts both. */
+  protected readonly boardCount = computed(() => {
+    const t = this.farBoard.twin();
+    return this.boardCounter.count() + (t && !t.offline ? activeTicketCount(this.farBoard.board()?.tickets ?? []) : 0);
+  });
   /** Changed files in the current project, for the git side-pane icon's badge. */
   protected readonly gitChanged = computed(() => this.gitView.changed()[this.paneWs()?.id ?? ''] ?? 0);
   private readonly ticketTabs = inject(TicketTabsService);
@@ -443,11 +449,15 @@ export class AppComponent implements OnInit, OnDestroy {
     const w = this.workspace();
     return w && w.trusted === false && w.id === this.trustAsk() ? w : null;
   });
+  /** Whose cards the board may show: the workspace on screen, and both of a linked pair. */
+  private boardAgents() {
+    return [...new Set([this.workspace(), this.home(), this.twin()])].flatMap((w) => w?.agents ?? []);
+  }
   /** Agent id → last status change, for the board's ticket timers (they match the tabs). */
   protected readonly agentSince = computed(() => {
     const out: Record<string, number> = {};
     const anchors = this.workAnchors();
-    for (const a of this.workspace()?.agents ?? []) {
+    for (const a of this.boardAgents()) {
       const since = anchors[a.id] ?? a.statusChangedMs;
       if (since != null) out[a.id] = since;
     }
@@ -456,7 +466,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Agent id → when the usage limit it waits for lifts (ms), for the board's cards. */
   protected readonly agentLimits = computed(() => {
     const out: Record<string, number> = {};
-    for (const a of this.workspace()?.agents ?? []) {
+    for (const a of this.boardAgents()) {
       const at = limitWaitMs(a);
       if (at !== null) out[a.id] = at;
     }
@@ -731,9 +741,15 @@ export class AppComponent implements OnInit, OnDestroy {
       const ws = this.boardSvc.loadedFor();
       if (b && ws) untracked(() => this.ticketTabs.prune(ws, new Set(b.tickets.map((t) => t.id))));
     });
+    // The same for the linked remote, only while it is there to say so.
+    effect(() => {
+      const t = this.farBoard.twin();
+      const b = this.farBoard.board();
+      if (t && !t.offline && b) untracked(() => this.ticketTabs.prune(t.ws, new Set(b.tickets.map((x) => x.id))));
+    });
     // The board icon's count follows the current project (none on home).
     effect(() => {
-      const ws = this.boardAvailable() ? (this.workspace()?.id ?? null) : null;
+      const ws = this.boardAvailable() ? (this.home()?.id ?? null) : null;
       untracked(() => this.boardCounter.watch(ws));
     });
     // The git icon's count stays live: agents change files as they work, so re-read git
@@ -2957,7 +2973,9 @@ export class AppComponent implements OnInit, OnDestroy {
     if (id === NEW_TICKET) return 'New ticket';
     const key = `${ws}:${id}`;
     // Only the board on screen is loaded: a pair's other side keeps the name it had.
-    if (ws === this.workspace()?.id && this.boardSvc.loadedFor() === ws) this.ticketNames.set(key, `${labelFor(id, this.ticketOf(id))} ${this.ticketTitle(id)}`);
+    const board = ws ? this.boardOf(ws) : null;
+    const t = board?.tickets.find((x) => x.id === id) ?? null;
+    if (board) this.ticketNames.set(key, `${labelFor(id, t)} ${t?.title ?? ''}`);
     return this.ticketNames.get(key) ?? `${labelFor(id, null)} `;
   }
   private readonly ticketNames = new Map<string, string>();
@@ -2992,17 +3010,21 @@ export class AppComponent implements OnInit, OnDestroy {
     return n ? `Board, ${n} active ticket${n === 1 ? '' : 's'}` : 'Board';
   }
 
-  /** The tab's ticket, once this workspace's board is loaded. */
-  protected ticketOf(id: number): TicketDto | null {
-    if (this.boardSvc.loadedFor() !== this.workspace()?.id) return null;
-    return this.boardSvc.board()?.tickets.find((t) => t.id === id) ?? null;
+  /** A workspace's board, when one of the two held is it: the open one, or the linked remote's. */
+  private boardOf(ws: string): BoardDto | null {
+    if (this.boardSvc.loadedFor() === ws) return this.boardSvc.board();
+    return this.farBoard.twin()?.ws === ws ? this.farBoard.board() : null;
   }
 
+  /** The tab's ticket, once this workspace's board is loaded. */
+  protected ticketOf(id: number): TicketDto | null {
+    const ws = this.workspace()?.id;
+    return (ws && this.boardOf(ws)?.tickets.find((t) => t.id === id)) || null;
+  }
 
   /** The tab's title: the ticket's, once this workspace's board is loaded. */
   protected ticketTitle(id: number): string {
-    if (this.boardSvc.loadedFor() !== this.workspace()?.id) return '';
-    return this.boardSvc.board()?.tickets.find((t) => t.id === id)?.title ?? '';
+    return this.ticketOf(id)?.title ?? '';
   }
 
   private hideTicketTab(): void {
