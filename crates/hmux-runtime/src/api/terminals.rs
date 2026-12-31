@@ -11,6 +11,7 @@ use crate::eventlog;
 use crate::hooks_runtime::AgentIdEvent;
 use crate::host::Host;
 use crate::pty_stream::PtyOut;
+use crate::term_control;
 
 fn msg(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
@@ -146,11 +147,14 @@ pub(crate) fn input_bytes(data: &str, binary: bool) -> Vec<u8> {
 }
 
 pub fn write_pane<H: Host>(host: &H, a: WritePaneArgs) -> Result<(), String> {
+    let data = input_bytes(&a.data, a.binary);
+    // First, so that an agent's input can't come between the owner's keys.
+    term_control::owner_input(host, &a.agent_id, &data);
     let ptys = lock(&host.state().ptys);
     let p = ptys
         .get(&a.agent_id)
         .ok_or_else(|| format!("pane {} not attached", a.agent_id))?;
-    p.pty.write(&input_bytes(&a.data, a.binary)).map_err(msg)
+    p.pty.write(&data).map_err(msg)
 }
 
 #[derive(Debug, Deserialize)]

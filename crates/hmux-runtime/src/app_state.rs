@@ -1129,6 +1129,7 @@ pub struct AppState {
     pub machine: crate::machine::Sampler,
     pub sims: crate::simulators::Simulators,
     pub sim_control: crate::sim_control::SimControl,
+    pub term_control: crate::term_control::TermControl,
 }
 
 impl Deref for AppState {
@@ -1151,6 +1152,7 @@ impl AppState {
             machine: Default::default(),
             sims: Default::default(),
             sim_control: Default::default(),
+            term_control: Default::default(),
         }
     }
 

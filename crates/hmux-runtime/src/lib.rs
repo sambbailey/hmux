@@ -57,6 +57,7 @@ pub mod subagent_transcript;
 pub mod subagents_runtime;
 pub mod tab_mcp;
 pub mod teams_runtime;
+pub mod term_control;
 pub mod term_ops;
 mod term_screen;
 #[cfg(test)]
