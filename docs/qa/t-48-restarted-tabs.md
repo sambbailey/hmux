@@ -40,6 +40,9 @@ unattended mode on, hmux restarts the agent itself and says the same.
    nudges.
 7. **Label.** After a background command ends, the status line reads
    "1 finished"; clicking it opens the output.
+8. **Planner and plan checker (T-52).** Restart a planner's tab mid-turn, then a
+   plan checker's. Each gets one prompt saying what was cut off and finishes.
+   Stop the planner's tab instead, then restart it: no prompt.
 
 ## Label "N finished" with mock data (2026-12-30)
 

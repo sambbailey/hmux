@@ -704,3 +704,83 @@ fn plan_check_trial_text() {
     let text = checker_text(&db, &t, &project).unwrap();
     std::fs::write(var("HMUX_TRIAL_OUT"), text).unwrap();
 }
+
+#[test]
+fn plan_check_lost_work_is_told_once_per_restart() {
+    let (e, t, checker) = checking(json!({}));
+    e.lose(&checker);
+    assert_eq!(e.told(&checker), 1);
+    let a = e.plan(t);
+    assert_eq!(a.checker.as_deref(), Some(checker.as_str()));
+    assert_eq!((a.phase, a.check_failures), (Phase::Checking, 0));
+    assert_eq!(checkers(&e), 1);
+    e.lose(&checker);
+    assert_eq!(e.told(&checker), 2);
+    let last = e.prompts(&checker).pop().unwrap();
+    assert!(
+        last.ends_with("Finish the check and call plan_check_done."),
+        "{last}"
+    );
+    done(&e, &checker, json!([])).unwrap();
+    assert_eq!(e.phase(t), Phase::Done);
+}
+
+#[test]
+fn plan_check_lost_work_does_not_wake_for_ever() {
+    let (e, t, first) = checking(json!({}));
+    for _ in 0..3 {
+        e.lose(&first);
+    }
+    assert_eq!(e.told(&first), 3);
+    e.lose(&first);
+    assert_eq!(e.told(&first), 3);
+    assert!(e.host.calls().contains(&HostCall::Archive(first.clone())));
+    assert_eq!(checkers(&e), 2);
+    let a = e.plan(t);
+    assert_eq!((a.phase, a.check_failures), (Phase::Checking, 1));
+    let second = a.checker.expect("no second checker");
+    for _ in 0..4 {
+        e.lose(&second);
+    }
+    assert_eq!(e.told(&second), 3);
+    assert_eq!(e.phase(t), Phase::Ready);
+    assert_eq!(e.planning_alerts().len(), 1);
+    assert_eq!(checkers(&e), 2);
+    assert_eq!(e.ticket(t).plan_approved_ms, None);
+}
+
+#[test]
+fn plan_check_lost_work_leaves_a_stopped_checker_alone() {
+    let (e, _, checker) = checking(json!({}));
+    e.event(&checker, AgentEvent::OwnerStopped);
+    assert!(e.host.calls().contains(&HostCall::Archive(checker.clone())));
+    assert_eq!(checkers(&e), 2);
+    e.lose(&checker);
+    assert_eq!(e.told(&checker), 0);
+    assert_eq!(checkers(&e), 2);
+}
+
+#[test]
+fn plan_check_lost_work_under_the_usage_limit_runs_again_when_it_lifts() {
+    let (e, t, checker) = checking(json!({}));
+    *e.host.limited_until.lock().unwrap() = Some(u64::MAX);
+    e.lose(&checker);
+    let a = e.plan(t);
+    assert_eq!(a.checker, None);
+    assert_eq!((a.phase, a.check_failures), (Phase::Checking, 0));
+    assert_eq!(e.told(&checker), 0);
+    *e.host.limited_until.lock().unwrap() = None;
+    e.eng.after(P);
+    e.eng.idle();
+    assert_eq!(checkers(&e), 2);
+}
+
+#[test]
+fn plan_check_lost_work_that_cannot_be_told_never_approves() {
+    let (e, t, checker) = checking(json!({}));
+    e.host.fail_prompts.store(true, Ordering::SeqCst);
+    e.lose(&checker);
+    assert_eq!(e.phase(t), Phase::Ready);
+    assert_eq!(e.planning_alerts().len(), 1);
+    assert_eq!(e.ticket(t).plan_approved_ms, None);
+}
