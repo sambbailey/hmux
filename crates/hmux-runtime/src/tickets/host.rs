@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::host::Host;
+use crate::link::board::Fail;
 use anyhow::anyhow;
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::status::{alert_surface, AlertSurface, Status, ViewCtx};
@@ -150,6 +151,14 @@ pub trait TicketHost: Send + Sync {
     fn linked_machine(&self, _project: &str) -> Option<String> {
         None
     }
+    /// The linked machine's name, when new tickets are to run there.
+    fn new_tickets_on(&self, _project: &str) -> Option<String> {
+        None
+    }
+    /// True if `name` is what this machine is called.
+    fn is_this_machine(&self, _name: &str) -> bool {
+        false
+    }
     /// Run a board tool on the linked `machine`.
     fn linked_board(
         &self,
@@ -157,8 +166,10 @@ pub trait TicketHost: Send + Sync {
         _machine: &str,
         _tool: &str,
         _args: &serde_json::Value,
-    ) -> Result<String, String> {
-        Err("This workspace is not linked to another machine.".into())
+    ) -> Result<String, Fail> {
+        Err(Fail::Unlinked(
+            "This workspace is not linked to another machine.".into(),
+        ))
     }
     /// True while the agent is mid-turn (running, or waiting on a permission
     /// or question), so a prompt would only steer or queue.
@@ -749,8 +760,16 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         machine: &str,
         tool: &str,
         args: &serde_json::Value,
-    ) -> Result<String, String> {
+    ) -> Result<String, Fail> {
         crate::link::board::call(&self.app, project, machine, tool, args)
+    }
+
+    fn new_tickets_on(&self, project: &str) -> Option<String> {
+        crate::link::board::new_tickets_on(&self.app, project)
+    }
+
+    fn is_this_machine(&self, name: &str) -> bool {
+        name.eq_ignore_ascii_case(&crate::link::computer_name())
     }
 
     fn agent_busy(&self, agent_id: &str) -> bool {

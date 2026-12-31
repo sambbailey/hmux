@@ -42,6 +42,13 @@ function strs(payload: unknown, key: string): string {
   return Array.isArray(v) ? v.filter((x) => typeof x === 'string').join(', ') : '';
 }
 
+/** What each board tool did, for a chat on a linked Mac. */
+const LINKED_DID: Record<string, string> = {
+  board_create: 'Created', board_schedule_run_now: 'Created', board_update: 'Edited', board_answer: 'Answered',
+  board_approve_plan: 'Plan approved', board_start: 'Started', board_resume: 'Resumed', board_move: 'Moved',
+  board_send_back: 'Sent back', board_approve: 'Approved', board_reset: 'Reset',
+};
+
 /** One timeline line for a ticket event: a short label and optional detail text. */
 export function eventLine(e: TicketEventDto): { label: string; detail: string } {
   const p = e.payload;
@@ -55,6 +62,7 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'submit': return { label: 'Submitted', detail: str(p, 'summary') };
     case 'submit_rejected': return { label: 'Submit rejected', detail: str(p, 'reason') };
     case 'send_back': return { label: 'Sent back', detail: str(p, 'notes') };
+    case 'linked_chat': return { label: `${LINKED_DID[str(p, 'tool')] ?? 'Changed'} by a chat on the linked Mac`, detail: '' };
     case 'review_pass': return { label: 'Reviewer passed', detail: str(p, 'summary') };
     case 'review_send_back': return { label: `Reviewer sent back (round ${num(p, 'round')}/${num(p, 'max_rounds')})`, detail: str(p, 'notes') };
     case 'review_gave_up': return { label: 'Reviewer gave up: send-back limit reached', detail: str(p, 'notes') };
