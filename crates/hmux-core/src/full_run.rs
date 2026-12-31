@@ -24,6 +24,15 @@ pub const SLOT_ENV: &str = "HMUX_FULL_RUN_SLOT";
 pub const RUNS_ENV: &str = "HMUX_FULL_RUNS";
 const MAX_RUNS: usize = 8;
 
+/// How to queue for a full run, for any agent. Ticket prompts add their own
+/// sentences after it; chats get [`chat_rule`].
+pub const QUEUE_RULE: &str = "Full test runs queue on this machine: start a whole suite as `hmux full-run -- <command>` (several commands: `hmux full-run -- sh -c '<commands>'`). It may wait for another run, so run it in the background if your command tool has a time limit. Targeted tests don't need it. If `hmux full-run` isn't available, run the command directly.";
+
+/// What every chat that is told to queue receives.
+pub fn chat_rule() -> String {
+    format!("{QUEUE_RULE} Pass this on to subagents you start.")
+}
+
 const POLL: Duration = Duration::from_millis(50);
 
 /// Slot 1's lock. One per user, the same for every app, daemon and agent. It is in

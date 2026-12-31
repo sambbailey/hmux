@@ -121,8 +121,9 @@ pub enum TestRunner {
     Merger(ConflictWith),
 }
 
-/// How to queue for a full run on the machine; ends every [`full_run_note`].
-const QUEUE_NOTE: &str = "Full test runs queue on this machine: start a whole suite as `hmux full-run -- <command>` (several commands: `hmux full-run -- sh -c '<commands>'`). It may wait for another run, so run it in the background if your command tool has a time limit. Targeted tests don't need it. If `hmux full-run` isn't available, run the command directly. Never stop processes by name (`pkill`, `killall`): other tickets' runs would be hit. Stop only processes you started, by process id. To reproduce a flaky test, repeat that test. Never start busy loops or other artificial load: other tickets share this machine.";
+/// What ticket agents are told after [`hmux_core::full_run::QUEUE_RULE`];
+/// together they end every [`full_run_note`].
+const QUEUE_NOTE_REST: &str = "Never stop processes by name (`pkill`, `killall`): other tickets' runs would be hit. Stop only processes you started, by process id. To reproduce a flaky test, repeat that test. Never start busy loops or other artificial load: other tickets share this machine.";
 
 /// Ends the prompts of agents that run tests: what `who` should run, given the
 /// board's check command (blank for none). Appended after rendering, like
@@ -148,7 +149,10 @@ pub fn full_run_note(who: TestRunner, check_command: &str) -> String {
         TestRunner::Agent | TestRunner::Reviewer => " Build in this worktree's own build folder: don't set `CARGO_TARGET_DIR` or point another tool at the board checks' build folder, or your build waits for theirs.",
         TestRunner::Merger(_) => "",
     };
-    format!("{role}{build} {QUEUE_NOTE}")
+    format!(
+        "{role}{build} {} {QUEUE_NOTE_REST}",
+        hmux_core::full_run::QUEUE_RULE
+    )
 }
 
 /// `{{plan_block}}` of an approved ticket's first prompt: how to follow the
@@ -623,6 +627,13 @@ pub fn branch_name(template: &str, id: u32, title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_queue_note_is_unchanged() {
+        let note = full_run_note(TestRunner::Agent, "make t");
+        let want = "Full test runs queue on this machine: start a whole suite as `hmux full-run -- <command>` (several commands: `hmux full-run -- sh -c '<commands>'`). It may wait for another run, so run it in the background if your command tool has a time limit. Targeted tests don't need it. If `hmux full-run` isn't available, run the command directly. Never stop processes by name (`pkill`, `killall`): other tickets' runs would be hit. Stop only processes you started, by process id. To reproduce a flaky test, repeat that test. Never start busy loops or other artificial load: other tickets share this machine.";
+        assert!(note.ends_with(&format!(" {want}")), "{note}");
+    }
 
     #[test]
     fn full_run_note_fits_the_reader() {
