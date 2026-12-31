@@ -808,6 +808,74 @@ describe('BoardComponent of a linked pair', () => {
     return { ...s, far, at, keys, drag, opened };
   }
 
+  const stop = (projectId: string, reason: string) => ({
+    id: 1, projectId, ticketId: 4, title: 'Stuck', deleted: false, runId: 1, kind: 'question', level: 10,
+    reason, tries: 1, agentId: null, chatMark: null, openedMs: Date.now(), closedMs: null, endedBy: null, outcome: null,
+  });
+  const settle = async (f: any) => {
+    await new Promise((r) => setTimeout(r));
+    f.detectChanges();
+  };
+  const both = {
+    ticketStops: vi.fn(async (ws: string) => [stop(ws, ws === 'w1' ? 'mine?' : 'theirs?')]),
+    ticketProofChecks: vi.fn(async (ws: string) => [{ proofId: 1, index: 0, ticketId: 4, title: 'x', text: `check of ${ws}`, result: 'needs_you', saw: 's', endedMs: 0, deleted: false }]),
+  };
+  const seg = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>('.view-seg button')];
+  const heads = (el: HTMLElement) => [...el.querySelectorAll('.lists h2')].map((h) => h.textContent!.trim());
+
+  it('Stops and To check count both machines, one list under each name', async () => {
+    const { el, fixture, opened } = await pair([ticket(4, 'blocked')], [ticket(4, 'blocked')], false, both);
+    await settle(fixture);
+    expect(seg(el).map((b) => b.textContent!.trim())).toEqual(['Board', 'Stops · 2', 'To check · 2']);
+    seg(el)[1].click();
+    fixture.detectChanges();
+    expect(heads(el)).toEqual(['This Mac', 'devbox']);
+    expect([...el.querySelectorAll('hmx-stops-view')].map((v) => v.textContent!.includes('theirs?'))).toEqual([false, true]);
+    seg(el)[2].click();
+    fixture.detectChanges();
+    expect(heads(el)).toEqual(['This Mac', 'devbox']);
+    el.querySelectorAll('hmx-proof-checks-view')[1].querySelector<HTMLButtonElement>('.hmx-gbtn')!.click();
+    expect(opened).toEqual([{ workspaceId: 'r1', id: 4 }]);
+  });
+
+  it('leaves the remote’s lists out while it is away', async () => {
+    const { el, fixture } = await pair([ticket(4, 'blocked')], [], true, both);
+    await settle(fixture);
+    expect(seg(el)[1].textContent!.trim()).toBe('Stops · 1');
+    seg(el)[1].click();
+    fixture.detectChanges();
+    expect(heads(el)).toEqual(['This Mac']);
+  });
+
+  it('the schedules list switches machine, and the form gets that workspace', async () => {
+    const list = vi.fn(async (_ws: string) => triggers());
+    const { el, fixture, far } = await pair([], [], false, { triggerList: list, triggerPreview: vi.fn(async () => null) });
+    await settle(fixture);
+    el.querySelector<HTMLButtonElement>('.sched')!.click();
+    fixture.detectChanges();
+    const machines = () => [...el.querySelectorAll<HTMLButtonElement>('hmx-schedules-menu .hmx-seg button')];
+    expect(machines().map((b) => [b.textContent!.trim(), b.getAttribute('aria-pressed')])).toEqual([['This Mac', 'true'], ['devbox', 'false']]);
+    machines()[1].click();
+    fixture.detectChanges();
+    await settle(fixture);
+    expect(list.mock.calls.at(-1)).toEqual(['r1']);
+    expect(machines()[1].getAttribute('aria-pressed')).toBe('true');
+    far.twin.set({ ...far.twin()!, offline: true });
+    fixture.detectChanges();
+    await settle(fixture);
+    expect(list.mock.calls.at(-1)).toEqual(['w1']);
+    far.twin.set({ ...far.twin()!, offline: false });
+    fixture.detectChanges();
+    expect(machines()[0].getAttribute('aria-pressed')).toBe('true');
+    machines()[1].click();
+    fixture.detectChanges();
+    await settle(fixture);
+    el.querySelector<HTMLButtonElement>('hmx-schedules-menu .foot')!.click();
+    fixture.detectChanges();
+    const dialog = fixture.debugElement.query((d) => d.name === 'hmx-schedule-dialog').componentInstance;
+    expect(dialog.workspaceId()).toBe('r1');
+  });
+
   it('shows both machines’ tickets, each naming its machine and opening its own', async () => {
     const { at, keys, opened, el } = await pair([ticket(12, 'backlog')], [ticket(12, 'backlog')]);
     expect(keys(0)).toEqual(['w1:12', 'r1:12']);

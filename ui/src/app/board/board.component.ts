@@ -52,18 +52,18 @@ import { ProofChecksViewComponent } from './proof-checks-view.component';
         <div class="hmx-seg view-seg" role="group" aria-label="View">
           <button type="button" [attr.aria-pressed]="view() === 'board'" (click)="view.set('board')">Board</button>
           <button type="button" [attr.aria-pressed]="view() === 'stops'" (click)="view.set('stops')">Stops@if (openStops()) { · {{ openStops() }}}</button>
-          @if (proofOn() || checks().length) {
-            <button type="button" [attr.aria-pressed]="view() === 'checks'" (click)="view.set('checks')">To check@if (checks().length) { · {{ checks().length }}}</button>
+          @if (proofOn() || openChecks()) {
+            <button type="button" [attr.aria-pressed]="view() === 'checks'" (click)="view.set('checks')">To check@if (openChecks()) { · {{ openChecks() }}}</button>
           }
         </div>
       }
       @if (hasEpics()) {
         <label class="show-sub"><input type="checkbox" [checked]="svc.showSubtasks()" (change)="svc.setShowSubtasks($any($event.target).checked)" />Show sub-tasks</label>
       }
-      @if (board()?.isGit && schedules.data()) {
+      @if (board()?.isGit && (schedules.data() || switching())) {
         <button #schedBtn type="button" class="hmx-pill sched" [class.open]="schedulesOpen()" [class.stuck]="schedules.stuck()" aria-haspopup="dialog" [attr.aria-expanded]="schedulesOpen()" (click)="toggleSchedules()"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Schedules</button>
         @if (schedulesOpen()) {
-          <hmx-schedules-menu [anchor]="schedBtn" (edit)="openForm($event)" (add)="openForm(null)" (closed)="schedulesOpen.set(false); $event && schedBtn.focus()" />
+          <hmx-schedules-menu [anchor]="schedBtn" [machines]="scheduleMachines()" [at]="scheduleWs()" (pick)="pickSchedules($event)" (edit)="openForm($event)" (add)="openForm(null)" (closed)="schedulesOpen.set(false); $event && schedBtn.focus()" />
         }
       }
       @if (board()?.isGit && !claude()) {
@@ -85,9 +85,19 @@ import { ProofChecksViewComponent } from './proof-checks-view.component';
           </div>
         } @else {
           @if (view() === 'stops') {
-            <hmx-stops-view [workspaceId]="workspaceId()" [stops]="stops()" [agentIds]="agentIds()" [now]="now()" (openChat)="openChat($event)" (notify)="notify.emit($event)" />
+            <div class="lists">
+              @for (l of lists(); track l.ws) {
+                @if (l.name) { <h2 class="hmx-set-head">{{ l.name }}</h2> }
+                <hmx-stops-view [workspaceId]="l.ws" [stops]="stops()[l.ws] ?? []" [agentIds]="agentIds()" [now]="now()" (openChat)="openChat($event)" (notify)="notify.emit($event)" />
+              }
+            </div>
           } @else if (view() === 'checks') {
-            <hmx-proof-checks-view [workspaceId]="workspaceId()" [checks]="checks()" (openTicket)="openTicketTab.emit({ workspaceId: workspaceId(), id: $event })" (changed)="loadChecks()" />
+            <div class="lists">
+              @for (l of lists(); track l.ws) {
+                @if (l.name) { <h2 class="hmx-set-head">{{ l.name }}</h2> }
+                <hmx-proof-checks-view [workspaceId]="l.ws" [checks]="checks()[l.ws] ?? []" (openTicket)="openTicketTab.emit({ workspaceId: l.ws, id: $event })" (changed)="loadChecks(l.ws)" />
+              }
+            </div>
           } @else {
           <div class="work">
             <div class="cols">
@@ -144,7 +154,7 @@ import { ProofChecksViewComponent } from './proof-checks-view.component';
       }
     </div>
     @if (form(); as f) {
-      <hmx-schedule-dialog [workspaceId]="workspaceId()" [workspaceName]="workspaceName()" [trigger]="f.trigger" (closed)="closeForm()" />
+      <hmx-schedule-dialog [workspaceId]="f.ws" [workspaceName]="workspaceName()" [trigger]="f.trigger" (closed)="closeForm()" />
     }
   `,
   styles: `
@@ -193,6 +203,10 @@ import { ProofChecksViewComponent } from './proof-checks-view.component';
     @keyframes spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
     .work { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    /* One list per machine of a linked pair, scrolled together. */
+    .lists { flex: 1; min-width: 0; overflow-y: auto; }
+    .lists > h2 { margin-inline: 42px; }
+    .lists > * { display: block; }
     .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr)); gap: 12px; padding: 12px 40px 20px; overflow-x: auto; }
     .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 0 8px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--sidebar-bg); transition: background 120ms var(--ease); }
     .col-title {
@@ -229,7 +243,7 @@ export class BoardComponent implements OnInit {
   protected readonly schedules = inject(SchedulesService);
   protected readonly schedulesOpen = signal(false);
   /** The add / edit form, while open (`trigger` null adds one). */
-  protected readonly form = signal<{ trigger: TriggerDto | null } | null>(null);
+  protected readonly form = signal<{ trigger: TriggerDto | null; ws: string } | null>(null);
   private readonly schedulesButton = viewChild<ElementRef<HTMLButtonElement>>('schedBtn');
   private readonly store = inject(WorkspaceStore);
   private readonly farBoard = inject(FarBoardService);
@@ -254,13 +268,31 @@ export class BoardComponent implements OnInit {
   private readonly chatJump = inject(ChatJump);
   /** Which of the header's views is showing. */
   protected readonly view = signal<'board' | 'stops' | 'checks'>('board');
-  protected readonly checks = signal<ProofCheckDto[]>([]);
-  protected readonly proofOn = signal(false);
-  protected readonly stops = signal<StopDto[]>([]);
-  protected readonly openStops = computed(() => this.stops().filter((s) => s.closedMs === null).length);
-  protected readonly agentIds = computed(
-    () => new Set((this.store.workspaces().find((w) => w.id === this.workspaceId())?.agents ?? []).map((a) => a.id)),
-  );
+  /** By workspace id: each machine of a linked pair has its own. */
+  protected readonly checks = signal<Record<string, ProofCheckDto[]>>({});
+  private readonly proofBy = signal<Record<string, boolean>>({});
+  protected readonly stops = signal<Record<string, StopDto[]>>({});
+  /** The machines whose Stops and To check are listed: a remote that is away is left out. */
+  protected readonly lists = computed(() => {
+    const t = this.twin();
+    const here = { ws: this.workspaceId(), name: t ? 'This Mac' : '' };
+    return t && !t.offline ? [here, { ws: t.ws, name: t.name }] : [here];
+  });
+  protected readonly openStops = computed(() => this.lists().reduce((n, l) => n + (this.stops()[l.ws] ?? []).filter((s) => s.closedMs === null).length, 0));
+  protected readonly openChecks = computed(() => this.lists().reduce((n, l) => n + (this.checks()[l.ws]?.length ?? 0), 0));
+  protected readonly proofOn = computed(() => this.lists().some((l) => this.proofBy()[l.ws]));
+  protected readonly agentIds = computed(() => {
+    const ids = new Set(this.lists().map((l) => l.ws));
+    return new Set(this.store.workspaces().filter((w) => ids.has(w.id)).flatMap((w) => w.agents.map((a) => a.id)));
+  });
+  private readonly switching = signal(false);
+  /** The machine picked in the Schedules list. */
+  private readonly picked = signal<string | null>(null);
+  protected readonly scheduleMachines = computed(() => {
+    const t = this.twin();
+    return t && !t.offline ? [{ ws: this.workspaceId(), name: 'This Mac' }, { ws: t.ws, name: t.name }] : [];
+  });
+  protected readonly scheduleWs = computed(() => this.scheduleMachines().find((m) => m.ws === this.picked())?.ws ?? this.workspaceId());
 
   /** Merge errors already toasted, by card, so a refetch does not repeat one. */
   private readonly toasted = new Map<string, string>();
@@ -268,15 +300,20 @@ export class BoardComponent implements OnInit {
   constructor() {
     // No data hides the button: don't let the list come back by itself later.
     effect(() => {
-      if (!this.schedules.data()) this.schedulesOpen.set(false);
+      if (!this.schedules.data() && !this.switching()) this.schedulesOpen.set(false);
+    });
+    // The picked machine went away: the list goes back to this Mac's, and stays there.
+    effect(() => {
+      const picked = this.picked();
+      if (picked && picked !== this.scheduleWs()) untracked(() => this.pickSchedules(this.workspaceId()));
     });
     // The stops change when the board does.
     effect(() => {
-      if (this.board())
-        untracked(() => {
-          void this.loadStops();
-          void this.loadChecks();
-        });
+      if (this.board()) untracked(() => this.loadLists(this.workspaceId()));
+    });
+    effect(() => {
+      const far = this.far();
+      if (far?.board && !far.offline) untracked(() => this.loadLists(far.ws));
     });
     // Keyboard focus moves in from the (inert) panes underneath.
     afterNextRender(() => this.host.nativeElement.focus());
@@ -387,26 +424,35 @@ export class BoardComponent implements OnInit {
     });
   }
 
-  private async loadStops(): Promise<void> {
-    const ws = this.workspaceId();
+  private loadLists(ws: string): void {
+    void this.loadStops(ws);
+    void this.loadChecks(ws);
+  }
+
+  private async loadStops(ws: string): Promise<void> {
     try {
       const stops = await this.api.ticketStops(ws);
-      if (ws === this.workspaceId()) this.stops.set(stops);
+      this.stops.update((all) => ({ ...all, [ws]: stops }));
     } catch {
       /* the list keeps what it had */
     }
   }
 
-  protected async loadChecks(): Promise<void> {
-    const ws = this.workspaceId();
+  protected async loadChecks(ws: string): Promise<void> {
     try {
       const [checks, config] = await Promise.all([this.api.ticketProofChecks(ws), this.api.boardConfigGet(ws)]);
-      if (ws !== this.workspaceId()) return;
-      this.checks.set(checks);
-      this.proofOn.set(config.effective['proof_enabled'] === true);
+      this.checks.update((all) => ({ ...all, [ws]: checks }));
+      this.proofBy.update((all) => ({ ...all, [ws]: config.effective['proof_enabled'] === true }));
     } catch {
       /* the list keeps what it had */
     }
+  }
+
+  protected pickSchedules(ws: string): void {
+    this.picked.set(ws === this.workspaceId() ? null : ws);
+    this.switching.set(true);
+    // The other machine's list is on its way: the button and the open list stay.
+    void this.schedules.open(ws, (m) => this.notify.emit(m)).then(() => this.switching.set(false));
   }
 
   protected openChat(at: ChatPlace): void {
@@ -422,7 +468,7 @@ export class BoardComponent implements OnInit {
 
   protected openForm(trigger: TriggerDto | null): void {
     this.schedulesOpen.set(false);
-    this.form.set({ trigger });
+    this.form.set({ trigger, ws: this.scheduleWs() });
   }
 
   protected closeForm(): void {

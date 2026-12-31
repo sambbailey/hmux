@@ -21,6 +21,13 @@ const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select, textarea
     '(document:keydown.escape)': 'onEsc($event)',
   },
   template: `
+    @if (machines().length > 1) {
+      <div class="hmx-seg machines" role="group" aria-label="Machine">
+        @for (m of machines(); track m.ws) {
+          <button type="button" [attr.aria-pressed]="m.ws === at()" (click)="pick.emit(m.ws)">{{ m.name }}</button>
+        }
+      </div>
+    }
     @for (r of rows(); track r.t.id) {
       <div class="row" [class.off]="!r.t.enabled">
         <button type="button" class="main" (click)="edit.emit(r.t)">
@@ -47,6 +54,7 @@ const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select, textarea
     :host { position: absolute; top: calc(100% - 6px); right: 40px; width: 410px; max-width: calc(100% - 80px); max-height: calc(100vh - 140px); overflow-y: auto; padding: 4px; outline: none; }
     button { font: inherit; color: inherit; cursor: default; border: 0; background: transparent; }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .machines { margin: 2px 2px 6px; }
     .row { display: flex; align-items: center; gap: 14px; padding-right: 10px; border-radius: 6px; }
     .row:hover { background: var(--row-active); }
     .main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; padding: 9px 0 9px 10px; border-radius: 6px; text-align: left; }
@@ -74,6 +82,10 @@ export class SchedulesMenuComponent {
 
   /** The button that opened the list: a click on it is its own business, not an outside click. */
   readonly anchor = input<HTMLElement>();
+  /** Of a linked pair: both machines, and whose list is showing. */
+  readonly machines = input<{ ws: string; name: string }[]>([]);
+  readonly at = input('');
+  readonly pick = output<string>();
   readonly edit = output<TriggerDto>();
   readonly add = output<void>();
   /** True when the button should take focus back. */
