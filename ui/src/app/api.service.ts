@@ -1347,12 +1347,13 @@ export interface TriggersDto {
 export interface BoardChangedEvent {
   workspaceId: string;
 }
-export type BoardConfirmAction = 'start' | 'resume' | 'move' | 'send_back' | 'approve' | 'reset' | 'delete';
+export type BoardConfirmAction = 'start' | 'resume' | 'move' | 'send_back' | 'approve' | 'reset' | 'delete' | 'create' | 'update' | 'run';
 /** A Claude chat tab's board action waiting for the owner's Allow. */
 export interface BoardConfirmDto {
   id: number;
   agentId: string;
   workspaceId: string;
+  /** 0 for a schedule, which `ticketLabel` then names. */
   ticketId: number;
   /** `T-18.1` for a sub-task; absent from an older remote. */
   ticketLabel?: string;
@@ -1360,7 +1361,7 @@ export interface BoardConfirmDto {
   action: BoardConfirmAction;
   /** Move only: the target state. */
   to?: TicketState | null;
-  /** Send back: the notes; resume: the note, if any. */
+  /** Send back: the notes; resume: the note, if any; a schedule: what changes. */
   notes?: string | null;
   expiresMs: number;
 }

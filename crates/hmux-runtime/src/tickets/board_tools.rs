@@ -306,6 +306,14 @@ fn column_name(columns: &[String], to: TicketState) -> String {
         .unwrap_or_else(|| to.as_str().to_string())
 }
 
+/// What an asking tool is about, for the card the owner sees.
+pub(super) struct Asked {
+    /// 0 for a schedule.
+    pub ticket_id: u32,
+    pub label: String,
+    pub title: String,
+}
+
 impl TicketEngine {
     /// Run one `board_*` tool for chat tab `agent_id` on its project `project`.
     /// May block on the owner's Allow for the asking tools.
@@ -430,6 +438,9 @@ impl TicketEngine {
             }
             "board_delete" => {
                 id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Delete))
+            }
+            t if t.starts_with("board_schedule_") => {
+                self.schedule_call(agent_id, project, t, args)
             }
             other => Err(format!("unknown tool {other}")),
         };
@@ -966,7 +977,6 @@ impl TicketEngine {
     ) -> Result<String, String> {
         let ticket = self.ticket_exists(project, id)?;
         let lbl = ticket.label();
-        let cfg = self.with_db(|db| config::load(db, project)).map_err(err)?;
         let starts = matches!(
             action,
             ConfirmAction::Start
@@ -980,13 +990,52 @@ impl TicketEngine {
                 "{lbl} is being planned. It starts once its plan is approved."
             ));
         }
+        let title = ticket.title.clone();
+        let asked = Asked {
+            ticket_id: id,
+            label: lbl.clone(),
+            title,
+        };
+        self.owner_allows(agent_id, project, asked, &action, |columns| match &action {
+            ConfirmAction::Start => format!("Start {lbl}?"),
+            ConfirmAction::Resume { .. } => format!("Resume {lbl}?"),
+            ConfirmAction::Move { to } => format!("Move {lbl} to {}?", column_name(columns, *to)),
+            ConfirmAction::SendBack { .. } => format!("Send {lbl} back?"),
+            ConfirmAction::Approve => format!("Approve and merge {lbl}?"),
+            ConfirmAction::Reset => self.reset_prompt(project, id, &ticket),
+            ConfirmAction::Delete => format!("Delete {lbl}?"),
+            // Asked for in `schedule_tools`, never about a ticket.
+            ConfirmAction::Schedule { .. } => format!("Change {lbl}?"),
+        })?;
+        self.board_do(project, id, action).map_err(err)
+    }
+
+    /// Ok once the owner allows `action`, or at once where the board lets chats
+    /// act by themselves. Blocks while the card is open; `body` is the alert's
+    /// text, given the board's column names.
+    pub(super) fn owner_allows(
+        &self,
+        agent_id: &str,
+        project: &str,
+        asked: Asked,
+        action: &ConfirmAction,
+        body: impl FnOnce(&[String]) -> String,
+    ) -> Result<(), String> {
+        let cfg = self.with_db(|db| config::load(db, project)).map_err(err)?;
+        let kind = action.kind();
+        let verb = action.verb();
+        let lbl = asked.label;
+        // A schedule's name is the owner's text, which is never logged.
+        let logged = match action {
+            ConfirmAction::Schedule { .. } => "schedule",
+            _ => lbl.as_str(),
+        };
         // Auto mode gives chat agents full control of the board: no Allow needed.
         if cfg.agent_ticket_mode == AgentTicketMode::Auto {
             eventlog::log(format!(
-                "board confirm skipped {agent_id} {lbl} {} (auto mode)",
-                action.kind()
+                "board confirm skipped {agent_id} {logged} {kind} (auto mode)"
             ));
-            return self.board_do(project, id, action).map_err(err);
+            return Ok(());
         }
         // The card would need a tab on this machine to show on.
         if agent_id == hmux_core::link_board::LINKED_CHAT {
@@ -1002,46 +1051,29 @@ impl TicketEngine {
         if let Some(w) = *super::engine::lock(&self.inner.confirm_wait) {
             wait = w;
         }
-        let body = match &action {
-            ConfirmAction::Start => format!("Start {lbl}?"),
-            ConfirmAction::Resume { .. } => format!("Resume {lbl}?"),
-            ConfirmAction::Move { to } => {
-                format!("Move {lbl} to {}?", column_name(&cfg.columns, *to))
-            }
-            ConfirmAction::SendBack { .. } => format!("Send {lbl} back?"),
-            ConfirmAction::Approve => format!("Approve and merge {lbl}?"),
-            ConfirmAction::Reset => self.reset_prompt(project, id, &ticket),
-            ConfirmAction::Delete => format!("Delete {lbl}?"),
-        };
-        let kind = action.kind();
-        let verb = action.verb();
+        let body = body(&cfg.columns);
         let confirms = &self.inner.confirms;
         let cid = confirms.open(ConfirmRequest {
             id: 0,
             agent_id: agent_id.to_string(),
             project: project.to_string(),
-            ticket_id: id,
+            ticket_id: asked.ticket_id,
             ticket_label: lbl.clone(),
-            ticket_title: ticket.title.clone(),
+            ticket_title: asked.title,
             action: action.clone(),
             expires_ms: self.host().now_ms() + secs * 1000,
         });
         let decision = {
             let _shown = ConfirmShown::new(self, agent_id);
-            self.host().alert(
-                agent_id,
-                "Claude needs you".into(),
-                body.clone(),
-                "needs-you",
-                None,
-            );
+            self.host()
+                .alert(agent_id, "Claude needs you".into(), body, "needs-you", None);
             confirms.wait(cid, wait)
         };
         eventlog::log(format!(
-            "board confirm {cid} {agent_id} {lbl} {kind} -> {decision:?}"
+            "board confirm {cid} {agent_id} {logged} {kind} -> {decision:?}"
         ));
         match decision {
-            Decision::Allow => self.board_do(project, id, action).map_err(err),
+            Decision::Allow => Ok(()),
             Decision::Deny => Err(format!("The user denied {verb} {lbl}. Do not retry; ask them in chat if you need to.")),
             Decision::TimedOut => Err(format!(
                 "No answer from the user within {}; nothing was changed. Ask them in chat before trying again.",
@@ -1122,6 +1154,7 @@ impl TicketEngine {
                 commands::ticket_reset(self, project, id)?;
                 format!("Reset {lbl} to Backlog.")
             }
+            ConfirmAction::Schedule { .. } => bail!("not a ticket action"),
             ConfirmAction::Delete => {
                 commands::ticket_delete(self, project, id)?;
                 format!("Deleted {lbl}.")
