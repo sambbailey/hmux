@@ -1136,7 +1136,8 @@ fn stop_keeps_queued_prompts_waiting_instead_of_sending_them() {
 #[test]
 fn a_full_disk_crash_says_so() {
     let f = fx(Script {
-        crash_with: Some("Error: ENOSPC: No space left on device, write".into()),
+        // As Node words it (`util.getSystemErrorMap()`), lower case.
+        crash_with: Some("Error: ENOSPC: no space left on device, write".into()),
         ..Script::default()
     });
     f.rt.prompt(&f.id, "hi").unwrap();
@@ -1151,7 +1152,7 @@ fn a_full_disk_crash_says_so() {
         "{stderr_tail}"
     );
     assert!(
-        stderr_tail.contains("No space left on device"),
+        stderr_tail.contains("no space left on device"),
         "{stderr_tail}"
     );
     assert_eq!(stderr_tail.matches(super::DISK_FULL_LINE).count(), 1);

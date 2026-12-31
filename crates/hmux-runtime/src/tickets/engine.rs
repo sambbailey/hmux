@@ -1411,12 +1411,16 @@ impl TicketEngine {
     /// had yet: its last `slot_wait` holds one, with no slot taken or resume
     /// since.
     fn kept_answer(&self, project: &str, id: u32) -> Option<String> {
+        // Only the current run's: an answer kept before a reset or a new start
+        // belongs to a question the new agent never asked.
+        let run = self.with_db(|db| db.active_run(project, id)).ok()??;
         let events = self.with_db(|db| db.events(project, id)).ok()?;
         let last = events.iter().rev().find(|e| {
-            matches!(
-                e.kind.as_str(),
-                machine::SLOT_WAIT_EVENT | "slot_taken" | "resume"
-            )
+            e.run_id == Some(run.id)
+                && matches!(
+                    e.kind.as_str(),
+                    machine::SLOT_WAIT_EVENT | "slot_taken" | "resume"
+                )
         })?;
         (last.kind == machine::SLOT_WAIT_EVENT)
             .then(|| last.payload.get("answer")?.as_str().map(String::from))
@@ -1690,8 +1694,15 @@ impl TicketEngine {
             text: text.to_string(),
             answer,
         };
+        // Stopped while its answer waited: typing in the tab resumes it, and
+        // the answer goes with it, as a Resume would carry it.
+        let kept = self.kept_answer(&project, id);
         if let Err(e) = self.input(&project, id, input) {
             eventlog::log(format!("owner message on {project}/T-{id} failed: {e:#}"));
+        } else if let Some(kept) = kept.filter(|_| self.kept_answer(&project, id).is_none()) {
+            if let Err(e) = self.hand_answer(&run, &kept) {
+                eventlog::log(format!("kept answer for {project}/T-{id} not sent: {e:#}"));
+            }
         } else if unsure {
             let (m, cv) = &self.inner.signal;
             if let Some(slot @ AskSlot::Open) = lock(m).asks.get_mut(&run.id) {

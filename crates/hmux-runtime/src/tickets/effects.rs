@@ -905,8 +905,6 @@ impl TicketEngine {
         .unwrap_or(false)
     }
 
-    /// This ticket's turn to run checks, waiting for one already running, and
-    /// what the screen shows of it meanwhile.
     /// Show `state` as where the run's checks stand; the entry is made on
     /// first use and lives as long as `shown`.
     fn show_check(
@@ -934,6 +932,8 @@ impl TicketEngine {
         live.set(checks);
     }
 
+    /// This ticket's turn to run checks, waiting for one already running, and
+    /// what the screen shows of it meanwhile.
     fn check_turn(
         &self,
         project: &str,

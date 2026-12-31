@@ -760,12 +760,12 @@ export class TicketDrawerComponent {
     if (ok) this.editing.set(false);
   }
 
-  /** Move to In Progress; the backend also clears "proposed". */
   /** As in Review: the owner starts a waiting ticket now, over the limit. */
   protected startNow(): Promise<boolean> {
     return this.act(() => this.api.ticketStart(this.workspaceId(), this.ticket().id));
   }
 
+  /** Move to In Progress; the backend also clears "proposed". */
   protected async start(): Promise<void> {
     let queued: string | null = null;
     const ok = await this.act(async () => {

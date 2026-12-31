@@ -107,9 +107,15 @@ pub fn is_full(e: &anyhow::Error) -> bool {
     }) || is_full_text(&format!("{e:#}"))
 }
 
-/// Whether `s` holds the words of a full disk.
+/// Whether `s` holds the words of a full disk, in any case: the C library
+/// says "No space left on device", Node and npm "ENOSPC: no space left on
+/// device". The error codes count too.
 pub fn is_full_text(s: &str) -> bool {
-    s.contains("No space left on device") || s.contains("Disk quota exceeded")
+    if s.contains("ENOSPC") || s.contains("EDQUOT") {
+        return true;
+    }
+    let lower = s.to_lowercase();
+    lower.contains("no space left on device") || lower.contains("disk quota exceeded")
 }
 
 #[cfg(test)]
@@ -150,6 +156,14 @@ mod tests {
         );
         assert!(is_full(&git));
         assert!(!is_full(&anyhow::anyhow!("permission denied")));
+        // Node and npm, as `util.getSystemErrorMap()` words it.
+        assert!(is_full_text(
+            "npm error code ENOSPC\nnpm error syscall write\nError: ENOSPC: no space left on device, write"
+        ));
+        assert!(is_full_text("no space left on device"));
+        assert!(is_full_text("Error: EDQUOT: disk quota exceeded, write"));
+        assert!(is_full_text("DISK QUOTA EXCEEDED"));
+        assert!(!is_full_text("plenty of space left on this device"));
         let other = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert!(!is_full(&anyhow::Error::from(other)));
     }

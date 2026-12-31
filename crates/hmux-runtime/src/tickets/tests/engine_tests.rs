@@ -7741,6 +7741,68 @@ fn a_waiting_ticket_is_not_nudged() {
 }
 
 #[test]
+fn typed_in_its_tab_after_a_stop_the_answer_goes_too() {
+    let Some(e) = full_board_of_questions(0) else {
+        return;
+    };
+    let a1 = agent_of(&e, 1);
+    e.eng.answer(P, 1, "postgres").unwrap();
+    e.eng.idle();
+    e.eng.on_agent_event(&a1, AgentEvent::OwnerStopped);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    // The owner goes on by typing in the tab, not with Resume.
+    e.eng.on_owner_message(&a1, "go on");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(
+        answers_sent(&e, &a1),
+        vec!["Answer to your question: postgres".to_string()]
+    );
+    // Once only: it is not kept any more.
+    e.eng.on_agent_event(&a1, AgentEvent::OwnerStopped);
+    e.eng.idle();
+    to_review(&e, 4, "four.txt", "four\n");
+    e.eng.input(P, 1, Input::Resume { note: None }).unwrap();
+    e.eng.idle();
+    assert_eq!(answers_sent(&e, &a1).len(), 1);
+    assert!(!agent_prompts(&e, &a1)
+        .iter()
+        .any(|p| p.contains("Answer to your question") && !p.starts_with("Answer")));
+}
+
+#[test]
+fn a_reset_forgets_the_kept_answer() {
+    let Some(e) = full_board_of_questions(0) else {
+        return;
+    };
+    e.eng.answer(P, 1, "postgres").unwrap();
+    e.eng.idle();
+    assert!(answered_waits(&e, 1));
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    // Started again when a slot frees, then stopped and resumed by the owner.
+    to_review(&e, 4, "four.txt", "four\n");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    let a1 = agent_of(&e, 1);
+    e.eng.on_agent_event(&a1, AgentEvent::OwnerStopped);
+    e.eng.idle();
+    e.eng.input(P, 1, Input::Resume { note: None }).unwrap();
+    e.eng.idle();
+    e.eng.on_agent_event(&a1, AgentEvent::OwnerStopped);
+    e.eng.idle();
+    e.eng.on_owner_message(&a1, "go on");
+    e.eng.idle();
+    let told = agent_prompts(&e, &a1);
+    assert!(
+        !told.iter().any(|p| p.contains("postgres")),
+        "the new run never asked: {told:?}"
+    );
+}
+
+#[test]
 fn an_owner_message_in_its_tab_takes_the_slot_at_once() {
     let Some(e) = full_board_of_questions(0) else {
         return;

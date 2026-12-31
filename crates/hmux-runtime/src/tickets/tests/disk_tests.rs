@@ -330,6 +330,36 @@ fn exit_75_without_the_line_is_a_failure() {
 }
 
 #[test]
+fn npm_out_of_space_below_the_stop_level_is_a_wait() {
+    let d = tempfile::tempdir().unwrap();
+    let (ran, gate) = (d.path().join("ran"), d.path().join("gate"));
+    // The first run waits for the gate, then fails as npm does on a full disk.
+    let cmd = format!(
+        "if [ -f '{r}' ]; then exit 0; fi; touch '{r}'; \
+         while [ ! -f '{g}' ]; do sleep 0.05; done; \
+         echo 'npm error code ENOSPC'; echo 'npm error nospc ENOSPC: no space left on device, write'; exit 1",
+        r = ran.display(),
+        g = gate.display()
+    );
+    let Some(e) = submitted(&cmd, false) else {
+        return;
+    };
+    wait_until("the first run", || ran.exists());
+    e.host.set_free_gb(12);
+    std::fs::write(&gate, "").unwrap();
+    wait_until("checks wait for disk", || {
+        checks_state(&e) == Some(ChecksState::Disk)
+    });
+    assert!(e.eng.detail(P, 1).unwrap().checks.is_empty(), "no record");
+    assert_eq!(counters(&e), (0, 0));
+    e.host.set_free_gb(30);
+    e.host.set_now(e.eng.host().now_ms() + FULL_HOLD_MS + 1);
+    wait_until("review", || state(&e, 1).state == TicketState::Review);
+    e.eng.idle();
+    assert_eq!(counters(&e), (0, 0));
+}
+
+#[test]
 fn no_space_in_the_output_with_room_free_is_a_failure() {
     let Some(e) = submitted("echo 'write: No space left on device'; exit 1", false) else {
         return;
@@ -379,9 +409,14 @@ fn set_setup(e: &Env, cmd: &str) {
 
 /// T-1 and T-2 queued with one slot, on a disk that fails T-1's start.
 fn full_disk_start() -> Option<(Env, tempfile::TempDir)> {
+    full_disk_start_saying(NO_SPACE)
+}
+
+/// [`full_disk_start`], the setup printing `said` before it fails.
+fn full_disk_start_saying(said: &str) -> Option<(Env, tempfile::TempDir)> {
     let d = tempfile::tempdir().unwrap();
     let log = d.path().join("log");
-    let cmd = setup(&log, &format!("echo '{NO_SPACE}'; exit 1"));
+    let cmd = setup(&log, &format!("echo '{said}'; exit 1"));
     let e = env(json!({"max_concurrent": 1, "setup_command": cmd}))?;
     e.eng.create(P, nt("one", false)).unwrap();
     e.eng.create(P, nt("two", false)).unwrap();
@@ -420,6 +455,23 @@ fn a_full_disk_start_returns_to_backlog_and_the_second_does_not_start() {
         1,
         "no loop while the mark holds"
     );
+}
+
+/// What `npm ci` prints on a full disk: Node's lower-case words.
+const NPM_NO_SPACE: &str = "npm error code ENOSPC npm error syscall write npm error errno -28 npm error nospc ENOSPC: no space left on device, write";
+
+#[test]
+fn a_full_disk_in_npm_words_is_a_full_disk_too() {
+    let Some((e, d)) = full_disk_start_saying(NPM_NO_SPACE) else {
+        return;
+    };
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Backlog);
+    let r = t.blocked_reason.unwrap();
+    assert!(r.starts_with("disk: setup failed"), "{r}");
+    assert_eq!(state(&e, 2).state, TicketState::Backlog, "the second waits");
+    assert_eq!(runs(&d.path().join("log")), 1);
+    assert!(e.eng.disk_low_now(P));
 }
 
 #[test]
