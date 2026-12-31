@@ -427,4 +427,45 @@ describe('TicketCardComponent while hmux plans it', () => {
     f.detectChanges();
     expect(line(f.nativeElement as HTMLElement)).toBe('Waiting for T-1.1');
   });
+
+  const withInputs = (over: Partial<TicketDto>, inputs: Record<string, unknown>) => {
+    const el = render(over);
+    const f = TestBed.createComponent(TicketCardComponent);
+    f.componentRef.setInput('ticket', { id: 3, title: 'x', state: 'in_progress', updatedMs: 0, retries: 0, ...over } as TicketDto);
+    f.componentRef.setInput('now', 100_000);
+    for (const [k, v] of Object.entries(inputs)) f.componentRef.setInput(k, v);
+    f.detectChanges();
+    el.remove();
+    return f.nativeElement as HTMLElement;
+  };
+  const who = (el: HTMLElement) => el.querySelector('.who')!.textContent!.trim();
+  const line = (el: HTMLElement) => el.querySelector('.line')?.textContent;
+
+  it('names its machine after who has it, on a linked board only', () => {
+    expect(who(withInputs({ state: 'backlog' }, { machine: 'devbox' }))).toBe('Not started · devbox');
+    expect(who(withInputs({ agentId: 'a' }, { machine: 'This Mac' }))).toBe('Claude · This Mac');
+    expect(who(withInputs({ state: 'backlog' }, {}))).toBe('Not started');
+  });
+
+  it('says where merged work still is', () => {
+    const done = (proof: TicketDto['proof']) => withInputs({ state: 'done', proof }, { unbrought: 'devbox' });
+    expect(line(done(undefined))).toBe('Merged on devbox');
+    expect(line(done('proved'))).toBe('Merged on devbox · proved');
+    expect(line(done('partly'))).toBe('Merged on devbox · not fully proved');
+    expect(done(undefined).querySelector('.dot[data-status="there"]')).not.toBeNull();
+    expect(done(undefined).querySelector('.tick')).toBeNull();
+    expect(line(withInputs({ state: 'done' }, {}))).toBe('Merged');
+  });
+
+  it('says a ticket is on its way', () => {
+    expect(line(withInputs({ state: 'backlog', moving: { machine: 'devbox', out: true } }, {}))).toBe('Moving to devbox');
+    expect(line(withInputs({ state: 'backlog', moving: { machine: 'This Mac', out: false } }, {}))).toBe('Arriving from This Mac');
+  });
+
+  it('is dimmed with no timer while its machine is away', () => {
+    const el = withInputs({}, { away: true });
+    expect(el.classList).toContain('away');
+    expect(el.querySelector('.time')).toBeNull();
+  });
+
 });
