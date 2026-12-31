@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hmux · Open mock on the planner's question (T-91)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root{--pane-bg:#0a0a0b;--surface:#141417;--pop-bg:#111113;--hairline:#1c1c20;--border:#232328;--field-border:#3a3a40;--text:#ededef;--text-2:#a1a1a8;--text-3:#7c7c85;--accent:#8b8bff;--selected:#1a1a1e;--button-hover:#232328;--st-done:#45c46e;--st-stopped:#ef6a6f;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;padding:28px;background:var(--pane-bg);color:var(--text);font:13px/1.45 'Geist Sans',Geist,sans-serif}
+h1{margin:0 0 4px;font-size:20px;font-weight:600}h2{margin:24px 0 8px;font-size:12px;font-weight:500;color:var(--text-3)}p{margin:0;color:var(--text-2);max-width:80ch}
+.wide{width:700px;max-width:100%}.narrow{width:326px;max-width:100%}
+.tb{flex:none;height:26px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--text);font:inherit;font-size:12px}.tb:hover{background:var(--button-hover)}
+.q{border:1px solid var(--field-border);border-radius:8px;overflow:hidden;background:var(--pop-bg)}
+.h{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 12px;background:var(--surface);border-bottom:1px solid var(--hairline)}
+.h svg{width:13px;height:13px;fill:none;stroke:var(--accent);stroke-width:1.3;stroke-linecap:round;flex:none}.h svg.v{width:12px;stroke:var(--text-2);stroke-width:1.5}
+.h .t{font-size:12.5px;font-weight:500}.h .s,.h .r,.tabs{margin-left:auto}.h .s{color:var(--text-3);font-size:11.5px}
+.tabs{display:flex;gap:4px;font-size:11.5px;color:var(--text-3)}.tabs span{padding:1px 8px;border:1px solid transparent;border-radius:5px}.tabs .on{color:var(--text);background:var(--selected);border-color:var(--border)}
+.b{padding:10px 12px 12px}.m{color:var(--text-2);font-size:12px;margin-bottom:10px}
+.o{display:grid;grid-template-columns:13px 1fr;column-gap:10px;align-items:center;padding:6px 10px;margin-bottom:4px;border:1px solid var(--hairline);border-radius:6px;font-size:12px}
+.o i{width:13px;height:13px;border:1px solid var(--field-border);border-radius:50%}.o.on{background:var(--selected);border-color:var(--border)}.o.on i{border:4px solid var(--text)}.o b{font-weight:500}.o span{grid-column:2;color:var(--text-3);font-size:11.5px}
+.f{display:flex;justify-content:flex-end;gap:2px;padding:4px 6px;border-top:1px solid var(--hairline)}
+.ok::before{content:'✓ ';color:var(--st-done)}.no::before{content:'✕ ';color:var(--st-stopped)}
+</style></head><body>
+<h1>Open mock on the planner's question</h1>
+<p>In the card's header, in place of “Waiting for input”, while the ticket has a saved mock. It changes nothing on the question.</p>
+<div id="x"></div>
+<script>
+const info='<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v3.6M8 5.1v.1"/></svg>',chev='<svg class="v" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg>';
+const body='<div class="b"><div class="m">Build layout A as mocked?</div><div class="o on"><i></i><b>Layout A (Recommended)</b><span>One button in the toolbar</span></div><div class="o"><i></i><b>Layout B</b><span>A row in the menu</span></div></div><div class="f"><button class="tb ok">Submit</button><button class="tb no">Skip</button></div>';
+const card=(title,cls,mid,b)=>`<h2>${title}</h2><div class="${cls}"><div class="q"><div class="h">${info}<span class="t">Claude has a question</span>${mid}${chev}</div>${b}</div></div>`;
+const open='<button class="tb r">Open mock</button>';
+document.getElementById('x').innerHTML=card('With a mock','wide',open,body)+card('Narrow page','narrow',open,body)+card('Folded','wide',open,'')+card('Several questions: after the tabs','wide','<div class="tabs"><span class="on">Question 1</span><span>Question 2</span></div><button class="tb">Open mock</button>',body)+card('No mock, and every ordinary chat: as today','wide','<span class="s">Waiting for input</span>',body);
+</script></body></html>
