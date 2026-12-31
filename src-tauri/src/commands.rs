@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use hmux_core::job::Job;
 use hmux_core::store::{AgentKind, Group, SimChoice, SimTab};
 use hmux_runtime::simulators::SimListDto;
+use hmux_runtime::term_control::TermUse;
 use serde_json::{json, Value};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
@@ -887,6 +888,57 @@ pub fn take_over_simulator(app: AppHandle, udid: String) -> CmdResult<()> {
 #[tauri::command]
 pub fn hand_back_simulator(app: AppHandle, udid: String) -> CmdResult<()> {
     api::hand_back_simulator(&TauriHost(app), api::SimulatorArgs { udid })
+}
+
+/// Link a terminal to an agent, which can then see it and type in it.
+#[tauri::command(async)]
+pub fn link_terminal(app: AppHandle, terminal_id: String, agent_id: String) -> CmdResult<()> {
+    api::link_terminal(
+        &TauriHost(app),
+        api::LinkTerminalArgs {
+            terminal_id,
+            agent_id,
+        },
+    )
+}
+
+/// Take a terminal from the agent it is linked to.
+#[tauri::command(async)]
+pub fn unlink_terminal(app: AppHandle, terminal_id: String) -> CmdResult<()> {
+    api::unlink_terminal(&TauriHost(app), api::TerminalArgs { terminal_id })
+}
+
+/// Whether only the owner types in a linked terminal.
+#[tauri::command(async)]
+pub fn set_terminal_guide(app: AppHandle, terminal_id: String, guide: bool) -> CmdResult<()> {
+    api::set_terminal_guide(
+        &TauriHost(app),
+        api::TerminalGuideArgs { terminal_id, guide },
+    )
+}
+
+/// Take a linked terminal from the agent that types in it.
+#[tauri::command(async)]
+pub fn take_over_terminal(app: AppHandle, terminal_id: String) -> CmdResult<()> {
+    api::take_over_terminal(&TauriHost(app), api::TerminalArgs { terminal_id })
+}
+
+/// Let its agent type in a linked terminal again.
+#[tauri::command(async)]
+pub fn hand_back_terminal(app: AppHandle, terminal_id: String) -> CmdResult<()> {
+    api::hand_back_terminal(&TauriHost(app), api::TerminalArgs { terminal_id })
+}
+
+/// The question in a linked terminal is not for a password.
+#[tauri::command(async)]
+pub fn terminal_not_a_password(app: AppHandle, terminal_id: String) -> CmdResult<()> {
+    api::terminal_not_a_password(&TauriHost(app), api::TerminalArgs { terminal_id })
+}
+
+/// The linked terminals somebody holds, or that ask for a password.
+#[tauri::command(async)]
+pub fn terminal_uses(app: AppHandle) -> CmdResult<Vec<TermUse>> {
+    api::terminal_uses(&TauriHost(app), api::NoArgs {})
 }
 
 /// Save a simulator's screen to the Desktop; answers the file's path.
@@ -2044,6 +2096,7 @@ mod tests {
             model_id: None,
             model_choice: None,
             created_by: None,
+            link: None,
             effort: None,
             effort_live: false,
             context_pct: Some(72),
@@ -2210,6 +2263,7 @@ mod tests {
             model_id: None,
             model_choice: None,
             created_by: None,
+            link: None,
             effort: Some("xhigh".into()),
             effort_live: true,
             context_pct: None,
@@ -2248,6 +2302,7 @@ mod tests {
             model_id: None,
             model_choice: None,
             created_by: Some("agent 1".into()),
+            link: None,
             effort: None,
             effort_live: false,
             context_pct: None,
@@ -2282,6 +2337,7 @@ mod tests {
             model_id: None,
             model_choice: None,
             created_by: None,
+            link: None,
             effort: None,
             effort_live: false,
             context_pct: None,

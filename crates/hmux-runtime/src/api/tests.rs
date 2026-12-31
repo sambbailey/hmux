@@ -13,6 +13,7 @@ use crate::notify::{Banner, Notifier};
 use crate::sim_control::{self, testing::FakeDriver, Caller, Denied, SimStep};
 use crate::tickets::engine::TicketEngine;
 
+mod terminal_commands;
 mod terminal_control;
 mod terminal_tools;
 mod terminal_wait;

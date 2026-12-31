@@ -23,6 +23,7 @@ import type { OpenTicket } from './overview/open-tickets.service';
 import type { OpenQuestion } from './open-question';
 import type { VoiceEvent } from './voice';
 import type {
+  TermUse,
   MergeViewDto, StopDto,
   AboutYouDto,
   QuestionField,
@@ -945,6 +946,53 @@ export class MockHmuxApi implements Api {
   }
   async handBackSimulator(udid: string): Promise<void> {
     this.setSim(udid, { user: null });
+  }
+  /** The linked terminals somebody holds, or that ask for a password. */
+  protected termUses: TermUse[] = [];
+  protected setTermUses(uses: TermUse[]): void {
+    this.termUses = uses;
+    this.emit('terminals-changed', structuredClone(uses));
+  }
+  private agentTab(id: string): AgentDto {
+    const tab = this.state.workspaces.flatMap((w) => w.agents).find((a) => a.id === id);
+    if (!tab) throw new Error(`unknown agent ${id}`);
+    return tab;
+  }
+  async linkTerminal(terminalId: string, agentId: string): Promise<void> {
+    const [tab, agent] = [this.agentTab(terminalId), this.agentTab(agentId)];
+    if (tab.kind !== 'shell') throw new Error('only a plain terminal can be linked');
+    tab.link = { agentId, name: agent.name, guide: false, opened: false };
+    const ws = this.state.workspaces.find((w) => w.agents.includes(tab))!;
+    ws.groups = applyDrop(ws.groups, terminalId, { agentId, zone: 'right' }, () => true) ?? ws.groups;
+    this.setTermUses(this.termUses.filter((u) => u.termId !== terminalId));
+    this.emit('workspaces-changed', {});
+  }
+  async unlinkTerminal(terminalId: string): Promise<void> {
+    delete this.agentTab(terminalId).link;
+    this.setTermUses(this.termUses.filter((u) => u.termId !== terminalId));
+    this.emit('workspaces-changed', {});
+  }
+  async setTerminalGuide(terminalId: string, guide: boolean): Promise<void> {
+    const tab = this.agentTab(terminalId);
+    if (!tab.link) throw new Error('this terminal is not linked');
+    tab.link = { ...tab.link, guide };
+    this.setTermUses(this.termUses.filter((u) => u.termId !== terminalId || u.secret).map((u) => (u.termId === terminalId ? { ...u, by: null } : u)));
+    this.emit('workspaces-changed', {});
+  }
+  async takeOverTerminal(terminalId: string): Promise<void> {
+    this.setTermUses(this.termUses.map((u) => (u.termId === terminalId && u.by === 'agent' ? { ...u, by: 'owner' } : u)));
+  }
+  async handBackTerminal(terminalId: string): Promise<void> {
+    this.setTermUses(this.termUses.filter((u) => u.termId !== terminalId));
+  }
+  async terminalNotAPassword(terminalId: string): Promise<void> {
+    this.setTermUses(this.termUses.map((u) => (u.termId === terminalId ? { ...u, secret: false } : u)).filter((u) => u.by));
+  }
+  async terminalUses(): Promise<TermUse[]> {
+    return structuredClone(this.termUses);
+  }
+  onTerminalsChanged(cb: (l: TermUse[]) => void): Promise<Unlisten> {
+    return this.on('terminals-changed', cb);
   }
   async onSimulatorTouch(cb: (t: SimTouchDto) => void): Promise<Unlisten> {
     return mockTouches(() => this.sims.find((d) => d.udid === 'MOCK-17')?.user?.by === 'agent', cb);
