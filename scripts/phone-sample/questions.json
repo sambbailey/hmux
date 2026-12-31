@@ -47,5 +47,33 @@
       { "id": "always", "label": "Always allow", "kind": "allow_always" },
       { "id": "reject", "label": "Reject", "kind": "reject_once" }
     ]
+  },
+  {
+    "key": "ready:sample:34:1", "minutesAgo": 640, "workspaceName": "hmux", "from": "T-34",
+    "kind": "ticket", "question": "A reviewer raised this ticket, so it waits for you.",
+    "detail": "Stop dead services from the palette\n\nA Stop row in ⌘K for each dead service. It runs the same stop as the service’s own menu, so nothing new can go wrong.\n\nSteps\n1. List dead services in the palette\n2. Stop one from its row\n3. Cover both with tests",
+    "file": null, "approval": true, "planChange": true, "planApproval": true, "ticketId": 34, "ticketTitle": "Stop dead services from the palette"
+  },
+  {
+    "key": "plan:sample:35:1", "minutesAgo": 610, "workspaceName": "Scran", "from": "T-35",
+    "kind": "question", "message": "Where should the command log be kept?", "ticketId": 35, "ticketTitle": "Keep a log of every command run", "mustAsk": "Costs money",
+    "fields": [
+      {
+        "key": "q0", "kind": "single", "title": null, "description": "Where should the command log be kept? The log grows by about 2 MB a week.",
+        "options": [
+          { "value": "0", "title": "A SQLite file (recommended)", "description": "Searchable; one file on this Mac." },
+          { "value": "1", "title": "Plain text files", "description": "Easy to read; no search." }
+        ]
+      },
+      { "key": "own0", "kind": "text", "title": "Other" },
+      {
+        "key": "q1", "kind": "single", "title": null, "description": "How long should it be kept?",
+        "options": [
+          { "value": "0", "title": "30 days (recommended)", "description": "Small." },
+          { "value": "1", "title": "Forever", "description": "Grows without end." }
+        ]
+      },
+      { "key": "own1", "kind": "text", "title": "Other" }
+    ]
   }
 ]

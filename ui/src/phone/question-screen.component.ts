@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRend
 import { QuestionField, QuestionOption } from '../app/api.service';
 import { QuestionForm } from '../app/question-form';
 import { AskDesignsComponent } from '../app/board/ask-designs.component';
-import { Reply, titleOf } from '../app/open-question';
+import { Reply, headlineOf, titleOf } from '../app/open-question';
 import { QuestionsService, Waiting } from './questions.service';
 import { WhoComponent } from './who.component';
 
@@ -28,14 +28,14 @@ import { WhoComponent } from './who.component';
       <div class="ph-scroll ph-pad">
         <hmx-ph-who [w]="w()" />
         @if (groups().length > 1) { <div class="ph-lbl mono">{{ step() + 1 }} of {{ groups().length }}</div> }
-        @if (ticket()?.mustAsk; as m) { <p class="ph-sub">Must ask · {{ m }}</p> }
+        @if (mustAsk(); as m) { <p class="ph-sub">Must ask · {{ m }}</p> }
         <h2 class="ph-big">{{ heading() }}</h2>
         @if (sub(); as s) { <p class="ph-sub">{{ s }}</p> }
         @if (ticket(); as t) {
-          @if (t.detail) {
+          @if (detail(); as d) {
             <details class="ph-more" [open]="t.planChange">
               <summary><svg class="ph-ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 8l4 4 4-4" /></svg>Details</summary>
-              <div>{{ t.detail }}</div>
+              <div>{{ d }}</div>
             </details>
           }
           @if (t.file) { <p class="ph-sub"><span class="mono">{{ t.file }}</span><br />Open it on your Mac.</p> }
@@ -133,6 +133,17 @@ export class QuestionScreenComponent {
     const q = this.q();
     return q.kind === 'ticket' ? q : null;
   });
+  protected readonly mustAsk = computed(() => {
+    const q = this.q();
+    return q.kind === 'permission' ? null : q.mustAsk;
+  });
+  /** A plan's detail opens with its title, for apps that do not head the screen with it. */
+  protected readonly detail = computed(() => {
+    const t = this.ticket();
+    if (!t?.planApproval || !t.detail) return t?.detail;
+    const title = `${t.ticketTitle}\n\n`;
+    return t.detail.startsWith(title) ? t.detail.slice(title.length) : t.detail;
+  });
   protected readonly designs = computed(() => {
     const t = this.ticket();
     if (!t?.options?.length || t.ticketId === undefined) return null;
@@ -146,10 +157,12 @@ export class QuestionScreenComponent {
 
   protected readonly heading = computed(() => {
     const f = this.group()[0];
-    return (this.groups().length > 1 && (f.description || f.title)) || titleOf(this.q());
+    return (this.groups().length > 1 && (f.description || f.title)) || headlineOf(this.q());
   });
   protected readonly sub = computed(() => {
-    const text = this.group()[0]?.description;
+    const q = this.q();
+    // Under a plan's title: why it waits.
+    const text = q.kind === 'ticket' && q.planApproval ? titleOf(q) : this.group()[0]?.description;
     return text && text !== this.heading() ? text : null;
   });
 

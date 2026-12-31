@@ -169,6 +169,45 @@ describe('hmux on the iPhone', () => {
     expect(text()).not.toContain('Must ask');
   });
 
+  const plan: OpenQuestion = {
+    ...base, key: 'ready:w:5:ab', from: 'T-5', kind: 'ticket', ticketId: 5, ticketTitle: 'Stop dead services', question: 'A reviewer raised this ticket, so it waits for you.',
+    detail: 'Stop dead services\n\nAdd a Stop row.\n\nSteps\n1. Add the row', file: null, approval: true, planChange: true, planApproval: true,
+  };
+  const planning: OpenQuestion = {
+    ...base, key: 'plan:w:6:4', from: 'T-6', kind: 'question', message: 'Where is the log kept?', ticketId: 6, ticketTitle: 'Keep a log', mustAsk: 'Costs money',
+    fields: [
+      { key: 'q0', kind: 'single', title: null, description: 'Why it matters.', options: [{ value: '0', title: 'SQLite (recommended)', description: 'One file.' }, { value: '1', title: 'JSON' }] },
+      { key: 'own0', kind: 'text', title: 'Other' },
+    ],
+  };
+
+  it('names a plan to approve by its ticket, with why it waits and the plan folded out', async () => {
+    waiting.set([{ machine: mac, q: plan }]);
+    await show();
+    expect(text()).toContain('Stop dead servicesApprove or request changes');
+    el.querySelector<HTMLButtonElement>('.ph-row')!.click();
+    await fx.whenStable();
+    expect(el.querySelector('.ph-big')!.textContent).toBe('Stop dead services');
+    expect(el.querySelector('.ph-sub')!.textContent).toBe('A reviewer raised this ticket, so it waits for you.');
+    const details = el.querySelector<HTMLDetailsElement>('details.ph-more')!;
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain('1. Add the row');
+    expect(details.textContent).not.toContain('Stop dead services');
+    await tap('Approve');
+    expect(sent).toEqual([{ type: 'approve' }]);
+  });
+
+  it('answers a planner’s question by its choice, and says why it must be asked', async () => {
+    waiting.set([{ machine: mac, q: planning }]);
+    await show();
+    el.querySelector<HTMLButtonElement>('.ph-row')!.click();
+    await fx.whenStable();
+    expect(text()).toContain('Must ask · Costs money');
+    await tap('SQLite (recommended)');
+    await tap('Answer');
+    expect(sent).toEqual([{ type: 'fields', content: { q0: '0' } }]);
+  });
+
   it('sends a typed answer and returns to the list', async () => {
     await open(typed);
     expect(text()).toContain('Long story');
