@@ -25,6 +25,9 @@ use hmux_runtime::tickets::proof_replay::{replay, NodeRunner, ReplayCtx, Submiss
 mod acp_runtime {
     pub use hmux_runtime::acp_runtime::*;
 }
+mod link {
+    pub use hmux_runtime::link::*;
+}
 mod notify {
     pub use hmux_runtime::notify::*;
 }
