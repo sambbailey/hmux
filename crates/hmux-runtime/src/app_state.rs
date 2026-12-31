@@ -21,8 +21,8 @@ use hmux_core::pty::{self, PtySession};
 use hmux_core::settings::Settings;
 use hmux_core::status::{on_viewed, Status};
 use hmux_core::store::{
-    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, RunOn, Store, WorkspaceLink,
-    MAX_WORKSPACE_NAME,
+    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, RunOn, Store, TermLink,
+    WorkspaceLink, MAX_WORKSPACE_NAME,
 };
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use hmux_core::usage::{self, Usage};
@@ -1823,8 +1823,9 @@ impl AppState {
     }
 
     /// [`AppState::spawn_agent_kind`] with an optional start directory
-    /// (default: the workspace folder) and the name of the agent that
-    /// created the tab (`hmux term new`).
+    /// (default: the workspace folder) and the agent that opens the tab for
+    /// itself (`hmux term new`, `term_open`), by id and name: a terminal is
+    /// linked to it.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_agent_full(
         &self,
@@ -1833,7 +1834,7 @@ impl AppState {
         kind: AgentKind,
         command: Option<Vec<String>>,
         cwd: Option<PathBuf>,
-        created_by: Option<String>,
+        opened_by: Option<(AgentId, String)>,
         extra_env: Vec<(String, String)>,
     ) -> anyhow::Result<AgentId> {
         if kind == AgentKind::Acp {
@@ -1861,7 +1862,11 @@ impl AppState {
         let cwd = cwd.unwrap_or(ws_path);
         let id = store.add_agent(ws, name, kind)?;
         store.agent_mut(&id).expect("just added").model_choice = choice;
-        store.agent_mut(&id).expect("just added").created_by = created_by;
+        if let Some((by, by_name)) = opened_by {
+            let a = store.agent_mut(&id).expect("just added");
+            a.created_by = Some(by_name);
+            a.link = (kind == AgentKind::Shell).then(|| TermLink::new(by, true));
+        }
         let session = store.agent(&id).expect("just added").session.clone();
         // A Claude tab on the default command gets hmux's board tools.
         let command = command.unwrap_or_else(|| match kind {

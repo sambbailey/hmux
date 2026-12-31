@@ -958,7 +958,7 @@ pub fn start<H: Host>(app: H, server: HookServer) -> anyhow::Result<()> {
             {
                 return resp;
             }
-            crate::term_ops::handle(state, req, &mut AppSink(request_app.clone()))
+            crate::term_ops::handle(&request_app, req, &mut AppSink(request_app.clone()))
         },
     );
     eventlog::log(format!(
