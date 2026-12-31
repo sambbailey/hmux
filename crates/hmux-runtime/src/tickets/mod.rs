@@ -16,6 +16,7 @@ pub mod host;
 pub mod live_checks;
 pub mod machine;
 pub mod merge;
+mod merge_turn;
 pub mod merger;
 pub mod open_tickets;
 pub mod overview;
