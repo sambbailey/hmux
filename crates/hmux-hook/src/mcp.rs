@@ -260,16 +260,26 @@ fn choices_prop() -> Value {
 /// The one tool of a plan's checker (feature `plan_check`).
 fn plan_check_tools() -> Vec<Value> {
     let keys: Vec<&str> = REASONS.iter().map(|r| r.key).collect();
+    let mut choices = choices_prop();
+    choices["description"] = json!("The answers to pick from, whenever you can name them. List the safe way first and mark it \"(Recommended)\"; never recommend a choice that interrupts the owner when a safe one exists.");
+    let level = json!({"type": "integer", "minimum": 1, "maximum": LEVEL_SCALE, "description": format!("How much this is the owner's call. {}", must_ask::scale_text())});
     vec![json!({
         "name": "plan_check_done",
-        "description": "Say what the owner should have been asked. Call this exactly once, as your last action. An empty list means nothing was missed.",
+        "description": "Say what the owner should have been asked, and what the planner must correct. Call this exactly once, as your last action. An empty `missed` and no `fixes` means nothing was found.",
         "inputSchema": {"type": "object", "properties": {
             "missed": {"type": "array", "items": {"type": "object", "properties": {
                 "question": {"type": "string", "description": "One question in one short line, as you would put it to the owner. The choices go in `choices`."},
-                "choices": choices_prop(),
+                "choices": choices,
+                "level": level,
+                "decision": {"type": "string", "description": "What to do if the owner is not asked, and why. Needed unless it is a must-ask question."},
+                "effects": {"type": "string", "description": "What the owner would notice, or `nothing`."},
                 "must_ask_reason": {"type": "string", "enum": keys, "description": "When it is on the must-ask list."},
                 "why": {"type": "string", "description": "Why the owner should decide it."}
-            }, "required": ["question", "why"]}}
+            }, "required": ["question", "why", "level"]}},
+            "fixes": {"type": "array", "description": "Corrections the planner must make, which nobody is asked about. Only for a must-ask action in the plan that a safe way avoids while the ticket still meets its acceptance criteria.", "items": {"type": "object", "properties": {
+                "problem": {"type": "string", "description": "What the plan does that it must not, in one line."},
+                "change": {"type": "string", "description": "What it does instead."}
+            }, "required": ["problem", "change"]}}
         }, "required": ["missed"]}
     })]
 }
@@ -1661,7 +1671,11 @@ mod tests {
         );
         assert_eq!(ask["inputSchema"]["properties"]["choices"], choices_prop());
         let check = &listed("lead", "plan_check")[0]["inputSchema"]["properties"]["missed"];
-        assert_eq!(check["items"]["properties"]["choices"], choices_prop());
+        // The checker's differ only in what to recommend.
+        let mut found = check["items"]["properties"]["choices"].clone();
+        assert_ne!(found["description"], choices_prop()["description"]);
+        found["description"] = choices_prop()["description"].clone();
+        assert_eq!(found, choices_prop());
         let steps = t.iter().find(|t| t["name"] == "plan_save_steps").unwrap();
         assert_eq!(steps["inputSchema"]["required"], json!(["steps"]));
         let item = &steps["inputSchema"]["properties"]["steps"]["items"];
@@ -1682,6 +1696,24 @@ mod tests {
         for f in ["plan_check", "plan_check,tickets,board,plan"] {
             assert_eq!(names(&listed("lead", f)), ["plan_check_done"], "{f}");
         }
+    }
+
+    #[test]
+    fn plan_check_done_asks_for_a_level_and_takes_fixes() {
+        let tool = listed("lead", "plan_check").remove(0);
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["required"], json!(["missed"]));
+        let item = &schema["properties"]["missed"]["items"];
+        assert_eq!(item["required"], json!(["question", "why", "level"]));
+        let level = &item["properties"]["level"];
+        assert_eq!(
+            (&level["minimum"], &level["maximum"]),
+            (&json!(1), &json!(11))
+        );
+        assert_eq!(
+            schema["properties"]["fixes"]["items"]["required"],
+            json!(["problem", "change"])
+        );
     }
 
     #[test]

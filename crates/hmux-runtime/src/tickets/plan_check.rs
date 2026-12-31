@@ -1,21 +1,36 @@
 //! A second, cheap agent checks a plan before it approves itself: it looks only
 //! for something the owner should have been asked. A plan is never approved
-//! unchecked when the check gives no verdict. Every find is asked on the ticket,
-//! and after the owner's answers the plan is checked again: hmux never starts a
-//! round by itself, and never approves a plan whose last check found something.
+//! unchecked when the check gives no verdict.
+//!
+//! A find within the decide level of an unattended workspace is decided and
+//! logged, as is a `fix` (a safe way round a must-ask action) anywhere; every
+//! other find is asked on the ticket. With nothing to ask, the planner revises
+//! and the plan is checked again, at most `MAX_DECIDED_ROUNDS` times without
+//! the owner: a check after that which still finds only decidable things writes
+//! them into the design and the plan approves itself. After the owner's answers
+//! the plan is checked again, however often that takes.
+
+use std::collections::HashSet;
 
 use anyhow::{anyhow, Result};
-use hmux_core::must_ask::{self, MustAsk};
+use hmux_core::must_ask::{self, MustAsk, LEVEL_SCALE};
 use serde_json::{json, Value};
 
 use super::autoplan::{
     choices_arg, unplanned, Phase, PlanQuestion, ANSWER_EVENT, DECIDED_EVENT, QUESTION_EVENT,
 };
+use super::config;
+use super::db::Db;
+use super::earlier_answers::earlier_answers;
 use super::engine::{AgentEvent, TicketEngine};
-use super::Ticket;
+use super::tools::{level_arg, within_limit, NEEDS_DECISION_TEXT};
+use super::{EventRow, Ticket};
 use crate::eventlog;
 
 pub const PLAN_CHECK_MODEL: &str = "claude-haiku-5-5";
+
+/// Check-and-revise rounds that may pass without the owner.
+const MAX_DECIDED_ROUNDS: u32 = 3;
 
 const CHECK_PROMPT: &str = include_str!("prompts/check_plan.md");
 
@@ -27,6 +42,10 @@ const OVER: &str = "This check is over.";
 
 impl TicketEngine {
     pub(super) fn start_plan_check(&self, project: &str, id: u32) {
+        // No check is spent on a plan that will wait anyway.
+        if self.set_reviewer_plan_aside(project, id) {
+            return;
+        }
         let done = self.with_db(|db| {
             let (Some(mut a), Some(t)) = (db.auto_plan(project, id)?, db.ticket(project, id)?)
             else {
@@ -65,7 +84,7 @@ impl TicketEngine {
             let planner = db
                 .plan_agent(project, id)?
                 .ok_or_else(|| anyhow!("the plan has no planner"))?;
-            let text = check_text(&t, &db.events(project, id)?);
+            let text = checker_text(db, &t, project)?;
             Ok::<_, anyhow::Error>((t, planner, text))
         })?;
         let cwd = self
@@ -220,6 +239,24 @@ impl TicketEngine {
             .map_err(e)?
             .ok_or(OVER)?;
         let missed = missed_arg(args)?;
+        let fixes = fixes_arg(args)?;
+        let cfg = self
+            .with_db(|db| config::in_force(db, &project))
+            .map_err(e)?;
+        let (decided, owners): (Vec<Missed>, Vec<Missed>) = missed.into_iter().partition(|m| {
+            cfg.unattended
+                && m.level
+                    .is_some_and(|l| within_limit(l, cfg.agents_decide_up_to, LEVEL_SCALE))
+        });
+        if decided.iter().any(|m| m.decision.is_empty()) {
+            return Err(NEEDS_DECISION_TEXT.into());
+        }
+        // What the planner is to do without the owner: decisions, then fixes.
+        let settled: Vec<(&str, &str)> = decided
+            .iter()
+            .map(|m| (m.q.question.as_str(), m.decision.as_str()))
+            .chain(fixes.iter().map(|(p, c)| (p.as_str(), c.as_str())))
+            .collect();
         let now = self.host().now_ms();
         let done = self
             .with_db(|db| {
@@ -234,18 +271,48 @@ impl TicketEngine {
                 a.checker = None;
                 a.checks += 1;
                 a.check_failures = 0;
-                let asked = |m: &Missed| m.0.question.clone();
-                let questions: Vec<String> = missed.iter().map(asked).collect();
-                if !missed.is_empty() {
-                    for (q, reason) in &missed {
-                        let payload = json!({"question": q.question, "detail": q.detail,
-                                             "must_ask_reason": reason,
-                                             "choices": q.choices});
+                // Before this check's own are added.
+                let rounds = decided_rounds(&db.events(&project, id)?);
+                for m in &decided {
+                    let payload = json!({"question": m.q.question, "detail": m.q.detail,
+                                         "decision": m.decision, "effects": m.effects,
+                                         "level": m.level, "from": "check", "check": a.checks});
+                    db.add_event(&project, id, DECIDED_EVENT, &payload, now)?;
+                }
+                for (problem, change) in &fixes {
+                    let payload = json!({"question": problem, "detail": "", "decision": change,
+                                         "effects": "nothing", "level": 1, "fix": true,
+                                         "from": "check", "check": a.checks});
+                    db.add_event(&project, id, DECIDED_EVENT, &payload, now)?;
+                }
+                if !owners.is_empty() {
+                    for m in &owners {
+                        let payload = json!({"question": m.q.question, "detail": m.q.detail,
+                                             "must_ask_reason": m.reason,
+                                             "choices": m.q.choices, "level": m.level,
+                                             "decision": m.decision, "effects": m.effects,
+                                             "from": "check",
+                                             "limit": cfg.agents_decide_up_to,
+                                             "unattended": cfg.unattended});
                         db.add_event(&project, id, QUESTION_EVENT, &payload, now)?;
                     }
                     a.phase = Phase::Asking;
-                    a.question = Some(questions.join("\n"));
-                    a.asks = missed.iter().map(|m| m.0.clone()).collect();
+                    let lines: Vec<&str> = owners.iter().map(|m| m.q.question.as_str()).collect();
+                    a.question = Some(lines.join("\n"));
+                    a.asks = owners.iter().map(|m| m.q.clone()).collect();
+                } else if !settled.is_empty() {
+                    if rounds < MAX_DECIDED_ROUNDS {
+                        a.phase = Phase::Queued;
+                        a.attempts = 0;
+                    } else {
+                        let lines: String = settled
+                            .iter()
+                            .map(|(q, d)| format!("- {q}: {d}\n"))
+                            .collect();
+                        let design =
+                            format!("{}\n\n## Settled by the last check\n\n{lines}", t.design);
+                        db.set_design(&project, id, &design)?;
+                    }
                 }
                 db.set_auto_plan(&project, id, &a)?;
                 Ok::<_, anyhow::Error>(Some((t, a.phase, db.plan_agent(&project, id)?)))
@@ -254,11 +321,12 @@ impl TicketEngine {
         let Some((ticket, phase, planner)) = done else {
             return Err(OVER.into());
         };
-        let found = missed
+        let found = owners
             .iter()
-            .map(|m| m.0.question.as_str())
+            .map(|m| m.q.question.as_str())
             .collect::<Vec<_>>()
             .join(" ");
+        let settled: Vec<String> = settled.iter().map(|(q, d)| format!("{q} -> {d}")).collect();
         // Off the checker's own tool call: what follows closes its tab.
         let checker = agent_id.to_string();
         let p = project.clone();
@@ -266,8 +334,11 @@ impl TicketEngine {
             eng.close_checker(Some(checker));
             match (phase, planner) {
                 (Phase::Checking, _) => eng.finish_auto_plan(&p, id),
+                // The planner revises when it is its turn.
+                (Phase::Queued, _) => eng.after(&p),
                 (Phase::Asking, Some(planner)) => {
-                    eng.host().note_agent(&planner, &find_note(&found));
+                    eng.host()
+                        .note_agent(&planner, &find_note(&found, &settled));
                     eng.ask_owner(&p, &ticket, &planner, &found);
                     eng.after(&p);
                 }
@@ -290,18 +361,48 @@ impl TicketEngine {
     }
 }
 
-/// What the planner is told of questions the check put to the owner.
-pub(super) fn find_note(found: &str) -> String {
-    format!(
-        "A check of your plan found what the owner should have been asked: {found} They are \
+/// How many checks since the owner's last answer were settled without them.
+fn decided_rounds(events: &[EventRow]) -> u32 {
+    let from = events.iter().rposition(|e| e.kind == ANSWER_EVENT);
+    events[from.map_or(0, |i| i + 1)..]
+        .iter()
+        .filter(|e| e.kind == DECIDED_EVENT && e.payload["from"] == "check")
+        .filter_map(|e| e.payload["check"].as_u64())
+        .collect::<HashSet<_>>()
+        .len() as u32
+}
+
+/// What the planner is told of questions the check put to the owner, and of
+/// what was settled along with them.
+pub(super) fn find_note(asked: &str, decided: &[String]) -> String {
+    let mut note = format!(
+        "A check of your plan found what the owner should have been asked: {asked} They are \
          asked now. When they answer, revise the design and steps to match, then end your turn. \
          If an answer leaves a question open, call plan_ask for it."
-    )
+    );
+    if !decided.is_empty() {
+        note.push_str(&format!(
+            " These were settled without the owner; revise for them too: {}",
+            decided.join("; ")
+        ));
+    }
+    note
 }
 
 /// One thing the check says the owner should have been asked: the question,
-/// why in its detail, and its must-ask reason if any.
-type Missed = (PlanQuestion, Option<&'static str>);
+/// why in its detail, and what may be done instead of asking.
+struct Missed {
+    q: PlanQuestion,
+    level: Option<u32>,
+    /// The must-ask reason, which makes the level 11.
+    reason: Option<&'static str>,
+    decision: String,
+    effects: String,
+}
+
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or("").trim()
+}
 
 fn missed_arg(args: &Value) -> Result<Vec<Missed>, String> {
     let list = args
@@ -310,28 +411,75 @@ fn missed_arg(args: &Value) -> Result<Vec<Missed>, String> {
         .ok_or("plan_check_done needs missed: a list, empty when nothing was missed")?;
     list.iter()
         .map(|m| {
-            let text = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or("").trim();
-            let question = text("question");
+            let question = text(m, "question");
             if question.is_empty() {
                 return Err("each missed item needs a question".to_string());
             }
-            let reason = match text("must_ask_reason") {
+            let reason = match text(m, "must_ask_reason") {
                 "" => None,
                 r => Some(MustAsk::parse(r).ok_or_else(must_ask::refusal)?.key()),
             };
+            let level = match (reason, level_arg(m)?) {
+                (Some(_), _) => Some(LEVEL_SCALE),
+                (None, Some(LEVEL_SCALE)) => return Err(must_ask::refusal()),
+                (None, level) => level,
+            };
             let q = PlanQuestion {
                 question: question.to_string(),
-                detail: text("why").to_string(),
+                detail: text(m, "why").to_string(),
                 choices: choices_arg(m)?,
             };
-            Ok((q, reason))
+            Ok(Missed {
+                q,
+                level,
+                reason,
+                decision: text(m, "decision").to_string(),
+                effects: text(m, "effects").to_string(),
+            })
         })
         .collect()
 }
 
+/// `(problem, change)` pairs; absent from an older hmux-hook.
+fn fixes_arg(args: &Value) -> Result<Vec<(String, String)>, String> {
+    let Some(list) = args.get("fixes").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let list = list.as_array().ok_or("fixes is a list")?;
+    list.iter()
+        .map(|f| {
+            let (problem, change) = (text(f, "problem"), text(f, "change"));
+            if problem.is_empty() || change.is_empty() {
+                return Err("each fix needs a problem and a change".to_string());
+            }
+            Ok((problem.to_string(), change.to_string()))
+        })
+        .collect()
+}
+
+/// What a plan's checker is sent.
+fn checker_text(db: &Db, t: &Ticket, project: &str) -> Result<String> {
+    let steps: Vec<String> = t
+        .plan
+        .iter()
+        .map(|s| format!("{}\n{}\n{}", s.title, s.change, s.check))
+        .collect();
+    let about = [
+        &t.title,
+        &t.description,
+        &t.acceptance,
+        &t.design,
+        &steps.join("\n"),
+    ]
+    .map(String::as_str)
+    .join("\n");
+    let earlier = earlier_answers(db, project, t.id, &about)?;
+    Ok(check_text(t, &db.events(project, t.id)?, &earlier))
+}
+
 /// The checker's instructions, then everything it judges.
-fn check_text(t: &Ticket, events: &[super::EventRow]) -> String {
-    let mut out = CHECK_PROMPT.replace("{{must_ask}}", &must_ask::must_ask_text());
+fn check_text(t: &Ticket, events: &[EventRow], earlier: &str) -> String {
+    let mut out = CHECK_PROMPT.replace("{{level_scale}}", &must_ask::scale_text());
     out.push_str(&format!(
         "\n# Ticket {}: {}\n\nDescription:\n{}\n\nAcceptance criteria:\n{}\n\n# Design\n\n{}\n\n# Steps\n",
         t.label(),
@@ -347,14 +495,18 @@ fn check_text(t: &Ticket, events: &[super::EventRow]) -> String {
         ));
     }
     let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
-    out.push_str("\n# What the planner decided itself\n");
+    out.push_str("\n# What was decided without the owner\n");
     for p in events.iter().filter(|e| e.kind == DECIDED_EVENT) {
         let p = &p.payload;
+        let level = if p["fix"] == true {
+            "correction".to_string()
+        } else {
+            format!("level {}", p["level"])
+        };
         out.push_str(&format!(
-            "- {} -> {} (level {}; effects: {})\n",
+            "- {} -> {} ({level}; effects: {})\n",
             s(&p["question"]),
             s(&p["decision"]),
-            p["level"],
             s(&p["effects"])
         ));
     }
@@ -363,6 +515,9 @@ fn check_text(t: &Ticket, events: &[super::EventRow]) -> String {
         let p = &p.payload;
         out.push_str(&format!("- {} -> {}\n", s(&p["question"]), s(&p["answer"])));
     }
+    out.push_str(&format!(
+        "\n# The owner's earlier answers on other tickets\n{earlier}\n"
+    ));
     out
 }
 

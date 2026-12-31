@@ -559,7 +559,8 @@ fn ready(t: &Twin) -> TestHost {
 
 fn no_check_dir(t: &Twin) {
     let list = self::git(&t.mac, &["worktree", "list"]);
-    assert!(!list.contains("bring-in-"), "{list}");
+    // Not the fix ticket's own worktree, `t-1-bring-in-…`.
+    assert!(!list.contains("/bring-in-"), "{list}");
 }
 
 #[test]
@@ -866,6 +867,72 @@ fn undo_sets_skip_tip() {
     bring(&mac);
     bring::undo(&mac, &mac.ws).unwrap();
     assert!(state_of(&mac, vec![]).skipped);
+}
+
+fn merge_ins(h: &TestHost) -> Vec<crate::tickets::Ticket> {
+    let all = h.engine.with_db(|db| db.tickets(&h.ws)).unwrap();
+    all.into_iter().filter(|t| t.merge_in.is_some()).collect()
+}
+
+#[test]
+fn failed_checks_get_one_fix_ticket_by_themselves() {
+    let t = twin();
+    let mac = ready(&t);
+    set_config(&mac, json!({"check_command": "echo broken; false"}));
+    commit(&t.mac, "mine.txt", "m\n");
+    assert!(matches!(bring(&mac), Some(Outcome::ChecksFailed { .. })));
+    let made = merge_ins(&mac);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].merge_in, Some(head(&t.boxed)));
+    assert!(!made[0].proposed, "it must be free to start");
+    assert!(made[0].description.contains("broken"));
+    let fixing = state_of(&mac, vec![]).fixing.unwrap();
+    assert_eq!((fixing.id, fixing.label), (made[0].id, made[0].label()));
+    // The same work again, then newer work: still that one ticket.
+    bring(&mac);
+    commit(&t.boxed, "more.txt", "more\n");
+    fetched(&t);
+    bring(&mac);
+    assert_eq!(merge_ins(&mac).len(), 1);
+}
+
+#[test]
+fn a_clash_gets_a_fix_ticket_by_itself() {
+    let t = twin();
+    let mac = clashed(&t);
+    let made = merge_ins(&mac);
+    assert_eq!(made.len(), 1);
+    assert!(made[0].description.contains("- shared.txt"));
+}
+
+#[test]
+fn only_a_clash_or_failed_checks_get_a_ticket() {
+    let t = twin();
+    let mac = ready(&t);
+    std::fs::write(t.mac.join("one.txt"), "unsaved\n").unwrap();
+    assert!(!matches!(bring(&mac), Some(Outcome::Done { .. }) | None));
+    std::fs::remove_file(t.mac.join("one.txt")).unwrap();
+    assert_eq!(bring(&mac), done(1));
+    assert!(merge_ins(&mac).is_empty());
+    assert_eq!(state_of(&mac, vec![]).fixing, None);
+}
+
+#[test]
+fn accepted_rewritten_history_still_gets_its_fix_ticket() {
+    let t = twin();
+    let mac = ready(&t);
+    set_config(&mac, json!({"check_command": "false"}));
+    commit(&t.mac, "mac.txt", "m\n");
+    send(&t);
+    self::git(&t.mac, &["commit", "-q", "--amend", "-m", "reworded"]);
+    bring::bring_in(&mac, &mac.ws, false).unwrap_err();
+    assert!(merge_ins(&mac).is_empty());
+    bring::bring_in(&mac, &mac.ws, true).unwrap();
+    assert!(matches!(
+        wait_idle(&mac),
+        Some(Outcome::ChecksFailed { .. })
+    ));
+    assert_eq!(merge_ins(&mac).len(), 1);
 }
 
 #[test]

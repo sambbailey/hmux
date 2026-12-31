@@ -317,6 +317,142 @@ fn autoplan_hold_reviewer_and_parked_tickets_wait_for_approve() {
     }
 }
 
+fn unattended() -> Value {
+    json!({"unattended": true, "check_command": "true"})
+}
+
+/// A reviewer's ticket whose planner has finished its plan.
+fn reviewer_planned(e: &Env) -> u32 {
+    let t = e.add(CreatedBy::Reviewer(9), |n| n.proposed = true);
+    e.save_plan(t, &[None]);
+    e.end_turn(t);
+    t
+}
+
+#[test]
+fn autoplan_reviewer_ticket_approves_itself_when_unattended() {
+    let e = env(unattended());
+    let t = reviewer_planned(&e);
+    assert_eq!(e.phase(t), Phase::Checking);
+    e.pass_check(t);
+    assert_eq!(e.ticket(t).state, TicketState::InProgress);
+
+    let mut cfg = unattended();
+    cfg["max_concurrent"] = json!(1);
+    let e = env(cfg);
+    let first = e.add(CreatedBy::User, |_| {});
+    let t = reviewer_planned(&e);
+    e.pass_check(t);
+    let waiting = e.ticket(t);
+    assert!(waiting.plan_approved_ms.is_some());
+    assert_eq!(waiting.state, TicketState::Backlog);
+    e.eng.delete(P, first).unwrap();
+    e.eng.idle();
+    assert_eq!(e.ticket(t).state, TicketState::InProgress);
+}
+
+#[test]
+fn autoplan_reviewer_plan_waits_when_its_check_passes_attended() {
+    for off in [
+        json!({"unattended": false}),
+        json!({"check_command": ""}),
+        json!({"agent_ticket_mode": "hold"}),
+    ] {
+        let e = env(unattended());
+        let t = reviewer_planned(&e);
+        assert_eq!(e.phase(t), Phase::Checking);
+        commands::board_config_set(&e.eng, Some(P), &off).unwrap();
+        e.eng.idle();
+        e.pass_check(t);
+        let waits = e.ticket(t);
+        assert_eq!(e.phase(t), Phase::Ready, "{off}");
+        assert_eq!(waits.plan_approved_ms, None, "{off}");
+        assert!(waits.proposed, "{off}");
+        assert_eq!(waits.state, TicketState::Backlog, "{off}");
+
+        let on = json!({"unattended": true, "check_command": "true",
+                        "agent_ticket_mode": "auto"});
+        commands::board_config_set(&e.eng, Some(P), &on).unwrap();
+        e.eng.idle();
+        assert_eq!(e.phase(t), Phase::Checking, "{off}");
+    }
+}
+
+#[test]
+fn autoplan_reviewer_check_cut_off_is_not_run_again_attended() {
+    let e = env(unattended());
+    let t = reviewer_planned(&e);
+    let mut a = e.plan(t);
+    a.checker = None;
+    e.eng.with_db(|db| db.set_auto_plan(P, t, &a)).unwrap();
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({"unattended": false})))
+        .unwrap();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(e.phase(t), Phase::Ready);
+    assert_eq!(e.plan(t).checker, None);
+    assert_eq!(e.ticket(t).plan_approved_ms, None);
+}
+
+#[test]
+fn autoplan_held_and_dequeued_reviewer_tickets_wait_when_unattended() {
+    for (hold, park) in [(true, false), (false, true)] {
+        let mut cfg = unattended();
+        if hold {
+            cfg["agent_ticket_mode"] = json!("hold");
+        }
+        let e = env(cfg);
+        let t = e.add(CreatedBy::Reviewer(9), |n| n.proposed = true);
+        if park {
+            log(&e, t, "parked", json!({}));
+        }
+        e.save_plan(t, &[None]);
+        e.end_turn(t);
+        e.eng.after(P);
+        e.eng.idle();
+        assert_eq!(e.phase(t), Phase::Ready, "{hold} {park}");
+        assert_eq!(e.ticket(t).plan_approved_ms, None);
+    }
+}
+
+#[test]
+fn autoplan_waiting_reviewer_plan_is_checked_once_unattended_is_on() {
+    for restart in [false, true] {
+        let e = env(json!({"check_command": "true"}));
+        let t = reviewer_planned(&e);
+        assert_eq!(e.phase(t), Phase::Ready);
+        if restart {
+            e.eng
+                .with_db(|db| config::save_override(db, None, &json!({"unattended": true})))
+                .unwrap();
+            e.eng.reconcile_all();
+        } else {
+            commands::board_config_set(&e.eng, None, &json!({"unattended": true})).unwrap();
+        }
+        e.eng.idle();
+        assert_eq!(e.phase(t), Phase::Checking, "{restart}");
+    }
+    // A plan the check failed on twice stays with the owner.
+    let e = env(json!({"check_command": "true"}));
+    let t = reviewer_planned(&e);
+    let mut a = e.plan(t);
+    a.check_failures = 2;
+    e.eng.with_db(|db| db.set_auto_plan(P, t, &a)).unwrap();
+    commands::board_config_set(&e.eng, None, &json!({"unattended": true})).unwrap();
+    e.eng.idle();
+    assert_eq!(e.phase(t), Phase::Ready);
+}
+
+#[test]
+fn autoplan_reviewer_ticket_waits_without_a_check_command() {
+    let e = env(json!({"unattended": true}));
+    let t = reviewer_planned(&e);
+    e.eng.after(P);
+    e.eng.idle();
+    assert_eq!(e.phase(t), Phase::Ready);
+}
+
 #[test]
 fn autoplan_a_chat_approves_a_waiting_plan_unless_the_board_holds() {
     for mode in ["auto", "hold"] {
@@ -774,6 +910,168 @@ mod plan_ask {
         assert_eq!(e.phase(t), Phase::Running);
     }
 
+    fn save(e: &Env, project: Option<&str>, v: Value) {
+        commands::board_config_set(&e.eng, project, &v).unwrap();
+        e.eng.idle();
+    }
+
+    /// A planner's level 8 question, waiting at limit 6.
+    fn waiting(cfg: Value, level: u32) -> (Env, u32, String) {
+        let (e, t, agent) = planning(cfg);
+        ask(&e, &agent, args(level)).unwrap();
+        assert_eq!(e.phase(t), Phase::Asking);
+        (e, t, agent)
+    }
+
+    #[test]
+    fn plan_ask_raising_the_level_settles_open_questions() {
+        let (e, t, agent) = waiting(json!({}), 8);
+        save(&e, Some(P), json!({"agents_decide_up_to": 7}));
+        assert_eq!(e.phase(t), Phase::Asking);
+        save(&e, Some(P), json!({"agents_decide_up_to": 8}));
+        assert_eq!(e.phase(t), Phase::Running);
+        assert_eq!(events(&e, t, "plan_decided").len(), 1);
+        assert!(e.host.calls().contains(&HostCall::NeedsYou {
+            agent: agent.clone(),
+            on: false
+        }));
+        let told = e.prompts(&agent).pop().unwrap();
+        assert!(told.contains("Which port? -> 8080"), "{told}");
+    }
+
+    #[test]
+    fn plan_ask_turning_unattended_on_in_the_defaults_settles_inheriting_workspaces() {
+        let (e, t, _) = waiting(json!({"check_command": "true"}), 9);
+        // Workspace "q" has no check command, "r" says off.
+        let other = |p: &str, cfg: Value| {
+            e.eng
+                .with_db(|db| config::save_override(db, Some(p), &cfg))
+                .unwrap();
+            let id = e
+                .eng
+                .create(
+                    p,
+                    NewTicket {
+                        title: "t".into(),
+                        description: "d".into(),
+                        acceptance: String::new(),
+                        created_by: CreatedBy::Chat,
+                        proposed: false,
+                        screenshots: Vec::new(),
+                        starts_after: None,
+                        kind: TicketKind::Task,
+                        parent_id: None,
+                    },
+                )
+                .unwrap()
+                .id;
+            e.eng.idle();
+            let agent = e.eng.with_db(|db| db.plan_agent(p, id)).unwrap().unwrap();
+            ask(&e, &agent, args(9)).unwrap();
+            (p.to_string(), id)
+        };
+        let q = other("q", json!({}));
+        let r = other("r", json!({"check_command": "true", "unattended": false}));
+        save(&e, None, json!({"unattended": true}));
+        assert_ne!(e.phase(t), Phase::Asking);
+        for (p, id) in [q, r] {
+            let a = e.eng.with_db(|db| db.auto_plan(&p, id)).unwrap().unwrap();
+            assert_eq!(a.phase, Phase::Asking, "{p}");
+        }
+    }
+
+    #[test]
+    fn plan_ask_must_ask_stays_open_when_the_level_is_raised() {
+        let (e, t, agent) = planning(json!({}));
+        let mut must = args(11);
+        must["must_ask_reason"] = json!("interrupt");
+        ask(&e, &agent, must).unwrap();
+        // A question from before levels were stored.
+        log(
+            &e,
+            t,
+            "plan_question",
+            json!({"question": "Old?", "decision": "d"}),
+        );
+        save(&e, Some(P), json!({"agents_decide_up_to": 10}));
+        assert_eq!(e.phase(t), Phase::Asking);
+        assert_eq!(events(&e, t, "plan_decided").len(), 0);
+    }
+
+    #[test]
+    fn plan_ask_open_question_survives_a_restart() {
+        for (limit, settled) in [(7, false), (8, true)] {
+            let (e, t, _) = waiting(json!({}), 8);
+            e.eng
+                .with_db(|db| {
+                    config::save_override(db, Some(P), &json!({"agents_decide_up_to": limit}))
+                })
+                .unwrap();
+            e.eng.reconcile_all();
+            e.eng.idle();
+            assert_eq!(e.phase(t) != Phase::Asking, settled, "{limit}");
+            assert_eq!(e.plan(t).question.is_none(), settled, "{limit}");
+        }
+    }
+
+    /// A plan whose check asked `missed`.
+    fn check_asked(cfg: Value, missed: Value) -> (Env, u32) {
+        let (e, t, _) = planning(cfg);
+        e.save_plan(t, &[None]);
+        e.end_turn(t);
+        let checker = e.plan(t).checker.expect("no checker");
+        e.eng
+            .plan_check_call(&checker, "plan_check_done", &json!({"missed": missed}))
+            .unwrap();
+        e.eng.idle();
+        assert_eq!(e.phase(t), Phase::Asking);
+        (e, t)
+    }
+
+    fn found(question: &str, level: u32) -> Value {
+        json!({"question": question, "why": "w", "level": level, "decision": "yes",
+               "effects": "nothing"})
+    }
+
+    #[test]
+    fn plan_ask_settles_only_some_of_a_checks_finds() {
+        let mut must = found("Quit it?", 11);
+        must["must_ask_reason"] = json!("interrupt");
+        let (e, t) = check_asked(json!({}), json!([found("Layout?", 8), must]));
+        save(&e, Some(P), json!({"agents_decide_up_to": 10}));
+        assert_eq!(e.phase(t), Phase::Asking);
+        assert_eq!(e.plan(t).question.as_deref(), Some("Quit it?"));
+        assert_eq!(e.plan(t).asks.len(), 1);
+        // The planner hears what was settled: its owner's answer won't say.
+        let agent = e.planner(t).unwrap();
+        let note = e
+            .host
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|c| match c {
+                HostCall::Note { agent: a, text } if a == agent => Some(text),
+                _ => None,
+            })
+            .expect("no note");
+        let (settled, waiting) = note.split_once("still wait for the owner:").unwrap();
+        assert!(settled.contains("Layout? -> yes"), "{note}");
+        assert!(!settled.contains("Quit it?"), "{note}");
+        assert!(waiting.contains("Quit it?"), "{note}");
+    }
+
+    #[test]
+    fn plan_ask_attended_level_raise_settles_the_checkers_finds() {
+        // Already within the level, and asked because nobody runs unattended.
+        let (e, t) = check_asked(json!({}), json!([found("Layout?", 3)]));
+        save(&e, Some(P), json!({"max_concurrent": 2}));
+        e.eng.reconcile_all();
+        e.eng.idle();
+        assert_eq!(e.phase(t), Phase::Asking, "nothing was raised");
+        save(&e, Some(P), json!({"agents_decide_up_to": 7}));
+        assert_ne!(e.phase(t), Phase::Asking);
+    }
+
     #[test]
     fn plan_ask_is_refused_in_the_owners_planning() {
         let (e, t, agent) = planning(json!({}));
@@ -800,6 +1098,27 @@ mod plan_ask {
     }
 
     #[test]
+    fn autoplan_planner_is_given_earlier_answers() {
+        let e = env(json!({}));
+        e.eng
+            .with_db(|db| {
+                for (p, said) in [(P, "never quit it"), ("q", "restart nothing")] {
+                    let q = format!("Quit {p}?");
+                    let asked = json!({"question": q, "level": 11, "must_ask_reason": "interrupt"});
+                    db.add_event(p, 77, "plan_question", &asked, 1)?;
+                    let reply = json!({"question": q, "answer": said});
+                    db.add_event(p, 77, "plan_answer", &reply, 2)?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .unwrap();
+        let t = e.chat();
+        let brief = e.prompts(&e.planner(t).unwrap()).remove(0);
+        assert!(brief.contains("never quit it"), "{brief}");
+        assert!(!brief.contains("restart nothing"), "{brief}");
+    }
+
+    #[test]
     fn plan_ask_prompt_says_what_an_auto_planner_needs() {
         use crate::tickets::prompt::AUTO_PLAN_PROMPT;
         for s in [
@@ -810,6 +1129,8 @@ mod plan_ask {
             "## Decided",
             "Do not use AskUserQuestion",
             "without opening or launching any app",
+            "never the app the owner is running",
+            "{{earlier_answers}}",
             "{{level_scale}}",
         ] {
             assert!(AUTO_PLAN_PROMPT.contains(s), "{s}");

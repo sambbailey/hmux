@@ -1988,13 +1988,14 @@ pub fn board_config_set(
         })?;
     // A changed cap or auto-start may let queued tickets run: the project
     // itself, or every project with tickets for a global change.
-    match project {
-        Some(p) => eng.schedule(p),
-        None => {
-            for p in eng.with_db(|db| db.projects()).unwrap_or_default() {
-                eng.schedule(&p);
-            }
-        }
+    // Open questions now within the level are settled first.
+    let projects = match project {
+        Some(p) => vec![p.to_string()],
+        None => eng.with_db(|db| db.projects()).unwrap_or_default(),
+    };
+    for p in projects {
+        eng.settle_open_asks(&p);
+        eng.schedule(&p);
     }
     board_config_get(eng, project).map_err(|e| ValidationErrors::general(format!("{e:#}")))
 }

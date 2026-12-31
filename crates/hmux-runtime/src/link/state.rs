@@ -12,6 +12,7 @@ use crate::app_state::lock;
 use crate::host::Host;
 use crate::tickets::commands::FileChangeDto;
 use crate::tickets::git as tgit;
+use crate::tickets::TicketState;
 
 /// A ticket the remote has merged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +24,15 @@ pub struct LinkTicket {
     pub merge_sha: String,
     pub additions: u32,
     pub deletions: u32,
+}
+
+/// The open ticket that brings the remote's work in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fixing {
+    pub id: u32,
+    pub label: String,
+    pub state: TicketState,
 }
 
 /// What a Bring in is doing.
@@ -82,6 +92,8 @@ pub struct LinkState {
     /// The fetched tip is work the owner undid: not brought in by itself.
     pub skipped: bool,
     pub outcome: Option<Outcome>,
+    #[serde(default)]
+    pub fixing: Option<Fixing>,
     pub undo: Option<LinkUndo>,
     pub ahead_of_origin: Option<u32>,
 }
@@ -112,6 +124,18 @@ fn ahead_of_origin(repo: &Path, base: &str) -> Option<u32> {
 /// A push went out with `sha` in it.
 fn on_remote(repo: &Path, sha: &str) -> bool {
     !lines(repo, &["branch", "-r", "--contains", sha]).is_empty()
+}
+
+fn fixing<H: Host>(host: &H, workspace_id: &str) -> Option<Fixing> {
+    let t = host.ticket_engine()?.with_db(|db| {
+        let id = db.open_merge_in_ticket(workspace_id)?;
+        id.map_or(Ok(None), |id| db.ticket(workspace_id, id))
+    });
+    t.ok()?.map(|t| Fixing {
+        id: t.id,
+        label: t.label(),
+        state: t.state,
+    })
 }
 
 /// The state of the workspace's link, given the remote's merged `tickets`.
@@ -175,6 +199,7 @@ pub fn of<H: Host>(
     let mut state = LinkState {
         phase: runtime.phase,
         outcome,
+        fixing: fixing(host, workspace_id),
         base: base.clone(),
         undo,
         ahead_of_origin: ahead_of_origin(&repo, &base),

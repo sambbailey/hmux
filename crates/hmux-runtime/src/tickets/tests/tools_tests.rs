@@ -731,7 +731,7 @@ fn ask_answered_before_it_returns_is_not_refused() {
 
 #[test]
 fn submit_wait_is_bounded() {
-    let Some(e) = env(json!({"check_command": "sleep 2", "check_timeout_secs": 5})) else {
+    let Some(e) = env(json!({"check_command": "sleep 2", "check_timeout_secs": 60})) else {
         return;
     };
     commit_file(&e, "w.txt");
