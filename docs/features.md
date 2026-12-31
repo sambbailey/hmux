@@ -70,7 +70,7 @@ A feature listed here is in the code. That does not mean it has been checked in 
 - **Saved commands:** from `.hmux/commands.json`, `.zed/tasks.json` and `.vscode/tasks.json`. Run them from `⌘K` in named tabs, with an alert when one ends.
 - **`hmux` command line**, inside any hmux tab:
   - `hmux term new | ls | read | send | close` opens, reads and types into terminal tabs.
-  - `hmux full-run -- <command>` queues full test runs, one at a time unless the [machine's settings](machine-settings.md) allow more.
+  - `hmux full-run -- <command>` queues full test runs, one at a time unless the [machine's settings](machine-settings.md) allow more. Every Claude, Codex and Grok chat in every workspace is told to use it, with a switch and the number of runs at once in Settings › General ([who is told](machine-settings.md#which-chats-are-told-to-queue)).
 - An optional Claude Code skill teaches agents to use `hmux term`.
 
 ## Status and alerts

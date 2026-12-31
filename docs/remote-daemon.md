@@ -46,7 +46,9 @@ printing the path of the token file.
 Agents and terminals on the server have the `hmux` command (`hmux full-run`,
 `hmux term`): the daemon links it to the installed `hmux-cli`. How many full runs may go at once, and the
 build limits of this repo's checks, are set per machine:
-[machine-settings.md](machine-settings.md).
+[machine-settings.md](machine-settings.md). The server's chats are told to queue
+full runs by default too; the Mac's two settings in Settings › General don't
+change the server's.
 
 Requirements: `tmux` (agents run in it), `git`, and the agent CLIs you use.
 
