@@ -1574,3 +1574,34 @@ fn an_edit_keeps_what_is_known_about_a_branch_that_stays() {
     let b = branch_wait(&e, 3);
     assert_eq!((b.own, b.tip.as_deref()), (true, Some("abc")));
 }
+
+#[test]
+fn board_get_says_why_a_deleted_branch_needs_the_user() {
+    let Some(e) = two_tickets() else {
+        return;
+    };
+    // As after the first run, which saves the base branch.
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({"base_branch": "main"})))
+        .unwrap();
+    worked_branch(&e, "side");
+    call(
+        &e,
+        "board_create",
+        json!({"title": "C", "after": ["T-1", "side"]}),
+    )
+    .unwrap();
+    let out = call(&e, "board_get", json!({"id": 3})).unwrap();
+    assert!(
+        out.contains("Starts after: T-1 (Backlog), side (Not merged yet)"),
+        "{out}"
+    );
+    run_git(e._repo.path(), &["branch", "-q", "-D", "side"]);
+    e.eng.check_branches(P);
+    let want = "side was deleted without being merged into main.";
+    let out = call(&e, "board_get", json!({"id": 3})).unwrap();
+    assert!(out.contains(&format!("Needs the user: {want}")), "{out}");
+    assert!(out.contains("side (Needs you)"), "{out}");
+    let out = call(&e, "board_list", json!({})).unwrap();
+    assert!(out.contains(&format!("needs the user: {want}")), "{out}");
+}

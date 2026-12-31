@@ -3551,3 +3551,64 @@ fn board_settings_carry_the_must_ask_note() {
         assert_eq!(dto.must_ask_note, hmux_core::must_ask::settings_note());
     }
 }
+
+#[test]
+fn waits_for_lists_every_entry_and_what_is_finished() {
+    use crate::tickets::{BranchState, BranchWait, Wait};
+    let (eng, _wt) = engine(None);
+    let first = eng.create(P, new_ticket("first")).unwrap();
+    let branch = |name: &str, own, state| {
+        Wait::Branch(BranchWait {
+            name: name.into(),
+            tip: None,
+            own,
+            state,
+        })
+    };
+    let mut c = new_ticket("waits");
+    c.starts_after = vec![
+        Wait::Ticket(first.id),
+        Wait::Ticket(99),
+        branch("merged", true, BranchState::Merged),
+        branch("open", true, BranchState::Open),
+        branch("fresh", false, BranchState::Open),
+        branch("gone", true, BranchState::Gone),
+    ];
+    let child = eng.create(P, c).unwrap();
+    let b = board_state(&eng, P).unwrap();
+    let d = b.tickets.iter().find(|t| t.id == child.id).unwrap();
+    let got: Vec<(&str, &str, bool)> = d
+        .waits_for
+        .iter()
+        .map(|w| (w.label.as_str(), w.status.as_str(), w.done))
+        .collect();
+    let state = crate::tickets::overview::state_word(
+        eng.with_db(|db| db.ticket(P, first.id))
+            .unwrap()
+            .unwrap()
+            .state,
+    );
+    assert_eq!(
+        got,
+        [
+            ("T-1", state, false),
+            ("T-99", "Done", true),
+            ("merged", "Merged", true),
+            ("open", "Not merged yet", false),
+            ("fresh", "No commits yet", false),
+            ("gone", "Needs you", false),
+        ]
+    );
+    assert_eq!(d.waits_for[0].ticket_id, Some(first.id));
+    assert_eq!(d.waits_for[2].ticket_id, None);
+    assert!(d.waits_for[5]
+        .problem
+        .as_deref()
+        .unwrap()
+        .starts_with("gone was deleted without being merged into "));
+    let detail = ticket_detail(&eng, P, child.id).unwrap().ticket;
+    assert_eq!(detail.waits_for, d.waits_for);
+    let v = serde_json::to_value(d).unwrap();
+    assert_eq!(v["waitsFor"][0]["ticketId"], first.id);
+    assert!(b.tickets[0].waits_for.is_empty());
+}

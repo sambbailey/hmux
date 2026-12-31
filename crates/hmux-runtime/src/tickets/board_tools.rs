@@ -434,7 +434,13 @@ fn ticket_line(t: &TicketDto, now_ms: u64) -> String {
     if let Some(p) = t.progress.as_deref().filter(|p| !p.trim().is_empty()) {
         line.push_str(&format!(" ({})", p.trim()));
     }
-    let f = flags(t);
+    let mut f = flags(t);
+    f.extend(
+        t.waits_for
+            .iter()
+            .filter_map(|w| w.problem.as_ref())
+            .map(|p| format!("needs the user: {p}")),
+    );
     if !f.is_empty() {
         line.push_str(&format!(" {{{}}}", f.join(", ")));
     }
@@ -688,11 +694,16 @@ impl TicketEngine {
                 }
             }
         }
-        if let Some(after) = t.starts_after.filter(|_| t.waiting) {
-            out.push_str(&format!(
-                "Starts after: {}\n",
-                self.label_of(project, after)
-            ));
+        if t.waiting {
+            let waits: Vec<String> = t
+                .waits_for
+                .iter()
+                .map(|w| format!("{} ({})", w.label, w.status))
+                .collect();
+            out.push_str(&format!("Starts after: {}\n", waits.join(", ")));
+            for problem in t.waits_for.iter().filter_map(|w| w.problem.as_ref()) {
+                out.push_str(&format!("Needs the user: {problem}\n"));
+            }
         }
         if let Some(p) = &t.progress {
             out.push_str(&format!("Progress: {p}\n"));

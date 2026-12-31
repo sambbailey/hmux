@@ -6,7 +6,7 @@ use anyhow::{anyhow, Result};
 use super::engine::TicketEngine;
 use super::{Ticket, TicketState};
 
-fn state_word(s: TicketState) -> &'static str {
+pub(super) fn state_word(s: TicketState) -> &'static str {
     match s {
         TicketState::Backlog => "Backlog",
         TicketState::InProgress => "In progress",
