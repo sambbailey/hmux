@@ -428,6 +428,12 @@ export interface WorkspaceLinkDto {
   remotePath: string;
   autoBringIn: boolean;
   pushAfter: boolean;
+  /** Tickets the owner makes are made on the remote. */
+  newOnRemote?: boolean;
+  /** This Mac's board settings are copied to the remote. */
+  shareSettings?: boolean;
+  /** The remote's ticket counter has made its jump. */
+  numbered?: boolean;
   /** A tip the owner undid: not brought in by itself again. */
   skipTip?: string | null;
 }

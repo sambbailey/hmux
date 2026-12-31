@@ -10,7 +10,7 @@ export const MOCK_LINK_SCENES = ['ready', 'commits', 'rewritten', 'checking', 'd
 export type MockLinkScene = (typeof MOCK_LINK_SCENES)[number];
 
 export const MOCK_LINK_REMOTE: RemoteDto = { id: 'mock-devbox', name: 'devbox', sshHost: 'devbox', daemonPort: 7777 };
-export const MOCK_LINK: WorkspaceLinkDto = { remoteId: 'mock-devbox', remoteName: 'devbox', remoteWorkspaceId: 'r1', remotePath: '/home/you/code/tallycsv', autoBringIn: false, pushAfter: false };
+export const MOCK_LINK: WorkspaceLinkDto = { remoteId: 'mock-devbox', remoteName: 'devbox', remoteWorkspaceId: 'r1', remotePath: '/home/you/code/tallycsv', autoBringIn: false, pushAfter: false, newOnRemote: false, shareSettings: true, numbered: true };
 
 export const MOCK_LINK_TICKETS: LinkTicket[] = (
   [

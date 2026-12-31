@@ -27,6 +27,8 @@ export const LINK_CALLS = [
   'link_base_ready',
 ] as const;
 
+export type LinkOptions = Partial<Pick<WorkspaceLinkDto, 'autoBringIn' | 'pushAfter' | 'newOnRemote' | 'shareSettings' | 'numbered'>>;
+
 export interface LinkTicket {
   id: number;
   label: string;
@@ -221,8 +223,8 @@ export class LinkService {
     this.clear(id);
   }
 
-  async options(id: string, autoBringIn: boolean, pushAfter: boolean): Promise<void> {
-    await this.mac('link_options', { workspaceId: id, autoBringIn, pushAfter });
+  async options(id: string, o: LinkOptions): Promise<void> {
+    await this.mac('link_options', { workspaceId: id, ...o });
   }
 
   async bringIn(id: string, acceptRewritten = false): Promise<void> {

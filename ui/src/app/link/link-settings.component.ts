@@ -5,7 +5,7 @@ import { RemoteFolderDialogComponent } from '../remote-folder-dialog.component';
 import { RemotesService } from '../remotes.service';
 import { SelectComponent, SelectOption } from '../select.component';
 import { WorkspaceStore } from '../workspace-store';
-import { LinkService } from './link.service';
+import { LinkOptions, LinkService } from './link.service';
 
 function errText(e: unknown): string {
   return typeof e === 'string' ? e : ((e as { message?: string })?.message ?? String(e));
@@ -37,7 +37,7 @@ function errText(e: unknown): string {
               <div class="note">When your Mac is connected and nothing clashes. Off: you click Bring in.</div>
             </div>
             <button type="button" role="switch" class="switch" aria-label="Bring in finished work by itself"
-              [attr.aria-checked]="l.autoBringIn" (click)="options(!l.autoBringIn, l.pushAfter)"><span></span></button>
+              [attr.aria-checked]="l.autoBringIn" (click)="options({ autoBringIn: !l.autoBringIn })"><span></span></button>
           </div>
           <div class="row">
             <div class="text">
@@ -45,7 +45,7 @@ function errText(e: unknown): string {
               <div class="note">Sends everything on your {{ base() }}, your own unpushed commits too. Off: nothing reaches GitHub until you push.</div>
             </div>
             <button type="button" role="switch" class="switch" [attr.aria-label]="'Push ' + base() + ' after bringing work in'"
-              [attr.aria-checked]="l.pushAfter" (click)="options(l.autoBringIn, !l.pushAfter)"><span></span></button>
+              [attr.aria-checked]="l.pushAfter" (click)="options({ pushAfter: !l.pushAfter })"><span></span></button>
           </div>
         } @else {
           <div class="row">
@@ -200,8 +200,8 @@ export class LinkSettingsComponent {
     await this.tried(() => this.links.unlink(this.workspaceId()));
   }
 
-  protected async options(autoBringIn: boolean, pushAfter: boolean): Promise<void> {
-    await this.tried(() => this.links.options(this.workspaceId(), autoBringIn, pushAfter));
+  protected async options(o: LinkOptions): Promise<void> {
+    await this.tried(() => this.links.options(this.workspaceId(), o));
   }
 
   private async tried(f: () => Promise<unknown>): Promise<void> {

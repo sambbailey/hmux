@@ -78,7 +78,7 @@ describe('LinkSettingsComponent', () => {
     expect(switches().map((s) => s.getAttribute('aria-checked'))).toEqual(['false', 'false']);
     expect(el.textContent).toContain('Sends everything on your master, your own unpushed commits too.');
     switches()[0].click();
-    expect(links.options).toHaveBeenLastCalledWith('w1', true, false);
+    expect(links.options).toHaveBeenLastCalledWith('w1', { autoBringIn: true });
   });
 
   it('a failed link shows why under the row', async () => {
