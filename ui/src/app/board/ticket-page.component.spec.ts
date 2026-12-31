@@ -5,6 +5,8 @@ import { DEFAULT_SETTINGS } from '../settings';
 import { BoardService } from './board.service';
 import { TicketTabsService } from './ticket-tabs.service';
 import { TicketPageComponent } from './ticket-page.component';
+import { signal } from '@angular/core';
+import { FarBoardService, FarTwin } from './far-board.service';
 
 function ticket(id: number, state: TicketState): TicketDto {
   return {
@@ -15,7 +17,9 @@ function ticket(id: number, state: TicketState): TicketDto {
   };
 }
 
-async function setup(tickets: TicketDto[], id: number) {
+const farOf = (t: FarTwin | null, b: BoardDto | null = null) => ({ twin: signal(t), board: signal(b), unbrought: signal(() => false), refetch: async () => {} });
+
+async function setup(tickets: TicketDto[], id: number, far = farOf(null), over: Record<string, unknown> = {}) {
   const b: BoardDto = { isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets, running: 0, maxConcurrent: 1 };
   const api = {
     boardState: vi.fn(async () => b),
@@ -30,8 +34,9 @@ async function setup(tickets: TicketDto[], id: number) {
     getSettings: vi.fn(async () => ({ ...DEFAULT_SETTINGS })),
     onSettingsChanged: vi.fn(async () => () => {}),
     onAcpConfigError: vi.fn(async () => () => {}),
+    ...over,
   };
-  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }, { provide: FarBoardService, useValue: far }] });
   const f = TestBed.createComponent(TicketPageComponent);
   f.componentRef.setInput('workspaceId', 'w1');
   f.componentRef.setInput('ticketId', id);
@@ -101,5 +106,54 @@ describe('TicketPageComponent', () => {
   it('says so when the ticket is not on the board', async () => {
     const { el } = await setup([ticket(1, 'backlog')], 42);
     expect(el.textContent).toContain('T-42 is no longer on the board');
+  });
+});
+
+describe('TicketPageComponent of a linked remote that is away', () => {
+  const twin = (offline: boolean): FarTwin => ({ ws: 'w1', home: 'home', name: 'devbox', offline });
+  const held = { ...ticket(42, 'backlog'), title: 'Snooze a toast', description: 'For an hour', plan: [] };
+  const board: BoardDto = { isGit: true, columns: [], tickets: [held], running: 0, maxConcurrent: 1 };
+  const settle = async (f: any) => {
+    f.detectChanges();
+    await new Promise((r) => setTimeout(r));
+    f.detectChanges();
+  };
+
+  it('shows the held ticket to read, asks the remote nothing, and can be closed', async () => {
+    const { el, f, api } = await setup([], 42, farOf(twin(true), board));
+    expect(el.querySelector('[role="status"]')!.textContent!.trim()).toBe('Can’t reach devbox. You can read this ticket until it is back.');
+    expect(el.querySelector<HTMLTextAreaElement>('textarea[aria-label="Title"]')!.value).toBe('Snooze a toast');
+    expect(el.querySelector<HTMLTextAreaElement>('textarea[aria-label="Detail"]')!.value).toBe('For an hour');
+    expect(el.querySelector('hmx-ticket-fields')!.closest('[inert]')).not.toBeNull();
+    expect(api.boardState).not.toHaveBeenCalled();
+    expect(api.ticketDetail).not.toHaveBeenCalled();
+    let closed = 0;
+    f.componentInstance.closed.subscribe(() => closed++);
+    el.querySelector<HTMLButtonElement>('button[aria-label="Close ticket"]')!.click();
+    expect(closed).toBe(1);
+  });
+
+  it('a ticket that was never loaded shows only the line', async () => {
+    const { el } = await setup([], 7, farOf(twin(true), board));
+    expect(el.querySelector('[role="status"]')).not.toBeNull();
+    expect(el.querySelector('hmx-ticket-fields')).toBeNull();
+    expect(el.textContent).not.toContain('no longer on the board');
+  });
+
+  it('brings the normal page back with the unsaved words', async () => {
+    const far = farOf(twin(false), board);
+    const { el, f, api } = await setup([held], 42, far, { ticketUpdate: vi.fn(async () => Promise.reject(new Error('offline'))) });
+    const title = () => el.querySelector<HTMLTextAreaElement>('textarea[aria-label="Title"]')!;
+    title().value = 'Snooze every toast';
+    title().dispatchEvent(new Event('input'));
+    far.twin.set(twin(true));
+    await settle(f);
+    expect(el.querySelector('hmx-backlog-page')).toBeNull();
+    const loads = api.boardState.mock.calls.length;
+    far.twin.set(twin(false));
+    await settle(f);
+    expect(el.querySelector('hmx-backlog-page')).not.toBeNull();
+    expect(title().value).toBe('Snooze every toast');
+    expect(api.boardState.mock.calls.length).toBeGreaterThanOrEqual(loads);
   });
 });
