@@ -20,6 +20,7 @@ Stage 1 of `docs/superpowers/specs/2026-12-30-linked-terminal-design.md`.
 8. A narrow window, dark and light, with a Claude chat and a Claude Code tab.
 9. A linked terminal on a remote, and one on a remote that has an older hmux (no "Link to agent…").
 10. Open the data in the previous version (QA build of `master`): tabs and splits load.
+11. Drag a terminal beside a Claude chat: it is linked, in Drive. Unlink it and move it inside the split: it stays unlinked.
 
 ## Automatic checks
 

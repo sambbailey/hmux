@@ -1,6 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { topLevel } from '../acp-subagents';
-import { AgentDto, HmuxApi, TermUse } from '../api.service';
+import { AgentDto, GroupDto, HmuxApi, TermUse } from '../api.service';
 import { groupOf, leaves } from '../group-layout';
 import { isClaudeTab } from '../harness';
 import { Toasts } from '../toasts.service';
@@ -53,6 +53,37 @@ export class TermLinks {
     const near = new Set(group ? leaves(group.tree) : []);
     const all = topLevel(ws.agents).filter((a) => a.kind !== 'shell' && (a.kind !== 'acp' || isClaudeTab(a)));
     return all.map((agent) => ({ agent, beside: near.has(agent.id) })).sort((a, b) => Number(b.beside) - Number(a.beside));
+  }
+
+  /**
+   * The links a drop makes: a terminal that came into a split with an agent goes to that agent.
+   * `before` and `after` are the workspace's groups. A terminal that is linked keeps its agent, and
+   * moving tabs around inside one split links nothing, so an unlinked terminal stays unlinked.
+   * With several agents it is the one dropped on; else none, as hmux can't tell which is meant.
+   */
+  dropped(dragId: string, targetId: string, before: GroupDto[], after: GroupDto[]): { terminal: AgentDto; agentId: string } | null {
+    const members = (groups: GroupDto[]) => {
+      const g = groupOf(groups, dragId);
+      return g ? leaves(g.tree) : [];
+    };
+    const now = members(after);
+    const was = members(before);
+    const agents = this.workspaces.workspaceOf(dragId)?.agents ?? [];
+    const terminal = [dragId, targetId].map((id) => agents.find((a) => a.id === id)).find((a) => !!a && isPlainTerminal(a));
+    if (!terminal || terminal.link || !now.includes(terminal.id)) return null;
+    const can = new Set(this.targets(terminal).map((t) => t.agent.id));
+    const other = terminal.id === dragId ? targetId : dragId;
+    const near = now.filter((id) => can.has(id));
+    const agentId = near.includes(other) ? other : terminal.id === dragId && near.length === 1 ? near[0] : null;
+    if (!agentId || (was.includes(terminal.id) && was.includes(agentId))) return null;
+    return { terminal, agentId };
+  }
+
+  /** Link a terminal that was dropped beside an agent, where its machine and the switch allow it. */
+  async linkDropped(terminal: AgentDto, agentId: string): Promise<void> {
+    if (!this.allowed(terminal)) return;
+    if (!this.offers(terminal)) await this.ask(terminal);
+    if (this.offers(terminal)) await this.run((api) => api.linkTerminal(terminal.id, agentId));
   }
 
   /** Follow the runtime's list; returns how to stop. */

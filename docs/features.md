@@ -69,7 +69,7 @@ A feature listed here is in the code. That does not mean it has been checked in 
 - Terminal tabs run in tmux. hmux keeps 10,000 lines of scrollback and handles scrolling and selection itself.
 - Find in the terminal (`⌘F`).
 - **Saved commands:** from `.hmux/commands.json`, `.zed/tasks.json` and `.vscode/tasks.json`. Run them from `⌘K` in named tabs, with an alert when one ends.
-- **Saved servers:** hmux keeps an SSH connection to each server you save, so a terminal there opens at the prompt. Open one from the arrow beside Terminals or `⌘K`. Nothing is installed on the server; keys, ports and jump hosts come from your SSH config.
+- **Saved servers:** hmux keeps an SSH connection to each server you save, so a terminal there opens at the prompt. Open one from the arrow beside Terminals or `⌘K`. Your remotes' machines are offered in Settings › Servers too. Nothing is installed on the server; keys, ports and jump hosts come from your SSH config.
 - **`hmux` command line**, inside any hmux tab:
   - `hmux term new | ls | read | send | close` opens, reads and types into terminal tabs.
   - `hmux full-run -- <command>` queues full test runs, one at a time unless the [machine's settings](machine-settings.md) allow more.
@@ -187,6 +187,7 @@ Needs Xcode.
 ## Linked terminals
 
 - Link a plain terminal to a Claude tab from its ⋯ menu. Claude sees what is on it and can type, press keys and wait for a command to end. Works for a local shell, an SSH session and full-screen programs.
+- Drag a terminal into a split with a Claude tab, or the tab onto the terminal, and it is linked by itself.
 - Drive: Claude types. Guide: you type and Claude watches.
 - Take over stops Claude until you hand back; typing in the terminal takes over too.
 - When it asks for a password, only you can type it. Claude goes on afterwards.
