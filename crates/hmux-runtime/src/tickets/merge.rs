@@ -299,14 +299,16 @@ impl TicketEngine {
             // new catch-up merge); `WhenBaseMoved` asks on every pass.
             let rerun = has_checks
                 && match cfg.rerun_checks_before_merge {
-                    RerunChecks::Never => false,
+                    // Unless nothing ever passed on it: the review can pass first.
+                    RerunChecks::Never => self.with_db(|db| db.checked_sha(run.id))?.is_none(),
                     RerunChecks::Always => merged_now || attempt == 0,
                     RerunChecks::WhenBaseMoved => {
                         self.needs_recheck(project, &run, &repo, &base, &tip, &mut noted)?
                     }
                 };
             if rerun {
-                let Some((passed, tail, _shown)) = self.check_once(project, &run, &cfg)? else {
+                let Some((passed, tail, _shown)) = self.check_once(project, &run, &cfg, None)?
+                else {
                     return Ok(());
                 };
                 if !passed {
@@ -321,7 +323,9 @@ impl TicketEngine {
                         tail
                     };
                     let failed = Input::ChecksFailed { output_tail };
-                    return self.apply_checked(project, id, run.id, failed).map(|_| ());
+                    return self
+                        .apply_checked(project, id, run.id, failed, None)
+                        .map(|_| ());
                 }
                 // Stopped or reset while the command ran: the ticket no longer
                 // wants this merge, and a reset deleted this worker's branch.
@@ -556,13 +560,14 @@ impl TicketEngine {
         // Held until the result is applied, so the screen shows no gap.
         let mut _shown = None;
         if !cfg.check_command.trim().is_empty() {
-            let Some((passed, output_tail, shown)) = self.check_once(project, run, cfg)? else {
+            let Some((passed, output_tail, shown)) = self.check_once(project, run, cfg, None)?
+            else {
                 return Ok(());
             };
             _shown = Some(shown);
             if !passed {
                 let failed = Input::ChecksFailed { output_tail };
-                self.apply_checked(project, id, run.id, failed)?;
+                self.apply_checked(project, id, run.id, failed, None)?;
                 return Ok(());
             }
         }
@@ -571,7 +576,7 @@ impl TicketEngine {
             "{} changed after it was submitted, so nothing was merged; look at the changes again, then approve",
             run.branch
         );
-        self.apply_checked(project, id, run.id, Input::BranchChanged { error })?;
+        self.apply_checked(project, id, run.id, Input::BranchChanged { error }, None)?;
         Ok(())
     }
 

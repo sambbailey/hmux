@@ -333,6 +333,8 @@ pub enum Effect {
     /// (BoardConfig template field name, extra: notes / output)
     Prompt(String, Option<String>),
     RunChecks,
+    /// Cancel the ticket's checks, waiting or running (no-op without any).
+    StopChecks,
     Merge,
     /// Start the read-only reviewer tab for the ticket in Review.
     StartReviewer,

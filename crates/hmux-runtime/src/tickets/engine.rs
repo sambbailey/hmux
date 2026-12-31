@@ -100,6 +100,9 @@ pub(super) struct Inner {
     pub(super) plan_open: Mutex<()>,
     /// The checks now waiting for their turn or running.
     pub(super) live_checks: Mutex<live_checks::Registry>,
+    /// The number of each ticket's current checks: every start and stop takes
+    /// a new one, and a check with an older number is cancelled.
+    pub(super) check_turns: Mutex<HashMap<(String, u32), u64>>,
     /// What each ticket's planner last read of its text, so it never writes
     /// over words of the owner's it has not seen. Lost on restart: the planner
     /// is then shown the text again before its next edit.
@@ -248,6 +251,7 @@ impl TicketEngine {
                 plan_open: Mutex::new(()),
                 live_checks: Default::default(),
                 plan_seen: Mutex::new(HashMap::new()),
+                check_turns: Mutex::default(),
                 resetting: Mutex::new(HashSet::new()),
                 proofs: Mutex::default(),
                 rsched: Mutex::new(()),
@@ -639,17 +643,30 @@ impl TicketEngine {
         t
     }
 
+    pub(super) fn next_check_turn(&self, project: &str, id: u32) -> u64 {
+        let mut turns = lock(&self.inner.check_turns);
+        let turn = turns.entry((project.to_string(), id)).or_default();
+        *turn += 1;
+        *turn
+    }
+
+    pub(super) fn check_turn_is(&self, project: &str, id: u32, turn: u64) -> bool {
+        lock(&self.inner.check_turns).get(&(project.to_string(), id)) == Some(&turn)
+    }
+
     /// [`Self::apply`] for the result of `run`'s checks, or what follows from a
     /// pre-merge check: dropped when the run is no longer the ticket's live one
-    /// at its checks (stopped, or reset and started again while the command ran).
+    /// at its checks (stopped, or reset and started again while the command ran),
+    /// or when `turn` is no longer the number of the ticket's checks.
     pub(super) fn apply_checked(
         &self,
         project: &str,
         id: u32,
         run: i64,
         input: Input,
+        turn: Option<u64>,
     ) -> Result<Ticket> {
-        let t = self.apply_step(project, id, input, Some(run));
+        let t = self.apply_step(project, id, input, Some((run, turn)));
         self.wake_waiters();
         t
     }
@@ -666,7 +683,7 @@ impl TicketEngine {
         project: &str,
         id: u32,
         input: Input,
-        checked_run: Option<i64>,
+        checked: Option<(i64, Option<u64>)>,
     ) -> Result<Ticket> {
         // The three ways a ticket comes back from Review by taking a slot. The
         // count and the move share the scheduler lock, let go before effects.
@@ -704,7 +721,10 @@ impl TicketEngine {
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             let run = db.active_run(project, id)?;
             // Looked at under the same lock as the change.
-            if checked_run.is_some_and(|r| !is_at_checks(&prev, run.as_ref(), r)) {
+            if checked.is_some_and(|(r, turn)| {
+                !is_at_checks(&prev, run.as_ref(), r)
+                    || turn.is_some_and(|n| !self.check_turn_is(project, id, n))
+            }) {
                 return Ok(prev);
             }
             let mut cfg = match run.as_ref().and_then(snapshot) {

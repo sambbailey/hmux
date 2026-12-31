@@ -11,7 +11,7 @@ use super::*;
 use crate::acp_runtime::TicketTools;
 use crate::tickets::fake_host::{FakeHost, HostCall};
 use crate::tickets::host::EditSession;
-use crate::tickets::machine::Input;
+use crate::tickets::machine::{Effect, Input};
 use crate::tickets::{config, git};
 use crate::tickets::{CreatedBy, NewTicket, TicketKind, TicketState};
 
@@ -6406,6 +6406,91 @@ fn an_unchecked_catch_up_is_rechecked() {
     };
     e.eng.with_db(|db| db.clear_checked_sha(run)).unwrap();
     move_base(&e);
+    approve_to_done(&e);
+    assert_eq!(check_count(&e, run), 2);
+}
+
+// ---- cancelling checks ----
+
+fn stop_checks(e: &Env, id: u32) {
+    let t = state(e, id);
+    let run = e.eng.detail(P, id).unwrap().run;
+    e.eng
+        .exec(P, &t, run.as_ref(), vec![Effect::StopChecks])
+        .unwrap();
+}
+
+/// T-1 running its gated check and T-2 waiting behind it.
+fn two_at_checks(command: &str) -> Option<Env> {
+    let e = running(json!({"check_command": command}), 2)?;
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("running", || is(&e, 1, ChecksState::Running));
+    e.eng.input(P, 2, submit()).unwrap();
+    wait_until("waiting", || is(&e, 2, ChecksState::Waiting));
+    Some(e)
+}
+
+fn run_of(e: &Env, id: u32) -> i64 {
+    e.eng.detail(P, id).unwrap().run.unwrap().id
+}
+
+fn checked_of(e: &Env, run: i64) -> Option<String> {
+    e.eng.with_db(|db| db.checked_sha(run)).unwrap()
+}
+
+#[test]
+fn stopping_checks_frees_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (command, release) = gated_check(dir.path());
+    let Some(e) = two_at_checks(&command) else {
+        return;
+    };
+    stop_checks(&e, 1);
+    wait_until("second runs", || is(&e, 2, ChecksState::Running));
+    wait_until("first gone", || checks(&e, 1).is_none());
+    let run = run_of(&e, 1);
+    assert_eq!(check_count(&e, run), 0);
+    assert_eq!(checked_of(&e, run), None);
+    release("0");
+    e.eng.idle();
+}
+
+#[test]
+fn stopping_a_waiting_check_leaves_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (command, release) = gated_check(dir.path());
+    let Some(e) = two_at_checks(&command) else {
+        return;
+    };
+    stop_checks(&e, 2);
+    wait_until("second left", || checks(&e, 2).is_none());
+    assert!(is(&e, 1, ChecksState::Running));
+    release("0");
+    e.eng.idle();
+}
+
+#[test]
+fn a_new_submit_forgets_the_last_checked_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (command, release) = gated_check(dir.path());
+    let Some(e) = running(json!({"check_command": command}), 1) else {
+        return;
+    };
+    let run = run_of(&e, 1);
+    e.eng.with_db(|db| db.set_checked_sha(run, "old")).unwrap();
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("running", || is(&e, 1, ChecksState::Running));
+    assert_eq!(checked_of(&e, run), None);
+    release("0");
+    e.eng.idle();
+}
+
+#[test]
+fn never_still_checks_a_commit_nothing_checked() {
+    let Some((e, run)) = recheck_board(None, "never") else {
+        return;
+    };
+    e.eng.with_db(|db| db.clear_checked_sha(run)).unwrap();
     approve_to_done(&e);
     assert_eq!(check_count(&e, run), 2);
 }
