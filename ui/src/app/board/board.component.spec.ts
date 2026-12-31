@@ -884,7 +884,7 @@ describe('BoardComponent of a linked pair', () => {
     at('w1:12').click();
     at('r1:12').click();
     expect(opened).toEqual([{ workspaceId: 'w1', id: 12 }, { workspaceId: 'r1', id: 12 }]);
-    expect(el.querySelector('.machine-seg')).toBeNull();
+    expect(el.querySelector(".head .hmx-seg:not(.view-seg)")).toBeNull();
   });
 
   it('counts both in the header, only this Mac while the remote is away', async () => {
