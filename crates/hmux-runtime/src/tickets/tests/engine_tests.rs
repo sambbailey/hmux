@@ -7030,3 +7030,100 @@ fn an_old_snapshot_has_no_send_back_trigger() {
             .advisor_escalate_on_send_back
     );
 }
+
+// ---- T-82: the board's own work keeps the computer awake ----
+
+#[test]
+fn a_check_waiting_or_running_is_board_work() {
+    let Some(e) = running(json!({"check_command": "true"}), 1) else {
+        return;
+    };
+    assert!(!e.eng.at_work(), "started and idle");
+    let slot = crate::tickets::checks::slot("a test", || true);
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("queued", || e.eng.checks_queued(P, 1));
+    assert!(e.eng.at_work(), "waiting its turn");
+    e.host.set_now(e.host.now_ms() + 8 * 60 * 60 * 1000);
+    assert!(!e.eng.at_work(), "waited 8 hours");
+    drop(slot);
+    e.eng.idle();
+    assert!(!e.eng.at_work());
+
+    let Some(e) = running(json!({"check_command": "sleep 1"}), 1) else {
+        return;
+    };
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("running", || is(&e, 1, ChecksState::Running));
+    assert!(e.eng.at_work(), "running");
+    e.eng.idle();
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn a_ticket_being_set_up_is_board_work() {
+    let Some(e) = env(json!({"setup_command": "sleep 1"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    assert!(e.eng.at_work(), "setting up");
+    assert!(
+        !e.host
+            .calls()
+            .iter()
+            .any(|c| matches!(c, HostCall::CreateTab { .. })),
+        "no agent yet"
+    );
+    e.eng.idle();
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn a_merge_is_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    let repo = crate::tickets::merge::repo_lock(&e.eng.repo_of(P).unwrap());
+    let held = repo.lock().unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_until("merging", || {
+        state(&e, 1).sub_status.as_deref() == Some(machine::SUB_MERGING)
+    });
+    assert!(e.eng.at_work(), "merging");
+    drop(held);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn waiting_for_the_owner_is_not_board_work() {
+    let Some(e) = running(json!({}), 2) else {
+        return;
+    };
+    to_review(&e, 1, "b.txt", "b\n");
+    assert!(!e.eng.at_work(), "in review, awaiting approval");
+    let t = e
+        .eng
+        .input(
+            P,
+            2,
+            Input::Ask {
+                question: "q".into(),
+                detail: None,
+                file: None,
+                approval: false,
+                level: None,
+                must_ask_reason: None,
+                options: vec![],
+            },
+        )
+        .unwrap();
+    assert_eq!(t.state, TicketState::Blocked);
+    e.eng.idle();
+    assert!(!e.eng.at_work(), "blocked by a question");
+    e.eng.create(P, nt("proposed", true)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 3).state, TicketState::Backlog);
+    assert!(!e.eng.at_work(), "a proposed ticket");
+}

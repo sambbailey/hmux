@@ -1,4 +1,5 @@
-//! Whether local agents need the computer to stay awake
+//! Whether local agents or this machine's ticket board need the computer to
+//! stay awake
 //! (see `docs/superpowers/specs/2026-12-27-mac-sleep-prevention-design.md`).
 //! [`hold`] asks every [`TICK`] and holds off idle sleep meanwhile.
 
@@ -17,7 +18,9 @@ use crate::{subagents_runtime, teams_runtime};
 /// How often to look.
 pub const TICK: Duration = Duration::from_secs(5);
 /// A usage-limit wait longer than this lets the computer sleep.
-const MAX_LIMIT_WAIT_MS: u64 = 5 * 60 * 60 * 1000;
+pub(crate) const MAX_LIMIT_WAIT_MS: u64 = 5 * 60 * 60 * 1000;
+/// A ticket's check waiting for its turn counts this long.
+pub(crate) const MAX_TURN_WAIT_MS: u64 = 8 * 60 * 60 * 1000;
 /// A background command counts this long: a forgotten dev server must not
 /// keep the computer awake for good.
 const MAX_BG_MS: u64 = 2 * 60 * 60 * 1000;
@@ -114,8 +117,9 @@ fn question_waits<H: Host>(host: &H, now_ms: u64) -> bool {
     waits(&asked, now_ms)
 }
 
-/// Whether to keep the computer awake now, by the setting, the agents' work and
-/// the questions open.
+/// Whether to keep the computer awake now, by the setting, the agents' work,
+/// the work of this machine's ticket board (every workspace's; a remote's
+/// board runs in the remote's own engine) and the questions open.
 pub fn wanted<H: Host>(host: &H, gate: &mut Gate, now_ms: u64) -> bool {
     let state = host.state();
     let (on, always) = {
@@ -123,7 +127,9 @@ pub fn wanted<H: Host>(host: &H, gate: &mut Gate, now_ms: u64) -> bool {
         (s.keep_awake, s.keep_awake_always)
     };
     decide(on, always, gate, now_ms, || {
-        any_working(state, now_ms) || question_waits(host, now_ms)
+        any_working(state, now_ms)
+            || host.ticket_engine().is_some_and(|e| e.at_work())
+            || question_waits(host, now_ms)
     })
 }
 

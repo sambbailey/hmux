@@ -2,6 +2,7 @@
 //! Types live here; storage is in `db`.
 
 pub mod autoplan;
+pub mod awake;
 pub mod board_tools;
 pub mod checks;
 pub mod combine;
