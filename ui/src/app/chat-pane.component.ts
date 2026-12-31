@@ -177,13 +177,13 @@ function cannotRun(type: AcpTabState['type']): boolean {
       }
       <hmx-rule-suggestions [agentId]="agent().id" />
       @if (planAsk(); as c) {
-        <hmx-question-card [card]="c" [from]="who()" [mustAsk]="ticketAsk()?.mustAsk ?? null" [needsAnswer]="true" [busy]="askBusy()" [error]="askError()" (answer)="answerPlan($event)" (skip)="answerPlan(null)" />
+        <hmx-question-card [card]="c" [from]="who()" [mustAsk]="ticketAsk()?.mustAsk ?? null" [needsAnswer]="true" [busy]="askBusy()" [error]="askError()" [mock]="mock()" (answer)="answerPlan($event)" (skip)="answerPlan(null)" (openMock)="openMock.emit()" />
       } @else if (ticketAsk(); as a) {
         <hmx-needs-you class="ticket-ask" [question]="a.question" [mustAsk]="a.mustAsk ?? null" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [options]="a.options ?? []" [source]="a" [busy]="askBusy()" [error]="askError()"
           (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
       }
       @if (question(); as qc) {
-        <hmx-question-card [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
+        <hmx-question-card [card]="qc" [mock]="mock()" (openMock)="openMock.emit()" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
       }
       @if (handoff() === 'review') {
         <div class="handoff" role="group" aria-label="Handoff brief">
@@ -405,6 +405,10 @@ export class ChatPaneComponent implements OnInit, Findable {
   readonly placeholder = input<string | null>(null);
   /** Hide the conversation; everything from the box down stays, with its text and caret. */
   readonly boxOnly = input(false);
+  /** The ticket this chat plans has a saved mock: its question cards offer Open mock. */
+  readonly mock = input(false);
+  /** Open mock was pressed on a question card; the question stays open. */
+  readonly openMock = output<void>();
   /** The owner has scrolled away from the end of the conversation. */
   readonly scrolledUp = output<boolean>();
   /** A message or an answer is about to go to Claude. */
