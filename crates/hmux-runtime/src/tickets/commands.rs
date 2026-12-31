@@ -2169,11 +2169,12 @@ pub struct BoardConfirmDto {
     pub ticket_id: u32,
     pub ticket_label: String,
     pub ticket_title: String,
-    /// `start`, `resume`, `move`, `send_back`, `reset` or `delete`.
+    /// `start`, `resume`, `move`, `send_back`, `approve`, `reset` or `delete`;
+    /// for a schedule (`ticket_id` 0) `create`, `update`, `run` or `delete`.
     pub action: String,
     /// Move only: the target state (`backlog`, `in_progress`, `review`).
     pub to: Option<String>,
-    /// Send back: the notes; resume: the note, if any.
+    /// Send back: the notes; resume: the note, if any; a schedule: what changes.
     pub notes: Option<String>,
     pub expires_ms: u64,
 }
@@ -2183,6 +2184,7 @@ pub fn confirm_dto(r: &ConfirmRequest) -> BoardConfirmDto {
         ConfirmAction::Move { to } => (Some(to.as_str().to_string()), None),
         ConfirmAction::SendBack { notes } => (None, Some(notes.clone())),
         ConfirmAction::Resume { note } => (None, note.clone()),
+        ConfirmAction::Schedule { detail, .. } => (None, Some(detail.clone())),
         _ => (None, None),
     };
     BoardConfirmDto {

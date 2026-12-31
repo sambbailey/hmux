@@ -9,6 +9,10 @@ const VERB: Record<BoardConfirmDto['action'], string> = {
   approve: 'approve and merge',
   reset: 'reset',
   delete: 'delete',
+  // Schedules only.
+  create: 'add',
+  update: 'change',
+  run: 'run',
 };
 
 const COLUMN: Partial<Record<TicketState, string>> = { backlog: 'Backlog', in_progress: 'In Progress', review: 'Review' };
@@ -29,12 +33,15 @@ const COLUMN: Partial<Record<TicketState, string>> = { backlog: 'Backlog', in_pr
         <span class="q-status">Waiting for you</span>
       </div>
       <div class="q-body">
-        <div class="q-msg">
-          <span class="t-id">{{ label() }}</span> · {{ confirm().ticketTitle }}
-          @if (target(); as to) {
-            <span class="to">to {{ to }}</span>
-          }
-        </div>
+        <!-- A schedule has no title of its own: the head names it. -->
+        @if (confirm().ticketTitle) {
+          <div class="q-msg">
+            <span class="t-id">{{ label() }}</span> · {{ confirm().ticketTitle }}
+            @if (target(); as to) {
+              <span class="to">to {{ to }}</span>
+            }
+          </div>
+        }
         @if (confirm().notes; as notes) {
           <blockquote class="notes">{{ notes }}</blockquote>
         }
