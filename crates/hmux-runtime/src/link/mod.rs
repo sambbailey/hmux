@@ -16,6 +16,7 @@ use crate::host::Host;
 use crate::tickets::config::{self, BoardConfig};
 use crate::tickets::git as tgit;
 
+pub mod board;
 pub mod bring;
 pub mod fix;
 pub mod git;
@@ -23,6 +24,8 @@ pub mod identity;
 pub mod remote_side;
 pub mod state;
 
+#[cfg(test)]
+mod board_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]

@@ -37,6 +37,7 @@ import { AgentAskService } from './board/agent-ask.service';
 import { NeedsYouComponent } from './board/needs-you.component';
 import { WorkspaceStore } from './workspace-store';
 import { limitWaitMs } from './status';
+import { LinkedService } from './linked.service';
 import { baseName } from './at-mention';
 import { MentionTextComponent } from './mention.component';
 import { agentLinks, editableMentions, mentionedImages, plainMentions, restoreMentions, sendable, shownPrompt, unlinked } from './mentions';
@@ -114,10 +115,10 @@ function cannotRun(type: AcpTabState['type']): boolean {
           </div>
         }
       } @else {
-        <hmx-transcript-blocks [items]="items()" [agents]="mates()" [running]="busy()" [bg]="bgList()" [now]="bgTasks.now()" (bgOpen)="openBg($event)" (bgStop)="stopBg($event)" />
+        <hmx-transcript-blocks [items]="items()" [agents]="named()" [running]="busy()" [bg]="bgList()" [now]="bgTasks.now()" (bgOpen)="openBg($event)" (bgStop)="stopBg($event)" />
       }
       @for (p of pending(); track $index) {
-        <div class="pending mono" aria-label="Sending"><hmx-mention-text [text]="p.text" [among]="mates()" />{{ p.attached }}</div>
+        <div class="pending mono" aria-label="Sending"><hmx-mention-text [text]="p.text" [among]="named()" />{{ p.attached }}</div>
       }
       @if (permission(); as p) {
         <div class="permission" role="group" aria-label="Permission request">
@@ -234,7 +235,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
                       <textarea #qField class="q-field" rows="1" aria-label="Edit queued message" [value]="editText()" [style.height.px]="editHeight()"
                         (input)="onEditInput($any($event.target))" (keydown)="onEditKey($event)" (blur)="saveEdit()"></textarea>
                     } @else {
-                    <span class="q-text" [title]="queuedText(m)">{{ queuedText(m) }}</span>
+                    <span class="q-text" [title]="queuedText(m)"><hmx-mention-text [text]="queuedLinks(m)" [among]="named()" /></span>
                     @if (m.why) {
                       <span class="q-why" [title]="m.why">{{ m.why }}</span>
                     }
@@ -361,7 +362,7 @@ function cannotRun(type: AcpTabState['type']): boolean {
       flex: 1; min-width: 0; min-height: 0; max-height: 160px; margin: 0; padding: 0; border: 0; outline: 0; resize: none; overflow: hidden; background: transparent;
       color: var(--text); font: inherit; line-height: calc(20px * var(--text-scale, 1));
     }
-    .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .q-text { flex: 1; min-width: 0; line-height: calc(20px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .q-item:hover .q-text { color: var(--text-2); }
     /* Actions show on hover or keyboard focus only. */
     .q-actions { flex: none; display: inline-flex; align-items: center; gap: 2px; opacity: 0; transition: opacity 120ms var(--ease); }
@@ -437,6 +438,11 @@ export class ChatPaneComponent implements OnInit, Findable {
   protected readonly bgList = computed(() => this.bgTasks.tasks(this.agent().id));
   /** The workspace's agents: messages between them show their icons. */
   protected readonly mates = computed(() => this.store.workspaceOf(this.agent().id)?.agents ?? []);
+  /** Those and the linked machine's, as messages name them. */
+  protected readonly named = computed(() => {
+    const ws = this.store.workspaceOf(this.agent().id);
+    return ws ? this.linked.known(ws.id) : [];
+  });
   protected readonly items = computed(() => {
     const blocks = this.blocks();
     // The first prompt of an embedded chat is hmux's brief, not the owner's words.
@@ -523,6 +529,7 @@ export class ChatPaneComponent implements OnInit, Findable {
     return !this.beneath() && this.active() && !this.board.visible();
   });
   private readonly store = inject(WorkspaceStore);
+  private readonly linked = inject(LinkedService);
   private readonly footer = viewChild(ChatFooterComponent);
   /** Why a Local tab's last message wasn't sent, when there is something to do about it. */
   private readonly localStop = signal<(Notice & { kind: 'no-ollama' | 'ollama' | 'model' }) | null>(null);
@@ -943,7 +950,11 @@ export class ChatPaneComponent implements OnInit, Findable {
         throw e;
       }),
     );
-    await this.api.acpPrompt(to, sent.text, this.withImages(files, sent.images), sent.mentions);
+    const images = this.withImages(files, sent.images);
+    const away = this.linked.onTwin(this.store.workspaceOf(to)?.id ?? '', sent.mentions);
+    if (!away.length) return this.api.acpPrompt(to, sent.text, images, sent.mentions);
+    const here = sent.mentions.filter((id) => !away.some((a) => a.id === id));
+    await this.api.acpPrompt(to, sent.text, images, here, away);
   }
 
   /** A mentioned picture goes along with the attached files. */
@@ -1190,8 +1201,13 @@ export class ChatPaneComponent implements OnInit, Findable {
   }
 
   protected queuedText(m: AcpQueued): string {
+    return plainMentions(this.queuedLinks(m));
+  }
+
+  /** The same with its mentions still links, for their chips. */
+  protected queuedLinks(m: AcpQueued): string {
     const mentions = unlinked(m.text, m.files).map((f) => `@${this.baseName(f)}`).join(' ');
-    const text = plainMentions(m.text.replace(/<\/?hmux-note>/g, '').trim());
+    const text = m.text.replace(/<\/?hmux-note>/g, '').trim();
     const said = agentNote(text);
     return [said ? `${said.name}: ${said.text}` : text, mentions].filter(Boolean).join(' ');
   }

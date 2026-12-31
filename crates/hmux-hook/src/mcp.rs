@@ -417,14 +417,18 @@ fn ask_agent_tool(chat: bool) -> Value {
             "The mentioned agent's name or id.",
         )
     };
-    json!({
+    let mut tool = json!({
         "name": "ask_agent",
         "description": description,
         "inputSchema": {"type": "object", "properties": {
             "agent": {"type": "string", "description": agent},
             "text": {"type": "string", "description": "The question or task, complete on its own."}
         }, "required": ["agent", "text"]}
-    })
+    });
+    if chat {
+        tool["inputSchema"]["properties"]["machine"] = json!({"type": "string", "description": "In a linked workspace, the other machine's name, to message an agent there: one the user mentioned, or by its board's own setting the agent building a ticket of that board. Leave out for this machine."});
+    }
+    tool
 }
 
 fn reply_agent_tool() -> Value {
@@ -568,7 +572,7 @@ fn board_tool(name: &str, description: String, props: Value, required: &[&str]) 
 /// There is no approve: only the user approves and merges.
 fn board_tools() -> Vec<Value> {
     let asks = |d: &str| format!("{d}{ASKS}");
-    vec![
+    let mut tools = vec![
         board_tool("board_list", "List every ticket on this project's board, by column, with its state and progress.".into(), json!({}), &[]),
         board_tool(
             "board_get",
@@ -618,8 +622,20 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_answer",
-            "Answer the open question of a ticket whose agent is blocked asking one.".into(),
+            "Answer the open question of a ticket: one its building agent is blocked on, or one its planner asks in Backlog (board_get shows it). When there are several, write each question on its own line with its answer below. Pass on what the user said, or what they already settled; if they told you to manage the board, answer yourself, except questions about money, publishing, security, secrets, data loss or interrupting them, which are theirs.".into(),
             json!({"id": id_prop(), "text": {"type": "string", "description": "The answer."}}),
+            &["id", "text"],
+        ),
+        board_tool(
+            "board_approve_plan",
+            "Approve the finished plan of a Backlog ticket for the user, so that it starts by the board's order. Only when the user told you in this chat to approve it, or to manage the board. Read the plan with board_get first.".into(),
+            json!({"id": id_prop()}),
+            &["id"],
+        ),
+        board_tool(
+            "board_message",
+            "Send a message to the agent building a ticket. Only when the user asks for it, or to pass on what they told you. Works when the board's setting lets chats message ticket agents.".into(),
+            json!({"id": id_prop(), "text": {"type": "string", "description": "The message."}}),
             &["id", "text"],
         ),
         board_tool("board_start", asks("Start a Backlog ticket: an agent begins work on it. A ticket an agent made cannot be started before its plan is approved."), json!({"id": id_prop()}), &["id"]),
@@ -644,7 +660,11 @@ fn board_tools() -> Vec<Value> {
         board_tool("board_approve", asks("Approve a ticket in Review and merge it into base."), json!({"id": id_prop()}), &["id"]),
         board_tool("board_reset", asks("Reset a ticket to Backlog, discarding its branch and work."), json!({"id": id_prop()}), &["id"]),
         board_tool("board_delete", asks("Delete a ticket for good."), json!({"id": id_prop()}), &["id"]),
-    ]
+    ];
+    for t in &mut tools {
+        t["inputSchema"]["properties"]["machine"] = json!({"type": "string", "description": "In a linked workspace, the other machine's name: the call then goes to its board, which has its own ticket numbers. Leave out for this machine."});
+    }
+    tools
 }
 
 /// Suggest a rule about the user (feature `rules`).
@@ -929,7 +949,7 @@ fn reply_of(data: Option<&Value>) -> Reply {
 
 /// Sent when a chat with the board tools connects. Some clients show only tool
 /// names until a tool is looked up, so what the board can do must be said here.
-const BOARD_INSTRUCTIONS: &str = "This workspace has a ticket board. If work has to wait for a ticket, offer to create a ticket that starts after it (board_create with after: \"T-3\"), or set after on an existing Backlog ticket with board_update. It then starts by itself when the board starts tickets automatically. Never tell the user to come back and say when. A ticket can wait for one ticket, not for a branch.";
+const BOARD_INSTRUCTIONS: &str = "This workspace has a ticket board. If work has to wait for a ticket, offer to create a ticket that starts after it (board_create with after: \"T-3\"), or set after on an existing Backlog ticket with board_update. It then starts by itself when the board starts tickets automatically. Never tell the user to come back and say when. A ticket can wait for one ticket, not for a branch. A workspace linked to another machine has a board there too: board_list names it, and every board tool takes machine to use it.";
 
 /// The `initialize` result for a tab offered `tools`.
 fn hello(protocol: &str, tools: &Value) -> Value {
@@ -1665,7 +1685,7 @@ mod tests {
         assert_eq!(pass["inputSchema"]["required"], json!(["summary"]));
     }
 
-    const BOARD: [&str; 14] = [
+    const BOARD: [&str; 16] = [
         "board_list",
         "board_get",
         "board_changes",
@@ -1673,6 +1693,8 @@ mod tests {
         "board_update",
         "board_reorder",
         "board_answer",
+        "board_approve_plan",
+        "board_message",
         "board_start",
         "board_resume",
         "board_move",
