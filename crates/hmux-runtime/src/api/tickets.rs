@@ -176,6 +176,20 @@ pub fn ticket_plan_approve<H: Host>(host: &H, a: TicketArgs) -> Result<Option<St
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TicketPickModelArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub tier: crate::tickets::ModelTier,
+}
+
+/// The owner's pick of the model a ticket starts on.
+pub fn ticket_pick_model<H: Host>(host: &H, a: TicketPickModelArgs) -> Result<(), String> {
+    crate::tickets::plan::ticket_pick_model(engine(host)?, &a.workspace_id, a.id, a.tier)
+        .map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TicketPlanUndoArgs {
     pub workspace_id: String,
     pub id: u32,

@@ -5,7 +5,7 @@ import { BoardSettingsComponent } from './board-settings.component';
 
 const EFFECTIVE: Record<string, unknown> = {
   auto_start: true, max_concurrent: 2, base_branch: null, check_command: '', check_timeout_secs: 900,
-  max_check_retries: 3, setup_command: '', model: null, effort: null, advisor_enabled: false, advisor_base_model: 'claude-sonnet-5-5', advisor_model: 'claude-opus-5-5', advisor_escalate_after_check_failures: 2, advisor_escalate_on_ask: true, permission_mode: 'default',
+  max_check_retries: 3, setup_command: '', model: null, effort: null, advisor_enabled: false, advisor_base_model: 'claude-sonnet-5-5', advisor_model: 'claude-opus-5-5', advisor_escalate_after_check_failures: 2, advisor_escalate_on_ask: false, advisor_planner_picks: true, advisor_escalate_on_send_back: true, permission_mode: 'default',
   blocked_after_secs: 120, allow_subagents: true, allow_teams: false, agent_ticket_mode: 'auto',
   max_created_per_run: 5, max_nudges: 1, agents_decide_up_to: 6, ask_timeout_secs: 600, confirm_timeout_secs: 600, chats_message_ticket_agents: false, branch_template: 'hmux/t-{{id}}-{{slug}}',
   worktree_root: null, merge_style: 'no_ff', merge_message_template: '{{label}}: {{title}}',
@@ -314,6 +314,20 @@ describe('BoardSettingsComponent', () => {
     TestBed.resetTestingModule();
     const on = await setup(undefined, [], { ...EFFECTIVE, advisor_enabled: true });
     expect(trigger(on.el).disabled).toBe(true);
+  });
+
+  it.each(['advisor_planner_picks', 'advisor_escalate_on_send_back'])('%s is on by default and saves off', async (key) => {
+    const { el, f, api } = await setup(undefined);
+    const sw = () => row(el, key).querySelector<HTMLButtonElement>('button.switch')!;
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    sw().click();
+    await f.whenStable();
+    expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { [key]: false });
+  });
+
+  it('escalate when the agent asks is off by default', async () => {
+    const { el } = await setup(undefined);
+    expect(row(el, 'advisor_escalate_on_ask').querySelector('button.switch')!.getAttribute('aria-checked')).toBe('false');
   });
 
   it('advisor trigger threshold saves as a number', async () => {
