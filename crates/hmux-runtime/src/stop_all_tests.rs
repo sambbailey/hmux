@@ -17,13 +17,13 @@ use crate::acp_runtime::host::session_name;
 use crate::acp_runtime::{app::AppAcpSink, AcpRuntime, Launcher, Spawned};
 use crate::app_state::{now_ms, AppState};
 use crate::notify::{Banner, Notifier};
+use crate::test_tmux::kill_and_wait;
 use crate::tickets::engine::TicketEngine;
 use crate::tickets::machine::{block_kind, Input, BLOCK_PERMISSION, BLOCK_STOPPED};
 use crate::tickets::trigger::{Schedule, TriggerInput};
 use crate::tickets::{
     config, CreatedBy, NewTicket, PlanChange, PlanStep, StepStatus, Ticket, TicketKind, TicketState,
 };
-use crate::tmux_recovery::tests::kill_and_wait;
 use crate::{api, boot, tmux_recovery};
 
 struct NoNotify;
@@ -638,7 +638,10 @@ fn without_a_mark_nothing_changes() {
     wait_for("the shell", || {
         w.tmux.live_sessions().unwrap().contains(&session)
     });
-    assert!(lock(&h.events).iter().any(|e| e == "pane-restarted"));
+    // The event follows the new session.
+    wait_for("the restart event", || {
+        lock(&h.events).iter().any(|e| e == "pane-restarted")
+    });
     h.call("reopened").unwrap();
     assert!(!h.mark_file().exists());
 }
