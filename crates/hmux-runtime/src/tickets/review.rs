@@ -74,7 +74,7 @@ impl TicketEngine {
     /// Worker: reviewer tab, run record, review prompt. Any failure fails the
     /// review (the ticket stays in Review for the owner) instead of blocking.
     pub(super) fn start_reviewer(&self, project: &str, id: u32) -> Result<()> {
-        let (ticket, run, summary, events, subs) = self.with_db(|db| {
+        let (ticket, run, summary, events, subs, raised) = self.with_db(|db| {
             let t = db
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
@@ -95,7 +95,8 @@ impl TicketEngine {
                     subs.push((k, evs));
                 }
             }
-            Ok::<_, anyhow::Error>((t, r, summary, events, subs))
+            let raised = prompt::raised_earlier_block(id, &db.tickets(project)?);
+            Ok::<_, anyhow::Error>((t, r, summary, events, subs, raised))
         })?;
         let Some(run) = run.filter(|_| under_review(&ticket)) else {
             // The ticket moved on while the slot was claimed.
@@ -175,6 +176,9 @@ impl TicketEngine {
         }
         if ticket.kind == TicketKind::Epic {
             text.push_str("\nThis is the whole epic: all sub-tasks are merged here; check they work together. Call `epic_overview` for the plan.\n");
+        }
+        if let Some(block) = raised {
+            text.push_str(&block);
         }
         text = format!(
             "{}\n\n{}",
