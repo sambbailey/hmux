@@ -71,6 +71,7 @@ const COLUMN: Partial<Record<TicketState, string>> = { backlog: 'Backlog', in_pr
     .q-head-title { color: var(--text); font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; }
     .q-status { margin-left: auto; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .q-body { padding: 10px 12px 12px; }
+    .q-body:not(:has(*)) { display: none; }
     .q-msg { color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); overflow-wrap: anywhere; }
     .t-id { color: var(--text); font-weight: 500; }
     .to { margin-left: 4px; color: var(--text); }
@@ -78,6 +79,7 @@ const COLUMN: Partial<Record<TicketState, string>> = { backlog: 'Backlog', in_pr
       margin: 8px 0 0; padding: 6px 10px; max-height: 160px; overflow: auto; border-left: 2px solid var(--hairline);
       white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));
     }
+    .notes:first-child { margin-top: 0; }
     .err { margin-top: 8px; color: var(--st-stopped); font-size: calc(11.5px * var(--text-scale, 1)); }
     .q-actions { display: flex; justify-content: flex-end; gap: 2px; padding: 4px 6px; border-top: 1px solid var(--hairline); }
     .act {
