@@ -711,6 +711,33 @@ fn board_config_set_reports_field_errors_structurally() {
 }
 
 #[test]
+fn board_config_set_says_what_changed() {
+    let h = host_with_board();
+    let changed = || {
+        h.events
+            .lock()
+            .unwrap()
+            .drain(..)
+            .filter(|(e, _)| e == "board-config-changed")
+            .map(|(_, p)| p)
+            .collect::<Vec<_>>()
+    };
+    let set = |ws: Value, v: Value| {
+        dispatch(
+            &h,
+            "board_config_set",
+            json!({"workspaceId": ws, "partial": {"max_concurrent": v}}),
+        )
+    };
+    set(json!("p"), json!(3)).unwrap();
+    assert_eq!(changed(), [json!({"workspaceId": "p"})]);
+    set(Value::Null, json!(3)).unwrap();
+    assert_eq!(changed(), [json!({"workspaceId": null})]);
+    set(json!("p"), json!("lots")).unwrap_err();
+    assert!(changed().is_empty());
+}
+
+#[test]
 fn ticket_start_reports_started_as_null() {
     let h = host_with_board();
     let t = dispatch(

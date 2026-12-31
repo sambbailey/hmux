@@ -1317,6 +1317,10 @@ export interface TriggersDto {
 export interface BoardChangedEvent {
   workspaceId: string;
 }
+/** A null workspace: the global defaults changed. */
+export interface BoardConfigChangedEvent {
+  workspaceId: string | null;
+}
 export type BoardConfirmAction = 'start' | 'resume' | 'move' | 'send_back' | 'approve' | 'reset' | 'delete';
 /** A Claude chat tab's board action waiting for the owner's Allow. */
 export interface BoardConfirmDto {
@@ -2331,6 +2335,9 @@ export class HmuxApi {
   /** A project's board changed: refetch its state. */
   onBoardChanged(cb: (e: BoardChangedEvent) => void): Promise<Unlisten> {
     return this.on<BoardChangedEvent>('board-changed', cb);
+  }
+  onBoardConfigChanged(cb: (e: BoardConfigChangedEvent) => void): Promise<Unlisten> {
+    return this.on<BoardConfigChangedEvent>('board-config-changed', cb);
   }
   private on<T>(event: string, cb: (e: T) => void): Promise<Unlisten> {
     return this.t.on<T>(event, cb);

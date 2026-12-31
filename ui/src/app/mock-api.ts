@@ -30,6 +30,7 @@ import type {
   CommandsDto,
   GroupDto,
   BoardChangedEvent,
+  BoardConfigChangedEvent,
   RemoteBannerEvent,
   FsListingDto,
   FileEntryDto, FoundFileDto,
@@ -2179,12 +2180,16 @@ export class MockHmuxApi implements Api {
   async boardConfigGet(_workspaceId?: string): Promise<BoardConfigDto> {
     return { effective: { ...this.boardConfig }, overridden: [], mustAskNote: MUST_ASK_NOTE };
   }
-  async boardConfigSet(_workspaceId: string | undefined, partial: Record<string, unknown>): Promise<BoardConfigDto> {
+  async boardConfigSet(workspaceId: string | undefined, partial: Record<string, unknown>): Promise<BoardConfigDto> {
     Object.assign(this.boardConfig, partial);
+    this.emit('board-config-changed', { workspaceId: workspaceId ?? null } satisfies BoardConfigChangedEvent);
     return { effective: { ...this.boardConfig }, overridden: Object.keys(partial), mustAskNote: MUST_ASK_NOTE };
   }
   onBoardChanged(cb: (e: BoardChangedEvent) => void): Promise<Unlisten> {
     return this.on('board-changed', cb);
+  }
+  onBoardConfigChanged(cb: (e: BoardConfigChangedEvent) => void): Promise<Unlisten> {
+    return this.on('board-config-changed', cb);
   }
   /** About you; tests set it with `setAboutYou`. */
   private about: AboutYouDto = { available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] };
