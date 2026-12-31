@@ -4,6 +4,7 @@
 //! needs from the other.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use hmux_core::ids::WorkspaceId;
 use hmux_core::store::WorkspaceLink;
@@ -48,6 +49,30 @@ pub struct RemoteEnd {
     pub is_repo: bool,
     #[serde(default)]
     pub trusted: bool,
+}
+
+/// The longest Mac name a remote is given.
+const NAME_MAX: usize = 64;
+
+/// This machine's name, as its user knows it.
+pub fn computer_name() -> String {
+    #[cfg(target_os = "macos")]
+    let out = Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output();
+    #[cfg(not(target_os = "macos"))]
+    let out = Command::new("hostname").output();
+    let said = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let name: String = said
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(NAME_MAX)
+        .collect();
+    match name.trim() {
+        "" => "This Mac".into(),
+        name => name.into(),
+    }
 }
 
 /// A name that is safe as part of an ssh argument or a ref (`ssh_tunnel.rs`).

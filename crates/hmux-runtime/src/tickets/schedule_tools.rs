@@ -157,6 +157,7 @@ impl TicketEngine {
                 let t = self.schedule_of(project, args)?;
                 self.schedule_ask(agent_id, project, &t.name, "run", self.schedule_brief(&t))?;
                 let k = self.trigger_run_now(project, t.id).map_err(err)?;
+                self.note_linked_chat(agent_id, project, k.id, tool);
                 eventlog::log(format!("schedule {} run now by {agent_id}", t.id));
                 Ok(format!(
                     "Created {} from schedule {}. Its next run is unchanged.",

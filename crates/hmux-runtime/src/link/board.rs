@@ -111,6 +111,13 @@ pub fn linked_name<H: Host>(host: &H, workspace_id: &str) -> Option<String> {
     Some(machine_name(host.state(), &link))
 }
 
+/// The linked machine's name, when new tickets are to run there.
+pub fn new_tickets_on<H: Host>(host: &H, workspace_id: &str) -> Option<String> {
+    let link = link_of(host, workspace_id)?;
+    link.new_on_remote
+        .then(|| machine_name(host.state(), &link))
+}
+
 pub fn machine_name(core: &CoreState, link: &WorkspaceLink) -> String {
     saved(&core.paths.data_dir, link).map_or_else(|_| link.remote_name.clone(), |r| r.name)
 }
@@ -122,17 +129,18 @@ pub fn call<H: Host>(
     machine: &str,
     tool: &str,
     args: &Value,
-) -> Result<String, String> {
-    let link = link_of(host, workspace_id)
-        .ok_or("This workspace is not linked to another machine.".to_string())?;
-    let r = saved(&host.state().paths.data_dir, &link)?;
+) -> Result<String, Fail> {
+    let link = link_of(host, workspace_id).ok_or_else(|| {
+        Fail::Unlinked("This workspace is not linked to another machine.".to_string())
+    })?;
+    let r = saved(&host.state().paths.data_dir, &link).map_err(Fail::Unlinked)?;
     if !machine.eq_ignore_ascii_case(&r.name) {
-        return Err(format!(
+        return Err(Fail::Refused(format!(
             "This workspace is linked to {}, not to {machine:?}.",
             r.name
-        ));
+        )));
     }
-    call_core(host.state(), workspace_id, tool, args).map_err(Fail::text)
+    call_core(host.state(), workspace_id, tool, args)
 }
 
 /// Run one tool on the machine linked to `workspace_id`.

@@ -297,6 +297,13 @@ describe('TicketDrawerComponent', () => {
     });
   });
 
+  it('says which changes came from the linked Mac', () => {
+    const line = (tool: string) => eventLine(ev(1, 'linked_chat', { tool }));
+    expect(line('board_send_back')).toEqual({ label: 'Sent back by a chat on the linked Mac', detail: '' });
+    expect(line('board_approve_plan').label).toBe('Plan approved by a chat on the linked Mac');
+    expect(line('board_new_thing').label).toBe('Changed by a chat on the linked Mac');
+  });
+
   it('escape closes the drawer', async () => {
     const { el, out } = await setup(ticket());
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
