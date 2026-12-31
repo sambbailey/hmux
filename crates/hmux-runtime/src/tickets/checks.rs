@@ -82,6 +82,7 @@ pub fn run(cmd: &str, cwd: &Path, timeout: Duration, tail_bytes: usize) -> Check
 /// itself does not wait for this one. `base` goes to the command as
 /// [`BASE_ENV`]; without one the command inherits none. `envs` are added to
 /// the command's own. The process group is also SIGKILLed once `stop` says so.
+#[allow(clippy::too_many_arguments)]
 pub fn run_in(
     turn: Option<&Slot>,
     base: Option<&str>,
