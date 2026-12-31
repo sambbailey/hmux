@@ -4324,3 +4324,651 @@ fn new_agent_look_is_one_nobody_on_the_team_has() {
     assert_eq!(saved.as_deref(), look.as_str());
     assert!(new(&lead).is_err(), "not a teammate");
 }
+
+mod waiting_plans {
+    use super::*;
+    use crate::acp_runtime::app::AppAcpSink;
+    use crate::acp_runtime::tests::{launcher, Fake, Script};
+    use crate::acp_runtime::TicketTools;
+    use crate::acp_runtime::{AcpRuntime, AcpTabState, LaunchError, Launcher, Spawned};
+    use crate::tickets::autoplan::Phase;
+    use crate::tickets::db::Db;
+    use crate::tickets::engine::AgentEvent;
+    use crate::tickets::fake_host::{FakeHost, HostCall};
+    use crate::tickets::host::AppTicketHost;
+    use crate::tickets::{CreatedBy, NewTicket, PlanStep, StepStatus, TicketKind};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+    struct Board {
+        h: TestHost,
+        agents: Arc<FakeHost>,
+        eng: TicketEngine,
+        /// Two workspaces, each with its own folder.
+        ws: [String; 2],
+        _dirs: tempfile::TempDir,
+    }
+
+    fn git_repo(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-q", "--allow-empty", "-m", "init"],
+        ] {
+            let st = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        }
+    }
+
+    fn board() -> Board {
+        let dirs = tempfile::tempdir().unwrap();
+        let (one, two) = (dirs.path().join("one"), dirs.path().join("two"));
+        git_repo(&one);
+        git_repo(&two);
+        let agents = Arc::new(FakeHost::new(Some(one.clone()), dirs.path().join("wt")));
+        let db = Db::open(&dirs.path().join("board.db")).unwrap();
+        let eng = TicketEngine::new(db, agents.clone());
+        let mut h = host();
+        h.engine = Some(eng.clone());
+        let ws = {
+            let mut store = crate::app_state::lock(&h.state.core.store);
+            [("one", &one), ("two", &two)]
+                .map(|(name, dir)| store.add_workspace(name, dir).unwrap().0 .0)
+        };
+        Board {
+            h,
+            agents,
+            eng,
+            ws,
+            _dirs: dirs,
+        }
+    }
+
+    impl Board {
+        /// A Backlog ticket with its planner at work, and the planner's id.
+        fn planned(&self, ws: usize, by: CreatedBy, title: &str) -> (u32, String) {
+            let ws = &self.ws[ws];
+            let id = self
+                .eng
+                .create(
+                    ws,
+                    NewTicket {
+                        title: title.into(),
+                        description: "d".into(),
+                        acceptance: String::new(),
+                        created_by: by,
+                        proposed: false,
+                        screenshots: Vec::new(),
+                        starts_after: None,
+                        kind: TicketKind::Task,
+                        parent_id: None,
+                    },
+                )
+                .unwrap()
+                .id;
+            self.eng.idle();
+            let agent = self.eng.with_db(|db| db.plan_agent(ws, id)).unwrap();
+            (id, agent.expect("no planner"))
+        }
+
+        fn ask(&self, agent: &str, question: &str) {
+            let args = json!({
+                "question": question,
+                "detail": "Why it matters.",
+                "choices": [
+                    {"name": "SQLite (recommended)", "line": "One file."},
+                    {"name": "JSON", "line": "No queries."},
+                ],
+                "level": 11,
+                "must_ask_reason": "money",
+                "effects": "a new file",
+            });
+            self.eng.plan_call(agent, "plan_ask", &args).unwrap();
+            self.eng.idle();
+        }
+
+        /// A reviewer's ticket with a finished plan: it waits for approval.
+        fn ready(&self, ws: usize, title: &str) -> (u32, String) {
+            let (id, agent) = self.planned(ws, CreatedBy::Reviewer(9), title);
+            self.save_design(ws, id, "Add a Stop row.");
+            self.end_turn(&agent);
+            (id, agent)
+        }
+
+        fn save_design(&self, ws: usize, id: u32, design: &str) {
+            let step = PlanStep {
+                n: 1,
+                title: "Add the row".into(),
+                files: Vec::new(),
+                new_files: Vec::new(),
+                change: "c".into(),
+                check: "k".into(),
+                sub: None,
+                status: StepStatus::Todo,
+                note: String::new(),
+            };
+            self.eng
+                .with_db(|db| {
+                    db.set_design(&self.ws[ws], id, design)?;
+                    db.set_plan(&self.ws[ws], id, &[step])
+                })
+                .unwrap();
+        }
+
+        fn end_turn(&self, agent: &str) {
+            self.eng.on_agent_event(agent, AgentEvent::TurnEnded);
+            self.eng.idle();
+        }
+
+        fn list(&self) -> Vec<Value> {
+            let v = dispatch(&self.h, "open_questions", json!({})).unwrap();
+            v.as_array().unwrap().clone()
+        }
+
+        fn keys(&self) -> Vec<String> {
+            let list = self.list();
+            list.iter()
+                .map(|q| q["key"].as_str().unwrap().to_string())
+                .collect()
+        }
+
+        fn answer(&self, key: &str, reply: Value) -> bool {
+            let v = dispatch(
+                &self.h,
+                "answer_open_question",
+                json!({"key": key, "reply": reply}),
+            )
+            .unwrap();
+            self.eng.idle();
+            v["answered"].as_bool().unwrap()
+        }
+
+        fn prompts(&self, agent: &str) -> Vec<String> {
+            self.agents
+                .calls()
+                .into_iter()
+                .filter_map(|c| match c {
+                    HostCall::Prompt { agent: a, text, .. } if a == agent => Some(text),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn phase(&self, ws: usize, id: u32) -> Phase {
+            let a = self.eng.with_db(|db| db.auto_plan(&self.ws[ws], id));
+            a.unwrap().unwrap().phase
+        }
+    }
+
+    /// What phone alerts tell waits apart by, so a restart alerts nothing again.
+    fn lasting(h: &TestHost) -> Vec<String> {
+        let open = open_questions(h, NoArgs {}).unwrap();
+        open.into_iter().map(|q| q.lasting).collect()
+    }
+
+    #[test]
+    fn a_wait_is_the_same_wait_after_a_restart() {
+        let mut b = board();
+        let (_, agent) = b.planned(0, CreatedBy::Chat, "Keep a log");
+        b.ask(&agent, "Where?");
+        b.ready(1, "Show uptime");
+        let before = lasting(&b.h);
+        assert_eq!(before.len(), 2);
+        let db = Db::open(&b._dirs.path().join("board.db")).unwrap();
+        let eng = TicketEngine::new(db, b.agents.clone());
+        eng.reconcile_all();
+        eng.idle();
+        b.h.engine = Some(eng);
+        assert_eq!(lasting(&b.h), before);
+    }
+
+    #[test]
+    fn a_planning_question_is_listed_with_its_choices_in_any_workspace() {
+        let b = board();
+        let (_, one) = b.planned(0, CreatedBy::Chat, "Keep a log");
+        let (t, two) = b.planned(1, CreatedBy::Chat, "Sort by name");
+        assert!(b.list().is_empty(), "a planner at work asks nothing");
+        b.ask(&one, "Where is the log kept?");
+        b.ask(&two, "Which order?");
+        let list = b.list();
+        assert_eq!(list.len(), 2);
+        let q = list.iter().find(|q| q["workspaceName"] == "two").unwrap();
+        assert_eq!(q["kind"], "question");
+        assert_eq!(q["message"], "Which order?");
+        assert_eq!(q["ticketId"], t);
+        assert_eq!(q["ticketTitle"], "Sort by name");
+        assert_eq!(q["from"], format!("T-{t}"));
+        assert!(q["mustAsk"].is_string(), "{q}");
+        assert_eq!(
+            q["fields"],
+            json!([
+                {"key": "q0", "title": null, "description": "Why it matters.", "kind": "single",
+                 "options": [
+                    {"value": "0", "title": "SQLite (recommended)", "description": "One file.", "preview": null},
+                    {"value": "1", "title": "JSON", "description": "No queries.", "preview": null},
+                 ]},
+                {"key": "own0", "title": "Other", "description": null, "kind": "text"},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_pick_reaches_the_planner_once_and_the_question_leaves() {
+        let b = board();
+        let (t, agent) = b.planned(1, CreatedBy::Chat, "Keep a log");
+        b.ask(&agent, "Where?");
+        let key = b.keys().remove(0);
+        let before = b.prompts(&agent).len();
+        let pick = json!({"type": "fields", "content": {"q0": "0"}});
+        assert!(b.answer(&key, pick.clone()));
+        assert_eq!(b.prompts(&agent)[before..], ["SQLite".to_string()]);
+        assert_eq!(b.phase(1, t), Phase::Running);
+        assert!(b.list().is_empty());
+        assert!(!b.answer(&key, pick.clone()), "already answered");
+        assert_eq!(b.prompts(&agent).len(), before + 1, "nothing was sent");
+        // A new question is another wait.
+        b.ask(&agent, "Where?");
+        assert_ne!(b.keys()[0], key);
+        assert!(!b.answer(&key, pick));
+    }
+
+    #[test]
+    fn a_typed_answer_and_a_skip_reach_the_planner() {
+        let b = board();
+        for (ws, reply, said) in [
+            (
+                0,
+                json!({"type": "fields", "content": {"own0": " In /tmp "}}),
+                "In /tmp",
+            ),
+            (1, json!({"type": "skip"}), "Go with your own pick."),
+        ] {
+            let (_, agent) = b.planned(ws, CreatedBy::Chat, "Keep a log");
+            b.ask(&agent, "Where?");
+            assert!(b.answer(&b.keys()[0], reply));
+            assert_eq!(b.prompts(&agent).last().unwrap(), said);
+        }
+    }
+
+    #[test]
+    fn a_question_answered_on_the_mac_leaves_the_list() {
+        let b = board();
+        let (_, agent) = b.planned(0, CreatedBy::Chat, "Keep a log");
+        b.ask(&agent, "Where?");
+        let key = b.keys().remove(0);
+        b.eng.on_owner_message(&agent, "In a file.");
+        assert!(b.list().is_empty());
+        assert!(!b.answer(&key, json!({"type": "skip"})));
+    }
+
+    #[test]
+    fn a_plan_waiting_for_approval_is_listed_with_why_and_the_plan() {
+        let b = board();
+        let (a, _) = b.ready(0, "Stop dead services");
+        let (c, _) = b.ready(1, "Show uptime");
+        let list = b.list();
+        assert_eq!(list.len(), 2, "{list:?}");
+        let q = list.iter().find(|q| q["workspaceName"] == "two").unwrap();
+        assert_eq!(q["kind"], "ticket");
+        assert_eq!(q["planApproval"], true);
+        assert_eq!(q["approval"], true);
+        // Old apps then never offer Approve from one line.
+        assert_eq!(q["planChange"], true);
+        assert_eq!(q["ticketId"], c);
+        assert_eq!(q["ticketTitle"], "Show uptime");
+        assert_eq!(
+            q["question"],
+            "A reviewer raised this ticket, so it waits for you."
+        );
+        assert_eq!(
+            q["detail"],
+            "Show uptime\n\nAdd a Stop row.\n\nSteps\n1. Add the row"
+        );
+        assert!(a > 0);
+        assert_eq!(b.keys(), b.keys(), "one wait, one key");
+    }
+
+    #[test]
+    fn tickets_that_do_not_need_the_owner_are_not_listed() {
+        let b = board();
+        // At work with its planner.
+        b.planned(0, CreatedBy::Chat, "Planning");
+        let (t, agent) = b.ready(1, "Waiting");
+        assert_eq!(b.list().len(), 1);
+        // Its planner is revising it.
+        b.agents.set_busy(&agent, true);
+        assert!(b.list().is_empty());
+        b.agents.set_busy(&agent, false);
+        for phase in [Phase::Queued, Phase::Checking, Phase::Manual, Phase::Done] {
+            b.eng
+                .with_db(|db| {
+                    let mut a = db.auto_plan(&b.ws[1], t)?.unwrap();
+                    a.phase = phase;
+                    db.set_auto_plan(&b.ws[1], t, &a)
+                })
+                .unwrap();
+            assert!(b.list().is_empty(), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn approve_starts_the_ticket_and_a_second_approve_does_nothing() {
+        let b = board();
+        let (t, _) = b.ready(1, "Stop dead services");
+        let key = b.keys().remove(0);
+        assert!(b.answer(&key, json!({"type": "approve"})));
+        let ticket = b.eng.with_db(|db| db.ticket(&b.ws[1], t)).unwrap().unwrap();
+        assert!(ticket.plan_approved_ms.is_some());
+        assert!(b.list().iter().all(|q| q["planApproval"] != true));
+        assert!(!b.answer(&key, json!({"type": "approve"})));
+    }
+
+    #[test]
+    fn a_revised_plan_is_not_approved_by_the_old_key() {
+        let b = board();
+        let (t, agent) = b.ready(0, "Stop dead services");
+        let old = b.keys().remove(0);
+        b.save_design(0, t, "Another design.");
+        let before = b.prompts(&agent).len();
+        assert!(!b.answer(&old, json!({"type": "approve"})));
+        assert!(!b.answer(&old, json!({"type": "changes", "text": "no"})));
+        assert_eq!(b.prompts(&agent).len(), before);
+        assert_ne!(b.keys()[0], old);
+        assert_eq!(b.phase(0, t), Phase::Ready);
+    }
+
+    /// The plan was revised: `old` answers nothing and approves nothing.
+    fn assert_stale(b: &Board, ws: usize, id: u32, agent: &str, old: &str) {
+        let before = b.prompts(agent).len();
+        assert!(!b.answer(old, json!({"type": "approve"})));
+        assert!(!b.answer(old, json!({"type": "changes", "text": "no"})));
+        assert_eq!(b.prompts(agent).len(), before, "nothing was sent");
+        let t = b.eng.with_db(|db| db.ticket(&b.ws[ws], id)).unwrap();
+        assert!(t.unwrap().plan_approved_ms.is_none());
+    }
+
+    #[test]
+    fn a_plan_revised_only_in_its_acceptance_is_not_approved_by_the_old_key() {
+        let b = board();
+        let (t, agent) = b.ready(0, "Stop dead services");
+        let old = b.keys().remove(0);
+        let args = json!({"acceptance": "- one more criterion"});
+        b.eng
+            .plan_call(&agent, "plan_ticket_get", &json!({}))
+            .unwrap();
+        b.eng
+            .plan_call(&agent, "plan_ticket_update", &args)
+            .unwrap();
+        b.end_turn(&agent);
+        assert_stale(&b, 0, t, &agent, &old);
+        assert_ne!(b.keys(), [old]);
+    }
+
+    #[test]
+    fn an_epic_whose_sub_task_changed_is_not_approved_by_the_old_key() {
+        let b = board();
+        let ws = &b.ws[1];
+        let new = |title: &str, kind, parent_id| NewTicket {
+            title: title.into(),
+            description: "d".into(),
+            acceptance: String::new(),
+            created_by: CreatedBy::Reviewer(9),
+            proposed: false,
+            screenshots: Vec::new(),
+            starts_after: None,
+            kind,
+            parent_id,
+        };
+        let epic = b.eng.create(ws, new("Epic", TicketKind::Epic, None));
+        let epic = epic.unwrap().id;
+        b.eng.idle();
+        let agent = b.eng.with_db(|db| db.plan_agent(ws, epic)).unwrap();
+        let agent = agent.expect("no planner");
+        let sub = b.eng.create(ws, new("Part", TicketKind::Task, Some(epic)));
+        let sub = sub.unwrap().id;
+        b.save_design(1, epic, "Two parts.");
+        b.eng
+            .with_db(|db| {
+                let mut plan = db.ticket(ws, epic)?.unwrap().plan;
+                plan[0].sub = Some(sub);
+                db.set_plan(ws, epic, &plan)
+            })
+            .unwrap();
+        b.end_turn(&agent);
+        let old = b.keys().remove(0);
+        crate::tickets::plan::plan_ticket_update(
+            &b.eng,
+            ws,
+            sub,
+            None,
+            Some("Something else.".into()),
+            None,
+        )
+        .unwrap();
+        b.eng.idle();
+        assert_stale(&b, 1, epic, &agent, &old);
+        assert_ne!(b.keys(), [old]);
+    }
+
+    #[test]
+    fn request_changes_sends_the_text_to_the_planner_and_parks() {
+        let b = board();
+        let (t, agent) = b.ready(0, "Stop dead services");
+        let key = b.keys().remove(0);
+        assert!(b.answer(&key, json!({"type": "changes", "text": "Smaller."})));
+        assert_eq!(b.prompts(&agent).last().unwrap(), "Smaller.");
+        let ticket = b.eng.with_db(|db| db.ticket(&b.ws[0], t)).unwrap().unwrap();
+        assert!(ticket.proposed, "as the ticket page does");
+        assert!(ticket.plan_approved_ms.is_none());
+    }
+
+    /// The real ticket host and chat runtime, on a scripted adapter.
+    struct Real {
+        b: Board,
+        rt: AcpRuntime,
+        adapter: Fake,
+        /// New adapters fail to start.
+        broken: Arc<AtomicBool>,
+        /// New adapters start and never answer.
+        mute: Arc<AtomicBool>,
+    }
+
+    fn real() -> Real {
+        let dirs = tempfile::tempdir().unwrap();
+        let (one, two) = (dirs.path().join("one"), dirs.path().join("two"));
+        git_repo(&one);
+        git_repo(&two);
+        let mut h = host_with(|c| c.local_server = true);
+        let (scripted, adapter) = launcher(Script::default());
+        let broken = Arc::new(AtomicBool::new(false));
+        let mute = Arc::new(AtomicBool::new(false));
+        let (fails, silent) = (broken.clone(), mute.clone());
+        let held = Mutex::new(Vec::new());
+        let l: Launcher = Arc::new(move |agent, cwd, acp| {
+            if fails.load(SeqCst) {
+                return Err(LaunchError::AdapterMissing("gone".into()));
+            }
+            if silent.load(SeqCst) {
+                let (stdin_end, stdin) = std::io::pipe().unwrap();
+                let (stdout, stdout_end) = std::io::pipe().unwrap();
+                let (stderr, stderr_end) = std::io::pipe().unwrap();
+                // Kept open: the adapter is there and says nothing.
+                held.lock()
+                    .unwrap()
+                    .push((stdin_end, stdout_end, stderr_end));
+                return Ok(Spawned {
+                    stdin: Box::new(stdin),
+                    stdout: Box::new(stdout),
+                    stderr: Box::new(stderr),
+                    kill: Box::new(|| {}),
+                    persistent: false,
+                    host_pid: 0,
+                });
+            }
+            scripted(agent, cwd, acp)
+        });
+        let sink = Arc::new(AppAcpSink(h.clone()));
+        let rt = AcpRuntime::new(h.state.core.clone(), sink, l);
+        assert!(h.state.acp.set(rt.clone()).is_ok());
+        let db = Db::open(&dirs.path().join("board.db")).unwrap();
+        let eng = TicketEngine::new(db, Arc::new(AppTicketHost::new(h.clone())));
+        h.engine = Some(eng.clone());
+        let ws = {
+            let mut store = crate::app_state::lock(&h.state.core.store);
+            [("one", &one), ("two", &two)].map(|(name, dir)| {
+                let id = store.add_workspace(name, dir).unwrap().0;
+                store.workspace_mut(&id).unwrap().trusted = true;
+                id.0
+            })
+        };
+        let b = Board {
+            h,
+            agents: Arc::new(FakeHost::new(None, dirs.path().join("unused"))),
+            eng,
+            ws,
+            _dirs: dirs,
+        };
+        Real {
+            b,
+            rt,
+            adapter,
+            broken,
+            mute,
+        }
+    }
+
+    impl Real {
+        fn until(&self, what: &str, f: impl Fn() -> bool) {
+            let start = std::time::Instant::now();
+            while !f() {
+                assert!(start.elapsed().as_secs() < 5, "timed out: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
+        fn idle(&self, agent: &str) {
+            self.until("planner idle", || {
+                self.rt.state(agent) == AcpTabState::Ready
+            });
+        }
+
+        fn delivered(&self, text: &str) {
+            self.until(text, || {
+                let seen = self.adapter.seen.lock().unwrap();
+                seen.prompt_texts.iter().any(|t| t.contains(text))
+            });
+        }
+
+        fn refused(&self, key: &str, reply: Value) {
+            let args = json!({"key": key, "reply": reply});
+            assert!(dispatch(&self.b.h, "answer_open_question", args).is_err());
+        }
+
+        fn ticket(&self, ws: usize, id: u32) -> crate::tickets::Ticket {
+            let t = self.b.eng.with_db(|db| db.ticket(&self.b.ws[ws], id));
+            t.unwrap().unwrap()
+        }
+
+        fn answers(&self, ws: usize, id: u32) -> usize {
+            let events = self.b.eng.with_db(|db| db.events(&self.b.ws[ws], id));
+            let events = events.unwrap();
+            events.iter().filter(|e| e.kind == "plan_answer").count()
+        }
+    }
+
+    fn pick() -> Value {
+        json!({"type": "fields", "content": {"q0": "0"}})
+    }
+
+    #[test]
+    fn an_answer_reaches_a_planner_held_since_a_stop() {
+        let r = real();
+        let (t, agent) = r.b.planned(0, CreatedBy::Chat, "Keep a log");
+        r.idle(&agent);
+        r.b.ask(&agent, "Where?");
+        crate::stop_all::stop_all(&r.b.h).unwrap();
+        let key = r.b.keys().remove(0);
+        // Still stopped: refused, and nothing is recorded.
+        r.refused(&key, pick());
+        assert_eq!(r.b.keys(), std::slice::from_ref(&key));
+        assert_eq!(r.answers(0, t), 0);
+        crate::stop_all::reopened(&r.b.h).unwrap();
+        assert!(r.b.h.state.core.holds_agent(&agent));
+        assert!(r.b.answer(&key, pick()));
+        r.delivered("SQLite");
+    }
+
+    #[test]
+    fn request_changes_while_stopped_leaves_the_ticket_as_it_was() {
+        let r = real();
+        let (t, agent) = r.b.ready(1, "Show uptime");
+        r.idle(&agent);
+        crate::stop_all::stop_all(&r.b.h).unwrap();
+        let key = r.b.keys().remove(0);
+        r.refused(&key, json!({"type": "changes", "text": "Smaller."}));
+        assert!(!r.ticket(1, t).proposed);
+        assert_eq!(r.b.keys(), [key]);
+    }
+
+    #[test]
+    fn a_planner_that_crashed_still_gets_answers_and_changes() {
+        let r = real();
+        r.broken.store(true, SeqCst);
+        let (_, one) = r.b.planned(0, CreatedBy::Chat, "Keep a log");
+        let (_, two) = r.b.ready(1, "Show uptime");
+        for agent in [&one, &two] {
+            assert!(matches!(r.rt.state(agent), AcpTabState::Crashed { .. }));
+        }
+        r.b.ask(&one, "Where?");
+        r.broken.store(false, SeqCst);
+        for key in r.b.keys() {
+            let reply = match key.starts_with("plan:") {
+                true => pick(),
+                false => json!({"type": "changes", "text": "Smaller."}),
+            };
+            assert!(r.b.answer(&key, reply));
+        }
+        r.delivered("SQLite");
+        r.delivered("Smaller.");
+    }
+
+    #[test]
+    fn a_plan_is_not_approvable_while_its_planner_starts_on_the_changes() {
+        let r = real();
+        let (t, agent) = r.b.ready(0, "Stop dead services");
+        r.idle(&agent);
+        r.rt.stop(&agent);
+        r.mute.store(true, SeqCst);
+        let key = r.b.keys().remove(0);
+        let changes = json!({"type": "changes", "text": "Smaller."});
+        assert!(r.b.answer(&key, changes.clone()));
+        assert_eq!(r.rt.state(&agent), AcpTabState::Starting);
+        assert!(r.b.list().is_empty());
+        assert!(!r.b.answer(&key, json!({"type": "approve"})));
+        assert!(!r.b.answer(&key, changes));
+        assert!(r.ticket(0, t).plan_approved_ms.is_none());
+    }
+
+    #[test]
+    fn a_plan_stays_listed_while_its_chat_is_only_opened() {
+        let r = real();
+        let (_, agent) = r.b.ready(0, "Stop dead services");
+        r.idle(&agent);
+        r.rt.stop(&agent);
+        r.mute.store(true, SeqCst);
+        assert!(r.rt.resume(&agent));
+        assert_eq!(r.rt.state(&agent), AcpTabState::Starting);
+        assert_eq!(r.b.keys().len(), 1);
+    }
+}

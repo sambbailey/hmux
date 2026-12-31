@@ -143,9 +143,30 @@ pub trait TicketHost: Send + Sync {
     }
     /// Send `text` with `files` (absolute paths; images go inline) attached.
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()>;
+    /// The machine this project is linked to, by name.
+    fn linked_machine(&self, _project: &str) -> Option<String> {
+        None
+    }
+    /// Run a board tool on the linked `machine`.
+    fn linked_board(
+        &self,
+        _project: &str,
+        _machine: &str,
+        _tool: &str,
+        _args: &serde_json::Value,
+    ) -> Result<String, String> {
+        Err("This workspace is not linked to another machine.".into())
+    }
     /// True while the agent is mid-turn (running, or waiting on a permission
     /// or question), so a prompt would only steer or queue.
     fn agent_busy(&self, agent_id: &str) -> bool;
+    /// Refused when the owner's message could not be sent to the tab now.
+    fn may_tell(&self, agent_id: &str) -> anyhow::Result<()>;
+    /// Send the owner's own message, as typed in the chat: it starts the tab
+    /// and lifts a stop's hold on it.
+    fn tell(&self, agent_id: &str, text: &str) -> anyhow::Result<()>;
+    /// An owner's message the tab has not taken in yet.
+    fn message_waits(&self, agent_id: &str) -> bool;
     fn stop_agent(&self, agent_id: &str);
     /// Switch the agent's model (advisor escalation).
     fn set_model(&self, agent_id: &str, model: &str) -> anyhow::Result<()>;
@@ -681,6 +702,20 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
             })
     }
 
+    fn linked_machine(&self, project: &str) -> Option<String> {
+        crate::link::board::linked_name(&self.app, project)
+    }
+
+    fn linked_board(
+        &self,
+        project: &str,
+        machine: &str,
+        tool: &str,
+        args: &serde_json::Value,
+    ) -> Result<String, String> {
+        crate::link::board::call(&self.app, project, machine, tool, args)
+    }
+
     fn agent_busy(&self, agent_id: &str) -> bool {
         self.rt().is_ok_and(|rt| {
             matches!(
@@ -690,6 +725,30 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                     | AcpTabState::Question { .. }
             )
         })
+    }
+
+    fn may_tell(&self, agent_id: &str) -> anyhow::Result<()> {
+        let core = &self.state().core;
+        if lock(&core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .is_none()
+        {
+            return Err(anyhow!("its planning chat is gone"));
+        }
+        if core.quiet() {
+            return Err(Stopped.into());
+        }
+        self.rt().map(|_| ())
+    }
+
+    fn tell(&self, agent_id: &str, text: &str) -> anyhow::Result<()> {
+        self.rt()?
+            .send_typed(agent_id, text, &[], &[])
+            .map_err(|e| anyhow!("{e}"))
+    }
+
+    fn message_waits(&self, agent_id: &str) -> bool {
+        self.rt().is_ok_and(|rt| rt.owner_message_waits(agent_id))
     }
 
     fn set_model(&self, agent_id: &str, model: &str) -> anyhow::Result<()> {

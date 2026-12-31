@@ -1107,6 +1107,50 @@ fn sub_ready(e: &Env, id: u32, name: &str, body: &str) {
     assert_eq!(ticket(e, id).sub_status.as_deref(), Some(SUB_READY));
 }
 
+/// An epic board whose sub-task 2 is ready to merge with nothing checked on
+/// its commit, as after a review that gave up. `flag` is made after that.
+fn unchecked_sub(command: &str, flag: &std::path::Path) -> Option<Env> {
+    let command = command.replace("FLAG", &flag.display().to_string());
+    let e = epic_env(json!({"max_concurrent": 3, "check_command": command}))?;
+    sub_ready(&e, 2, "sub.txt", "x\n");
+    std::fs::write(flag, "").unwrap();
+    let run = e.eng.detail(P, 2).unwrap().run.unwrap().id;
+    e.eng.with_db(|db| db.clear_checked_sha(run)).unwrap();
+    Some(e)
+}
+
+#[test]
+fn epic_merge_says_the_checks_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let flag = dir.path().join("flag");
+    let Some(e) = unchecked_sub("test ! -e 'FLAG'", &flag) else {
+        return;
+    };
+    let out = ecall(&e, "epic_merge", json!({"subtask": 2})).unwrap();
+    assert!(
+        out.starts_with("Not merged: T-1.1's checks failed"),
+        "{out}"
+    );
+    assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn epic_merge_says_the_checks_are_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let flag = dir.path().join("flag");
+    // Ends by itself if the test fails and the folder goes.
+    let command = "while [ -e 'FLAG' ]; do sleep 0.02; done";
+    let Some(e) = unchecked_sub(command, &flag) else {
+        return;
+    };
+    *crate::tickets::engine::lock(&e.eng.inner.submit_wait) = Some(Duration::from_millis(200));
+    let out = ecall(&e, "epic_merge", json!({"subtask": 2})).unwrap();
+    assert_eq!(out, super::MERGE_CHECKING_TEXT);
+    std::fs::remove_file(&flag).unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(&e, 2).state, TicketState::Done);
+}
+
 #[test]
 fn epic_tools_refuse_non_children() {
     let Some(e) = epic_env(json!({"max_concurrent": 3})) else {

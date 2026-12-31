@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, output } from '@angular/core';
 import { RemotesService } from '../app/remotes.service';
-import { OpenQuestion, titleOf } from '../app/open-question';
+import { OpenQuestion, headlineOf } from '../app/open-question';
 import { QuestionsService, Waiting } from './questions.service';
 import { WhoComponent } from './who.component';
 
@@ -48,7 +48,7 @@ export class QuestionListComponent {
   readonly open = output<Waiting>();
   readonly remotes = output<void>();
 
-  protected readonly title = titleOf;
+  protected readonly title = headlineOf;
   protected readonly troubled = computed(() => this.questions.machines().filter((m) => m.trouble));
 
   /** "Nothing needs you" only when every machine has said so. */

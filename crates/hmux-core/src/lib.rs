@@ -15,6 +15,7 @@ pub mod ids;
 pub mod installer;
 pub mod ipc;
 pub mod job;
+pub mod link_board;
 pub mod look;
 pub mod machine_conf;
 pub mod migrate;

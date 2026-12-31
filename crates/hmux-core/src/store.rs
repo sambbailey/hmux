@@ -252,6 +252,31 @@ pub struct AskGrant {
     /// The number of the question it has not answered yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<u64>,
+    /// It is an agent of the linked workspace's other machine: that remote's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked: Option<String>,
+}
+
+/// A question to an agent here from a chat on a linked Mac. The answer is kept
+/// until that Mac has had time to fetch it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedAsk {
+    /// The Mac's name for the question: one sent twice is asked once.
+    pub key: String,
+    /// Its number here, as [`AskGrant::waiting`]: when it came (Unix ms).
+    pub question: u64,
+    pub agent: String,
+    /// The asking chat.
+    pub from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<LinkedAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedAnswer {
+    pub text: String,
+    #[serde(default)]
+    pub failed: bool,
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -678,6 +703,8 @@ pub struct Store {
     pub tmux_server: Option<crate::tmux::ServerId>,
     /// When that server died lately (unix ms): repeated deaths stop the revival.
     pub tmux_deaths: Vec<u64>,
+    /// Questions from chats on a linked Mac.
+    pub linked_asks: Vec<LinkedAsk>,
     /// The Home workspace, set by [`Store::ensure_home`]; never persisted.
     home: Option<WorkspaceId>,
 }
@@ -692,6 +719,8 @@ struct StoreFile {
     tmux_server: Option<crate::tmux::ServerId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tmux_deaths: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    linked_asks: Vec<LinkedAsk>,
 }
 
 /// Name of the built-in workspace at the home dir (see [`Store::ensure_home`]).
@@ -765,6 +794,7 @@ impl Store {
             selected_workspace_id: None,
             tmux_server: None,
             tmux_deaths: vec![],
+            linked_asks: vec![],
             home: None,
         };
         let text = match std::fs::read_to_string(path) {
@@ -780,6 +810,7 @@ impl Store {
                     selected_workspace_id: f.selected_workspace_id,
                     tmux_server: f.tmux_server,
                     tmux_deaths: f.tmux_deaths,
+                    linked_asks: f.linked_asks,
                     home: None,
                 };
                 s.prune_groups();
@@ -815,6 +846,7 @@ impl Store {
             selected_workspace_id: self.selected_workspace_id.clone(),
             tmux_server: self.tmux_server.clone(),
             tmux_deaths: self.tmux_deaths.clone(),
+            linked_asks: self.linked_asks.clone(),
         })?;
         crate::atomic::write(&self.path, json)
     }

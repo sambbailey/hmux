@@ -1249,3 +1249,31 @@ fn board_tools_name_both_states() {
     std::fs::write(dir.path().join("gate"), "").unwrap();
     e.eng.idle();
 }
+
+#[test]
+fn board_message_reaches_a_working_agent_only_with_the_setting() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    user_ticket(&e, "Work");
+    let send = || {
+        call(
+            &e,
+            "board_message",
+            json!({"id": 1, "text": "Login is back."}),
+        )
+    };
+    assert!(send().unwrap_err().contains("does not let chats message"));
+    e.eng
+        .with_db(|db| {
+            config::save_override(db, Some(P), &json!({"chats_message_ticket_agents": true}))
+        })
+        .unwrap();
+    assert!(send().unwrap_err().contains("only a ticket in progress"));
+    commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(send().unwrap(), "Sent to T-1's agent.");
+    let run = e.eng.with_db(|db| db.active_run(P, 1)).unwrap().unwrap();
+    assert!(e.host.calls().iter().any(|c| matches!(c, HostCall::Prompt { agent, text, .. }
+        if *agent == run.agent_id && text.contains("not from the user") && text.ends_with("Login is back."))));
+}

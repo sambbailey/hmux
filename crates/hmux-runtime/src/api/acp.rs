@@ -32,6 +32,14 @@ pub struct PromptArgs {
     pub files: Option<Vec<String>>,
     /// Ids of the agents mentioned with @, which this tab may now message.
     pub mentions: Option<Vec<String>>,
+    /// Those of the linked workspace's other machine.
+    pub linked_mentions: Option<Vec<LinkedMention>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LinkedMention {
+    pub id: String,
+    pub name: String,
 }
 
 /// Send a prompt (and attached files) to a Claude (ACP) tab, starting its
@@ -50,11 +58,16 @@ pub fn acp_prompt<H: Host>(host: &H, a: PromptArgs) -> Result<(), String> {
         engine.on_owner_message(&a.agent_id, a.text.trim());
     }
     let rt = acp(host.state())?;
-    // The owner wrote here (only typed messages come this way, never a wake).
-    rt.owner_wrote(&a.agent_id);
     // Before the prompt, which carries the note saying who may be asked.
-    rt.grant_asks(&a.agent_id, &a.mentions.unwrap_or_default());
-    rt.prompt_with_files(&a.agent_id, a.text.trim(), &files)
+    let linked: Vec<(String, String)> = a
+        .linked_mentions
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| (m.id, m.name))
+        .collect();
+    rt.grant_linked_asks(&a.agent_id, &linked);
+    let mentions = a.mentions.unwrap_or_default();
+    rt.send_typed(&a.agent_id, a.text.trim(), &files, &mentions)
         .map_err(err)
 }
 

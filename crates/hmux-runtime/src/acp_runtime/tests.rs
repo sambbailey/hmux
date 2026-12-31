@@ -20,7 +20,7 @@ mod run_on;
 
 /// How the fake adapter behaves.
 #[derive(Clone, Default)]
-struct Script {
+pub(crate) struct Script {
     /// The stored login the agent asks to be named in `authenticate` (Grok).
     auth_method: Option<&'static str>,
     /// `authenticate` fails.
@@ -102,7 +102,7 @@ struct Script {
 }
 
 #[derive(Default)]
-struct Seen {
+pub(crate) struct Seen {
     auth: Option<Value>,
     /// Every request/notification method the client sent, in order.
     methods: Vec<String>,
@@ -125,7 +125,7 @@ struct Seen {
     /// Params of every `session/new` / `session/load`, in order.
     all_session_params: Vec<Value>,
     /// The text of every `session/prompt`, in order (all adapters share this).
-    prompt_texts: Vec<String>,
+    pub(crate) prompt_texts: Vec<String>,
     /// Every adapter launch as (agent id, cwd), in order.
     cwds: Vec<(String, std::path::PathBuf)>,
     /// Params of every `_session/steering`, in order.
@@ -134,8 +134,8 @@ struct Seen {
     launch_agents: Vec<String>,
 }
 
-struct Fake {
-    seen: Arc<Mutex<Seen>>,
+pub(crate) struct Fake {
+    pub(crate) seen: Arc<Mutex<Seen>>,
     launches: Arc<AtomicUsize>,
     killed: Arc<AtomicBool>,
 }
@@ -517,7 +517,7 @@ fn fake_adapter(
     });
 }
 
-fn launcher(script: Script) -> (Launcher, Fake) {
+pub(crate) fn launcher(script: Script) -> (Launcher, Fake) {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let launches = Arc::new(AtomicUsize::new(0));
     let killed = Arc::new(AtomicBool::new(false));
@@ -12098,6 +12098,9 @@ fn ticket_named(title: &str) -> NewTicket {
 
 #[path = "asks_tests.rs"]
 mod asks;
+
+#[path = "linked_asks_tests.rs"]
+mod linked_asks;
 
 #[test]
 fn spawn_keeps_a_teammates_job_and_no_other() {

@@ -1,17 +1,24 @@
-//! Everything that waits on the owner, in one list: ticket questions and
-//! agents' cards. For answering from somewhere else than the tab itself.
+//! Everything that waits on the owner, in one list: ticket questions, agents'
+//! cards, and planners' questions and plans. For answering from somewhere else
+//! than the tab itself.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::NoArgs;
 use crate::acp_runtime::{
-    AcpRuntime, AcpTabState, CardReply, OpenCard, PermissionOption, QuestionField,
+    AcpRuntime, AcpTabState, CardReply, FieldKind, OpenCard, PermissionOption, QuestionField,
+    QuestionOption,
 };
 use crate::app_state::{lock, CoreState};
 use crate::host::Host;
-use crate::tickets::commands::{answer_owner_ask, owner_asks, AskOption, AskReply, OwnerAsk};
+use crate::tickets::autoplan::PlanQuestion;
+use crate::tickets::commands::{
+    answer_owner_ask, owner_asks, ticket_park, AskOption, AskReply, OwnerAsk,
+};
 use crate::tickets::engine::TicketEngine;
+use crate::tickets::plan::ticket_plan_approve;
+use crate::tickets::waiting::{plan_waits, reachable_planner, tell_planner, PlanWait, Wait};
 use hmux_core::ids::AgentId;
 use hmux_core::store::Store;
 
@@ -59,10 +66,21 @@ pub enum Ask {
         /// The label of why it must reach the owner.
         #[serde(skip_serializing_if = "Option::is_none")]
         must_ask: Option<String>,
+        /// Approving approves the ticket's whole plan. An app that does not
+        /// know the field shows it as any approval.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        plan_approval: bool,
     },
     Question {
         message: String,
         fields: Vec<QuestionField>,
+        /// Of a planner's question.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ticket_id: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ticket_title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        must_ask: Option<String>,
     },
     Permission {
         title: String,
@@ -128,6 +146,18 @@ enum Key<'a> {
         agent: &'a str,
         card: &'a str,
     },
+    /// A planner's question.
+    Plan {
+        project: &'a str,
+        ticket: u32,
+        ask_id: i64,
+    },
+    /// A plan to approve.
+    Ready {
+        project: &'a str,
+        ticket: u32,
+        revision: &'a str,
+    },
 }
 
 fn ticket_key(a: &OwnerAsk) -> String {
@@ -154,6 +184,23 @@ fn parse(key: &str) -> Option<Key<'_>> {
             agent: rest,
             card: last,
         }),
+        "plan" | "ready" => {
+            let (project, ticket) = rest.rsplit_once(':')?;
+            let ticket = ticket.parse().ok()?;
+            Some(if kind == "plan" {
+                Key::Plan {
+                    project,
+                    ticket,
+                    ask_id: last.parse().ok()?,
+                }
+            } else {
+                Key::Ready {
+                    project,
+                    ticket,
+                    revision: last,
+                }
+            })
+        }
         _ => None,
     }
 }
@@ -199,7 +246,27 @@ pub(crate) fn list(
                         ticket_title: ticket.map(|t| t.title).unwrap_or_default(),
                         options: a.options,
                         must_ask: a.must_ask,
+                        plan_approval: false,
                     },
+                });
+            }
+            for w in plan_waits(eng, id).map_err(|e| e.to_string())? {
+                let agent_id = w
+                    .planner
+                    .clone()
+                    .filter(|a| lock(&core.store).agent(&AgentId(a.clone())).is_some());
+                let from = eng.label_of(id, w.ticket);
+                let asked_ms = w.asked_ms;
+                let (key, ask) = plan_entry(id, w);
+                out.push(OpenQuestion {
+                    lasting: key.clone(),
+                    key,
+                    asked_ms,
+                    workspace_id: id.clone(),
+                    workspace_name: name.clone(),
+                    from,
+                    agent_id,
+                    ask,
                 });
             }
         }
@@ -211,7 +278,13 @@ pub(crate) fn list(
             AcpTabState::Permission { title, options, .. } => Ask::Permission { title, options },
             AcpTabState::Question {
                 message, fields, ..
-            } => Ask::Question { message, fields },
+            } => Ask::Question {
+                message,
+                fields,
+                ticket_id: None,
+                ticket_title: None,
+                must_ask: None,
+            },
             _ => continue,
         };
         let Some((workspace_id, tab)) = tab_name(&lock(&core.store), &c.agent_id) else {
@@ -239,6 +312,145 @@ pub(crate) fn list(
     }
     out.sort_by(|a, b| (a.asked_ms, &a.key).cmp(&(b.asked_ms, &b.key)));
     Ok(out)
+}
+
+/// A planning wait's key and what it asks.
+fn plan_entry(project: &str, w: PlanWait) -> (String, Ask) {
+    let ticket = w.ticket;
+    match w.what {
+        Wait::Asking {
+            ask_id,
+            questions,
+            must_ask,
+        } => (
+            format!("plan:{project}:{ticket}:{ask_id}"),
+            Ask::Question {
+                message: questions[0].question.clone(),
+                fields: plan_fields(&questions),
+                ticket_id: Some(ticket),
+                ticket_title: Some(w.title),
+                must_ask,
+            },
+        ),
+        Wait::Ready {
+            revision,
+            why,
+            detail,
+        } => (
+            format!("ready:{project}:{ticket}:{revision}"),
+            Ask::Ticket {
+                question: why,
+                detail: Some(detail),
+                file: None,
+                approval: true,
+                // Never approved from one line: older apps open the plan first.
+                plan_change: true,
+                ticket_id: ticket,
+                ticket_title: w.title,
+                options: Vec::new(),
+                must_ask: None,
+                plan_approval: true,
+            },
+        ),
+    }
+}
+
+/// The card a planner's questions are on (the UI's `planCard`).
+fn plan_fields(questions: &[PlanQuestion]) -> Vec<QuestionField> {
+    let one = questions.len() == 1;
+    let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    let mut out = vec![];
+    for (i, q) in questions.iter().enumerate() {
+        let lead = if one { "" } else { q.question.as_str() };
+        let description = [lead, q.detail.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let description = given(&description);
+        let own = |title: Option<&str>, description| QuestionField {
+            key: format!("own{i}"),
+            title: title.map(str::to_string),
+            description,
+            kind: FieldKind::Text,
+        };
+        if q.choices.is_empty() {
+            out.push(own(None, description));
+            continue;
+        }
+        let options = q
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(n, c)| QuestionOption {
+                value: n.to_string(),
+                title: c.name.clone(),
+                description: given(&c.line),
+                preview: None,
+            })
+            .collect();
+        out.push(QuestionField {
+            key: format!("q{i}"),
+            title: None,
+            description,
+            kind: FieldKind::Single { options },
+        });
+        out.push(own(Some("Other"), None));
+    }
+    out
+}
+
+/// What the planner reads when the owner skips its question (the UI's
+/// `YOUR_PICK`).
+const YOUR_PICK: &str = "Go with your own pick.";
+
+/// The card's answers as the planner's message (the UI's `planAnswer`). None
+/// when nothing was answered.
+fn plan_answer(questions: &[PlanQuestion], content: &Value) -> Option<String> {
+    let mut any = false;
+    let answers: Vec<String> = questions
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let text = |k: String| content.get(k).and_then(Value::as_str);
+            let pick = text(format!("q{i}"))
+                .and_then(|v| v.parse::<usize>().ok())
+                .and_then(|n| q.choices.get(n))
+                .map(|c| unmarked(&c.name));
+            let own = text(format!("own{i}")).map(str::trim);
+            let said: Vec<&str> = [pick, own]
+                .into_iter()
+                .flatten()
+                .filter(|s| !s.is_empty())
+                .collect();
+            any |= !said.is_empty();
+            match said.is_empty() {
+                true => "Not answered.".to_string(),
+                false => said.join("\n"),
+            }
+        })
+        .collect();
+    any.then(|| match answers.as_slice() {
+        [only] => only.clone(),
+        _ => questions
+            .iter()
+            .zip(&answers)
+            .map(|(q, a)| format!("{}\n{a}", q.question))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    })
+}
+
+/// A choice's name without its "(recommended)".
+fn unmarked(name: &str) -> &str {
+    const MARK: &str = "(recommended)";
+    let t = name.trim_end();
+    match t.len().checked_sub(MARK.len()) {
+        Some(at) if t.is_char_boundary(at) && t[at..].eq_ignore_ascii_case(MARK) => {
+            t[..at].trim_end()
+        }
+        _ => name,
+    }
 }
 
 /// The agent's workspace, and its name with its lead's.
@@ -278,6 +490,72 @@ pub(crate) fn answer(
             let eng = eng.ok_or("the board is not ready")?;
             answer_owner_ask(eng, project, ticket, ask_id, reply).map_err(|e| e.to_string())
         }
+        Key::Plan {
+            project,
+            ticket,
+            ask_id,
+        } => {
+            let eng = eng.ok_or("the board is not ready")?;
+            let waits = plan_waits(eng, project).map_err(|e| e.to_string())?;
+            let open = waits.into_iter().find(|w| w.ticket == ticket);
+            let Some(PlanWait {
+                planner,
+                what:
+                    Wait::Asking {
+                        ask_id: open_id,
+                        questions,
+                        ..
+                    },
+                ..
+            }) = open
+            else {
+                return Ok(false);
+            };
+            if open_id != ask_id {
+                return Ok(false);
+            }
+            let text = match reply {
+                Reply::Fields { content } => {
+                    plan_answer(&questions, &content).ok_or("nothing was answered")?
+                }
+                Reply::Text { text } if !text.trim().is_empty() => text.trim().to_string(),
+                Reply::Skip => YOUR_PICK.to_string(),
+                _ => return Err(WRONG.into()),
+            };
+            let agent = reachable_planner(eng, ticket, planner.as_deref()).map_err(full)?;
+            tell_planner(eng, agent, &text).map_err(full)?;
+            Ok(true)
+        }
+        Key::Ready {
+            project,
+            ticket,
+            revision,
+        } => {
+            let eng = eng.ok_or("the board is not ready")?;
+            let waits = plan_waits(eng, project).map_err(|e| e.to_string())?;
+            let open = waits.into_iter().find(|w| {
+                w.ticket == ticket
+                    && matches!(&w.what, Wait::Ready { revision: r, .. } if r == revision)
+            });
+            let Some(open) = open else {
+                return Ok(false);
+            };
+            match reply {
+                Reply::Approve => {
+                    ticket_plan_approve(eng, project, ticket).map_err(|e| format!("{e:#}"))?;
+                }
+                Reply::Changes { text } if !text.trim().is_empty() => {
+                    let agent =
+                        reachable_planner(eng, ticket, open.planner.as_deref()).map_err(full)?;
+                    // As the ticket page: a message to the planner holds the
+                    // ticket. Refused when there is nothing to hold.
+                    let _ = ticket_park(eng, project, ticket);
+                    tell_planner(eng, agent, text.trim()).map_err(full)?;
+                }
+                _ => return Err(WRONG.into()),
+            }
+            Ok(true)
+        }
         Key::Card { agent, card } => {
             let reply = match reply {
                 Reply::Option { option_id } => CardReply::Option(option_id),
@@ -290,6 +568,10 @@ pub(crate) fn answer(
                 .map_err(|e| e.to_string())
         }
     }
+}
+
+fn full(e: anyhow::Error) -> String {
+    format!("{e:#}")
 }
 
 #[cfg(test)]
@@ -313,8 +595,48 @@ mod tests {
                 card: "tok"
             })
         );
-        for bad in ["", "ticket", "ticket:w:x:1", "ticket:w:1", "other:a:b"] {
+        assert_eq!(
+            parse("plan:w:1:87:12"),
+            Some(Key::Plan {
+                project: "w:1",
+                ticket: 87,
+                ask_id: 12
+            })
+        );
+        assert_eq!(
+            parse("ready:w:87:0af3"),
+            Some(Key::Ready {
+                project: "w",
+                ticket: 87,
+                revision: "0af3"
+            })
+        );
+        for bad in [
+            "",
+            "plan:w:1",
+            "ready:w:x:1",
+            "ticket",
+            "ticket:w:x:1",
+            "ticket:w:1",
+            "other:a:b",
+        ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+    }
+    #[test]
+    fn several_questions_are_answered_each_under_its_own() {
+        let ask = |question: &str| PlanQuestion {
+            question: question.into(),
+            detail: String::new(),
+            choices: vec![],
+        };
+        let two = [ask("Where?"), ask("When?")];
+        assert_eq!(
+            plan_answer(&two, &serde_json::json!({"own0": "here"})).unwrap(),
+            "Where?\nhere\n\nWhen?\nNot answered."
+        );
+        assert_eq!(plan_answer(&two, &serde_json::json!({})), None);
+        assert_eq!(unmarked("SQLite (Recommended) "), "SQLite");
+        assert_eq!(unmarked("é"), "é");
     }
 }

@@ -818,6 +818,7 @@ fn a_question_sent_by_the_setting_survives_a_restart() {
             asked: 1,
             by_setting: true,
             waiting: None,
+            linked: None,
         });
     asked_before_restart(&f, &to, true);
     let mut h = attach(
@@ -1068,6 +1069,7 @@ fn a_local_tab_cannot_be_asked() {
             asked: 0,
             by_setting: false,
             waiting: None,
+            linked: None,
         });
     let e = f.rt.ask_agent(&f.id, &to, "hi").unwrap_err();
     assert!(e.contains("can't be messaged"), "{e}");

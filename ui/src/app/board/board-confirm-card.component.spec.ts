@@ -41,6 +41,14 @@ describe('BoardConfirmCardComponent', () => {
     expect(t.el.querySelector('.t-id')!.textContent).toBe('T-2.1');
   });
 
+  it('names a schedule in the head and shows what changes', () => {
+    const t = setup(confirm({ ticketId: 0, ticketLabel: 'the schedule “Daily review”', ticketTitle: '', action: 'update', notes: 'When: Weekdays at 07:00' }));
+    expect(t.el.querySelector('.q-head-title')!.textContent).toBe('Claude wants to change the schedule “Daily review”');
+    expect(t.el.querySelector('.q-msg')).toBeNull();
+    expect(t.el.querySelector('blockquote')!.textContent).toBe('When: Weekdays at 07:00');
+    expect(t.btn('Allow').classList).not.toContain('danger');
+  });
+
   it('start_is_not_danger', () => {
     const t = setup(confirm({ action: 'start' }));
     expect(t.el.textContent).toContain('Claude wants to start T-4');

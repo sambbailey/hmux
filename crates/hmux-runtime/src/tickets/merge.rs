@@ -636,9 +636,10 @@ impl TicketEngine {
     }
 
     /// A sub-task's merge target is its epic's branch, checked out in the
-    /// epic's worktree: no catch-up (the lead resolves conflicts there) and no
-    /// check re-run (the lead integrates and tests the combined branch). A
-    /// conflict stays in progress in that worktree for the lead.
+    /// epic's worktree: no catch-up (the lead resolves conflicts there). Checks
+    /// run only when none passed on the submitted commit, which happens when
+    /// the review gave up during them; the lead still tests the combined
+    /// branch. A conflict stays in progress in that worktree for the lead.
     fn merge_subtask(
         &self,
         project: &str,
@@ -658,6 +659,28 @@ impl TicketEngine {
         let Some(tip) = self.submitted_tip(project, ticket.id, run, repo, cfg)? else {
             return Ok(());
         };
+        let unchecked = !cfg.check_command.trim().is_empty()
+            && self.with_db(|db| db.checked_sha(run.id))?.as_ref() != Some(&tip);
+        if unchecked {
+            // `_shown` is held until the result is applied: no gap on screen.
+            let Some((passed, output_tail, _shown)) = self.check_once(project, run, cfg, None)?
+            else {
+                return Ok(());
+            };
+            if !passed {
+                let failed = Input::ChecksFailed { output_tail };
+                self.apply_checked(project, ticket.id, run.id, failed, None)?;
+                return Ok(());
+            }
+            // A commit made while they ran was not checked: `refuse_changed`.
+            if !self.at_checks(project, ticket.id, run.id)
+                || self
+                    .submitted_tip(project, ticket.id, run, repo, cfg)?
+                    .is_none()
+            {
+                return Ok(());
+            }
+        }
         let my_approve = self.latest_approve(project, ticket.id)?;
         let mut locks = LockWait::default();
         let merged = loop {

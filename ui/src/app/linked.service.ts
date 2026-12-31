@@ -1,6 +1,6 @@
 import { computed, inject, Injectable, Injector, signal } from '@angular/core';
-import type { WorkspaceDto } from './api.service';
-import { listed, Saved, twinsOf, withOffline } from './linked';
+import type { AgentDto, WorkspaceDto } from './api.service';
+import { linkedName, listed, Saved, twinsOf, withOffline } from './linked';
 import { RemotesService } from './remotes.service';
 import { WorkspaceStore } from './workspace-store';
 
@@ -60,6 +60,31 @@ export class LinkedService {
   offlineTab(tabId: string): boolean {
     const ws = this.store.workspaceOf(tabId);
     return !!ws && this.offline(ws.id);
+  }
+
+  /** The tabs a chat of workspace `id` can `@`: its own, and on the Mac's side its twin's while that can be reached. */
+  mentionable(id: string): AgentDto[] {
+    const twin = this.twins().get(id);
+    return twin && !this.offline(twin.id) ? this.known(id) : this.agentsOf(id);
+  }
+
+  /** Every tab a chat of workspace `id` may name: its own, and the other machine's with the machine after the name. */
+  known(id: string): AgentDto[] {
+    const own = this.agentsOf(id);
+    const other = this.twins().get(id)?.id ?? this.homes().get(id);
+    if (!other) return own;
+    const machine = this.machineOf(other) ?? 'Mac';
+    return [...own, ...this.agentsOf(other).map((a) => ({ ...a, name: linkedName(a.name, machine) }))];
+  }
+
+  /** Of the agents `ids`, those on workspace `id`'s twin, by their own names. */
+  onTwin(id: string, ids: readonly string[]): { id: string; name: string }[] {
+    const twin = this.twins().get(id);
+    return (twin?.agents ?? []).filter((a) => ids.includes(a.id)).map((a) => ({ id: a.id, name: a.name }));
+  }
+
+  private agentsOf(id: string): AgentDto[] {
+    return this.store.workspaces().find((w) => w.id === id)?.agents ?? [];
   }
 
   /** `id` was put on screen. */

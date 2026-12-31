@@ -26,6 +26,7 @@ pub mod host;
 pub mod launch;
 mod lifecycle;
 mod limit_wait;
+mod linked_asks;
 pub mod local;
 mod lost;
 pub mod mcp;
@@ -426,6 +427,7 @@ struct Inner {
     /// One launch or reconnect at a time per agent (taken without the tabs lock).
     launch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     subs: subagents::Shared,
+    linked: linked_asks::LinkedAsks,
     /// Status changes waiting to run, oldest first (see [`Effect`]).
     effects: Mutex<VecDeque<Effect>>,
     /// Held by the one thread running effects (they run one at a time, in order).
@@ -593,6 +595,7 @@ impl AcpRuntime {
             next_gen: Mutex::new(0),
             launch_locks: Mutex::new(HashMap::new()),
             subs: Default::default(),
+            linked: Default::default(),
             effects: Mutex::new(VecDeque::new()),
             effects_running: Mutex::new(()),
         }));
@@ -624,6 +627,7 @@ impl AcpRuntime {
                         .load(std::sync::atomic::Ordering::Relaxed)
                     {
                         rt.sweep_asks(asks::ASK_GRACE_MS);
+                        rt.resume_linked_waits();
                     }
                 }
                 None => break,
@@ -1018,4 +1022,4 @@ impl AcpRuntime {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

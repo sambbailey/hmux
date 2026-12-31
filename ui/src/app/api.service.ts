@@ -1311,12 +1311,13 @@ export interface TriggersDto {
 export interface BoardChangedEvent {
   workspaceId: string;
 }
-export type BoardConfirmAction = 'start' | 'resume' | 'move' | 'send_back' | 'approve' | 'reset' | 'delete';
+export type BoardConfirmAction = 'start' | 'resume' | 'move' | 'send_back' | 'approve' | 'reset' | 'delete' | 'create' | 'update' | 'run';
 /** A Claude chat tab's board action waiting for the owner's Allow. */
 export interface BoardConfirmDto {
   id: number;
   agentId: string;
   workspaceId: string;
+  /** 0 for a schedule, which `ticketLabel` then names. */
   ticketId: number;
   /** `T-18.1` for a sub-task; absent from an older remote. */
   ticketLabel?: string;
@@ -1324,7 +1325,7 @@ export interface BoardConfirmDto {
   action: BoardConfirmAction;
   /** Move only: the target state. */
   to?: TicketState | null;
-  /** Send back: the notes; resume: the note, if any. */
+  /** Send back: the notes; resume: the note, if any; a schedule: what changes. */
   notes?: string | null;
   expiresMs: number;
 }
@@ -1597,9 +1598,10 @@ export class HmuxApi {
     return this.t.call('prefill_lead', { agentId, text });
   }
   /** Send a prompt to a Claude (ACP) tab, starting its adapter if needed.
-      `mentions`: agents named with `@`, which a Claude tab may then message. */
-  acpPrompt(agentId: string, text: string, files: string[] = [], mentions: string[] = []): Promise<void> {
-    return this.t.call('acp_prompt', { agentId, text, files, ...(mentions.length ? { mentions } : {}) });
+      `mentions`: agents named with `@`, which a Claude tab may then message;
+      `linkedMentions`: those on the linked workspace's other machine. */
+  acpPrompt(agentId: string, text: string, files: string[] = [], mentions: string[] = [], linkedMentions: { id: string; name: string }[] = []): Promise<void> {
+    return this.t.call('acp_prompt', { agentId, text, files, ...(mentions.length ? { mentions } : {}), ...(linkedMentions.length ? { linkedMentions } : {}) });
   }
   /** Cancel a Claude tab's running turn (answers an open permission card as cancelled). */
   /** Stops the turn; queued messages stay queued. */

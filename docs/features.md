@@ -118,6 +118,8 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 - **Advisor** (off by default): works on a cheaper model and moves to a stronger one when checks fail or the agent has to ask.
 - **Epics:** a lead agent splits work into sub-tasks, merges them together and answers their questions.
 - **Chats can message ticket agents** (off by default): tell a chat to message the agent building T-44, with no `@`.
+- **Let a chat manage the board:** tell it to, and it can answer planners' questions and approve finished plans (`board_answer`, `board_approve_plan`). It is told to leave questions about money, publishing, security, secrets, data loss and interrupting you to you. With agent tickets on **Hold for me**, only you approve plans.
+- **A linked machine's board, from a chat on the Mac:** the board tools take `machine: "<its name>"` and work on the tickets there: list, read, create, start, resume, answer, message, approve and so on. The app need not be open; the Mac goes over ssh, as it does for code. The other machine's own board settings decide: where agent tickets are on **Hold for me**, what needs your OK has to be done there, and messages need its **Chats can message ticket agents**. Both machines need this version of hmux.
 
 **Running without you**
 
@@ -127,7 +129,7 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
   - Questions within your level are decided and logged, also ones already open when you raise the level or turn Unattended on.
   - A merge that loses the race with other merges keeps trying, and the longest-waiting one lands first.
   - Must-ask questions still reach you.
-- **Schedules:** create tickets every few hours, daily, on weekdays or on chosen days.
+- **Schedules:** create tickets every few hours, daily, on weekdays or on chosen days. Claude can list, add, change, pause, run and delete them from a chat.
 - **Stops log:** each time a ticket stopped, why, for how long and who settled it.
 
 **Settings:** defaults for every workspace, with overrides per workspace. These cover prompts, column names, branch names, merge messages, models, limits and timeouts.
@@ -150,6 +152,7 @@ Full guide: [remote-daemon.md](remote-daemon.md).
 ## iPhone app
 
 - One list of open questions from your connected machines. Answer with a tap or a line of text.
+- Also lists, for every workspace, a planner's open questions and Backlog tickets whose plan waits for your approval: pick or type an answer, approve, or request changes, as on the ticket page. An entry that was answered, approved or revised meanwhile says it is no longer waiting. These alert you and keep the computer awake like any question, and show in the Mac's Overview.
 - Alerts when an agent needs you, but not while you are at the Mac.
 - Needs your own Apple push key and an app signed with your own Apple account.
 - It only answers questions: no chats, terminals or board, by design.
@@ -244,7 +247,8 @@ Which tools an agent has depends on its role and your settings.
 | Subagents | `spawn_agent`, `message_agent`, `wait_agent`, `stop_agent`, `close_agent`, `list_agents` |
 | Teams | `team_message`, `team_roster`, `team_tasks`, `task_add`, `task_claim`, `task_done` |
 | Other agents | `ask_agent`, `reply_agent` |
-| Board, from a chat | `board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`; asking you first: `board_start`, `board_resume`, `board_move`, `board_send_back`, `board_approve`, `board_reset`, `board_delete` |
+| Board, from a chat | `board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`, `board_approve_plan`, `board_message`; asking you first: `board_start`, `board_resume`, `board_move`, `board_send_back`, `board_approve`, `board_reset`, `board_delete` |
+| Schedules, from a chat | `board_schedule_list`, `board_schedule_get`; asking you first: `board_schedule_create`, `board_schedule_update` (turning one off never asks), `board_schedule_run_now`, `board_schedule_delete` |
 | Ticket agent | `ticket_get`, `ticket_progress`, `ticket_step_done`, `ticket_ask`, `ticket_answer`, `ticket_plan_change`, `ticket_create`, `ticket_nothing_to_do`, `ticket_submit_for_review` |
 | Planner | `plan_*` |
 | Reviewer | `review_pass`, `review_send_back`, `review_raise_ticket` |

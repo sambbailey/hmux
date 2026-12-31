@@ -410,6 +410,33 @@ fn autoplan_reviewer_ticket_waits_without_a_check_command() {
 }
 
 #[test]
+fn autoplan_a_chat_approves_a_waiting_plan_unless_the_board_holds() {
+    for mode in ["auto", "hold"] {
+        let e = env(json!({"agent_ticket_mode": mode}));
+        let t = e.add(CreatedBy::Reviewer(9), |n| n.proposed = true);
+        let board = |tool: &str| e.eng.board_call("chat-1", P, tool, &json!({"id": t}));
+        let early = board("board_approve_plan").unwrap_err();
+        e.save_plan(t, &[None]);
+        e.end_turn(t);
+        assert_eq!(e.phase(t), Phase::Ready);
+        let shown = board("board_get").unwrap();
+        assert!(
+            shown.contains("waits for the user's approval") && shown.contains("Steps:\n1. "),
+            "{shown}"
+        );
+        let done = board("board_approve_plan");
+        if mode == "hold" {
+            assert!(done.unwrap_err().contains("they approve the plan"));
+            assert_eq!(e.ticket(t).plan_approved_ms, None);
+            continue;
+        }
+        assert!(early.contains("still being planned"), "{early}");
+        assert!(done.unwrap().contains("It started"));
+        assert_eq!(e.ticket(t).state, TicketState::InProgress);
+    }
+}
+
+#[test]
 fn autoplan_retries_once_then_alerts() {
     let e = env(json!({}));
     let t = e.chat();
@@ -739,6 +766,25 @@ mod plan_ask {
             events(&e, t, "plan_answer"),
             [json!({"question": "Which port?", "answer": "80, please"})]
         );
+    }
+
+    #[test]
+    fn plan_ask_can_be_answered_from_a_chat_with_the_board() {
+        let (e, t, agent) = planning(json!({"agents_decide_up_to": 6}));
+        let board = |tool: &str, a: Value| e.eng.board_call("chat-1", P, tool, &a);
+        let answer = || board("board_answer", json!({"id": t, "text": "80"}));
+        assert!(answer().unwrap_err().contains("not waiting"));
+        ask(&e, &agent, args(7)).unwrap();
+        let shown = board("board_get", json!({"id": t})).unwrap();
+        assert!(shown.contains("The planner asks: Which port?"), "{shown}");
+        let approve = board("board_approve_plan", json!({"id": t})).unwrap_err();
+        assert!(approve.contains("question open"), "{approve}");
+        assert!(answer().unwrap().contains("Answered the planner"));
+        assert_eq!(e.phase(t), Phase::Running);
+        assert_eq!(events(&e, t, "plan_answer")[0]["answer"], "80");
+        assert!(e.host.calls().iter().any(|c| matches!(c,
+            HostCall::Prompt { agent: a, text, .. } if *a == agent && text == "80")));
+        assert!(answer().unwrap_err().contains("not waiting"));
     }
 
     #[test]
