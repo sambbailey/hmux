@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width" />
+<title>hmux · Full test runs in Settings › General</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark); layout from settings-panel.component.ts. */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --nav-bg: #0c0c0e; --surface: #141417; --hairline: #1c1c20; --border: #232328;
+  --field-border: #3a3a40; --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85; --selected: #1a1a1e;
+  --accent-fill: #45c46e; --switch-off: #2c2c32; --switch-knob: #fff;
+  --font-sans: 'Geist Sans', Geist, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.page { max-width: 960px; padding: 28px 24px; display: grid; gap: 32px; }
+h1 { margin: 0; font-size: 15px; font-weight: 600; }
+h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.dialog { display: flex; min-height: 330px; overflow: hidden; background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px; }
+.nav { flex: none; width: 190px; padding: 14px 10px; background: var(--nav-bg); border-right: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 1px; }
+.nav b { padding: 2px 10px 8px; font-size: 15px; font-weight: 600; }
+.item { display: flex; align-items: center; min-height: 26px; padding: 0 10px; border-radius: 6px; color: var(--text-2); }
+.item.on { background: var(--selected); color: var(--text); }
+.body { flex: 1; min-width: 0; padding: 34px 28px; }
+.cap { margin: 0 0 10px 2px; font-size: 11px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; }
+.group { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
+.group + .group { margin-top: 12px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 10px 12px; }
+.row + .row { border-top: 1px solid var(--hairline); }
+.note { margin-top: 2px; font-size: 12px; color: var(--text-3); }
+.switch { flex: none; position: relative; width: 32px; height: 18px; border-radius: 9px; background: var(--accent-fill); }
+.switch::after { content: ''; position: absolute; top: 2px; left: 16px; width: 14px; height: 14px; border-radius: 50%; background: var(--switch-knob); }
+.switch.off { background: var(--switch-off); }
+.switch.off::after { left: 2px; }
+.stepper { flex: none; display: flex; align-items: center; border: 1px solid var(--field-border); border-radius: 6px; overflow: hidden; }
+.stepper i { width: 26px; line-height: 24px; text-align: center; font-style: normal; font-size: 14px; color: var(--text-2); }
+.stepper b { min-width: 44px; line-height: 24px; text-align: center; font-weight: 400; font-variant-numeric: tabular-nums; border-inline: 1px solid var(--hairline); }
+.stepper.dis i { opacity: 0.5; color: var(--text-3); }
+.seg { flex: none; display: inline-flex; gap: 2px; padding: 2px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--border); }
+.seg span { min-width: 44px; height: 24px; padding: 0 10px; display: grid; place-items: center; border-radius: 5px; color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.seg .on { background: var(--selected); box-shadow: inset 0 0 0 1px var(--border); color: var(--text); }
+@media (max-width: 640px) { .nav { width: 52px; } .nav b, .item { font-size: 0; } .body { padding: 20px 14px; } }
+</style>
+</head>
+<body>
+<div class="page"><h1>Full test runs, in Settings › General</h1></div>
+<script>
+const NAV = ['General', 'Agents', 'Board', 'Simulators', 'Remotes', 'Notifications', 'Appearance', 'About'];
+const row = (label, note, ctl) => `<div class="row"><div><div>${label}</div>${note.map((n) => `<div class="note">${n}</div>`).join('')}</div>${ctl}</div>`;
+const sw = (on) => `<span class="switch ${on ? '' : 'off'}"></span>`;
+const step = (n, dis) => `<span class="stepper ${dis ? 'dis' : ''}"><i>−</i><b>${n}</b><i>+</i></span>`;
+const group = (...rows) => `<div class="group">${rows.join('')}</div>`;
+const queue = (on) => row('Queue full test runs', ['New chats in every workspace on this Mac are told to wait for a turn before running a whole test suite. Tickets always do. Open chats follow after a restart.'], sw(on));
+const DISK = 'Chats, tickets and checks share these. Each one after the first can take about 20 GB of disk for hmux’s own checks.';
+const many = row('Full runs at once', [DISK], step(2));
+const forced = row('Full runs at once', [DISK, 'Set to 3 by HMUX_FULL_RUNS in hmux’s environment, which wins over this setting.'], step(3, true));
+const awake = row('Keep this Mac awake', ['While working: until a minute after your agents finish. Always: also while hmux is closed. Closing the lid still sleeps the Mac.'], '<span class="seg"><span>Off</span><span class="on">While working</span><span>Always</span></span>');
+const dialog = (body) => `<div class="dialog"><div class="nav"><b>Settings</b>${NAV.map((n) => `<span class="item ${n === 'General' ? 'on' : ''}">${n}</span>`).join('')}</div><div class="body"><div class="cap">General</div>${body}</div></div>`;
+const parts = [
+  ['As it opens', dialog(group(awake) + group(queue(true), many))],
+  ['Switched off: the number stays, since tickets and checks still use it', group(queue(false), many)],
+  ['Set by an environment variable: the buttons are off', group(queue(true), forced)],
+];
+document.querySelector('.page').insertAdjacentHTML('beforeend', parts.map(([h, d]) => `<section><h2>${h}</h2>${d}</section>`).join(''));
+</script>
+</body>
+</html>

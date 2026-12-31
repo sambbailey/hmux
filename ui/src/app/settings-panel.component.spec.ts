@@ -2,7 +2,7 @@ import { THEMES } from './theme';
 import { vi } from 'vitest';
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { AgentId, HmuxApi, HooksStatus, SettingsDto } from './api.service';
+import { AgentId, FullRunsDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
 import { DEFAULT_SETTINGS } from './settings';
 import { MODELS } from './model';
@@ -148,6 +148,87 @@ describe('SettingsPanelComponent', () => {
     await settle(f);
     expect(api.updateSettings.mock.calls[0][0].showSimulators).toBe(false);
     expect(el.querySelector('hmx-sim-settings [role=switch]')!.getAttribute('aria-checked')).toBe('false');
+  });
+
+  describe('General: full test runs', () => {
+    const runs = (over: Partial<FullRunsDto> = {}): FullRunsDto => ({ runs: 2, max: 8, fromEnv: false, note: null, ...over });
+    const open = async (over: Partial<Record<string, unknown>> = {}) => {
+      const t = setup(
+        {
+          getFullRuns: vi.fn(async () => runs()),
+          setFullRuns: vi.fn(async (n: number) => runs({ runs: n })),
+          ...over,
+        },
+        { initialSection: 'general' },
+      );
+      await settle(t.f);
+      return t;
+    };
+    const btn = (el: HTMLElement, label: string) => el.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    const shown = (el: HTMLElement) => el.querySelector('.full-runs .font-value')!.textContent!.trim();
+
+    it('the switch saves queueFullRuns false', async () => {
+      const { f, el, api } = await open();
+      const sw = btn(el, 'Queue full test runs');
+      expect(sw.getAttribute('aria-checked')).toBe('true');
+      sw.click();
+      await settle(f);
+      expect(api.updateSettings.mock.calls[0][0].queueFullRuns).toBe(false);
+      expect(btn(el, 'Queue full test runs').getAttribute('aria-checked')).toBe('false');
+      expect(btn(el, 'More full runs at once').disabled).toBe(false);
+    });
+
+    it('+ saves the next number and shows it', async () => {
+      const setFullRuns = vi.fn(async (n: number) => runs({ runs: n }));
+      const { f, el } = await open({ setFullRuns });
+      expect(shown(el)).toBe('2');
+      btn(el, 'More full runs at once').click();
+      f.detectChanges();
+      expect(shown(el)).toBe('3');
+      await settle(f);
+      expect(setFullRuns).toHaveBeenCalledWith(3);
+      expect(shown(el)).toBe('3');
+      expect(el.querySelector('.save-state')!.textContent!.trim()).toBe('Saved');
+    });
+
+    it('− stops at 1 and + at the most', async () => {
+      let t = await open({ getFullRuns: vi.fn(async () => runs({ runs: 1 })) });
+      expect(btn(t.el, 'Fewer full runs at once').disabled).toBe(true);
+      expect(btn(t.el, 'More full runs at once').disabled).toBe(false);
+      TestBed.resetTestingModule();
+      t = await open({ getFullRuns: vi.fn(async () => runs({ runs: 8 })) });
+      expect(btn(t.el, 'More full runs at once').disabled).toBe(true);
+      expect(btn(t.el, 'Fewer full runs at once').disabled).toBe(false);
+    });
+
+    it('a number set in the environment turns the buttons off and names the variable', async () => {
+      const { el } = await open({ getFullRuns: vi.fn(async () => runs({ runs: 3, fromEnv: true })) });
+      expect(btn(el, 'Fewer full runs at once').disabled).toBe(true);
+      expect(btn(el, 'More full runs at once').disabled).toBe(true);
+      expect(el.querySelector('.full-runs')!.textContent).toContain('Set to 3 by HMUX_FULL_RUNS in hmux’s environment');
+    });
+
+    it('a failed save goes back to the saved number and says why', async () => {
+      const { f, el } = await open({
+        setFullRuns: vi.fn(async () => {
+          throw new Error('disk is full');
+        }),
+      });
+      btn(el, 'More full runs at once').click();
+      await settle(f);
+      expect(shown(el)).toBe('2');
+      expect(el.querySelector('.save-state')!.textContent!.trim()).toBe('Could not save: disk is full');
+    });
+
+    it('no stepper until the number is read, and an error if it cannot be', async () => {
+      const { el } = await open({
+        getFullRuns: vi.fn(async () => {
+          throw new Error('no home');
+        }),
+      });
+      expect(el.querySelector('.full-runs .stepper')).toBeNull();
+      expect(el.querySelector('.full-runs .field-error')!.textContent!.trim()).toBe('Could not read it: no home');
+    });
   });
 
   it('Simulators: the second switch saves agentSimulators', async () => {
