@@ -26,6 +26,7 @@ use super::{
 use crate::acp_runtime::TicketTools;
 use crate::api::misc::preview_data_url;
 use crate::eventlog;
+use crate::link::board::Fail;
 
 const SUBMIT_BOTH_TEXT: &str = "Submitted. The checks and the review are running at the same time. End your turn: you get one message if something must change.";
 
@@ -1997,22 +1998,74 @@ impl TicketTools for TicketEngine {
         // Only a chat of this machine comes this way, so a call is passed on once.
         let machine = args.get("machine").and_then(Value::as_str);
         let machine = machine.map(str::trim).unwrap_or_default();
-        if !matches!(
+        let here = matches!(
             machine.to_lowercase().as_str(),
             "" | "this mac" | "this machine"
-        ) {
-            return self.host().linked_board(project, machine, tool, args);
+        ) || self.host().is_this_machine(machine);
+        let create = tool == "board_create";
+        if !here {
+            let mut body = self
+                .host()
+                .linked_board(project, machine, tool, args)
+                .map_err(Fail::text)?;
+            if create {
+                let m = self.host().linked_machine(project);
+                body.push_str(&on_their_board(m.as_deref().unwrap_or(machine)));
+            }
+            return Ok(body);
+        }
+        // The machine new tickets run on, when it could not take this one.
+        let mut away = None;
+        if create && machine.is_empty() {
+            if let Some(m) = self.host().new_tickets_on(project) {
+                let numbered = |key: &str| match args.get(key) {
+                    None | Some(Value::Null) => false,
+                    Some(Value::String(s)) => !s.trim().is_empty(),
+                    Some(_) => true,
+                };
+                if numbered("parent_id") || numbered("after") {
+                    return Err(format!(
+                        "New tickets run on {m}, and each board has its own ticket numbers. Pass machine with parent_id or after: \"{m}\" or \"this mac\", whichever board that ticket is on."
+                    ));
+                }
+                match self.host().linked_board(project, &m, tool, args) {
+                    Ok(body) => return Ok(body + &on_their_board(&m)),
+                    // Nothing happened there, so it is safe to make one here.
+                    Err(Fail::NotSent(why) | Fail::Unlinked(why)) => away = Some((m, why)),
+                    Err(e) => return Err(e.text()),
+                }
+            }
         }
         let mut body = TicketEngine::board_call(self, agent_id, project, tool, args)?;
+        if create {
+            if let Some((m, why)) = away {
+                body.push_str(&format!(
+                    " New tickets run on {m}, but it could not be used, so this one is on this Mac's board. Tell the user. Reason: {why}"
+                ));
+            } else if self.host().linked_machine(project).is_some() {
+                body.push_str(" It is on this Mac's board.");
+            }
+        }
         if tool == "board_list" {
             if let Some(m) = self.host().linked_machine(project) {
                 body.push_str(&format!(
-                    "\nThis is this machine's board. This workspace is linked to {m}, which has its own board and ticket numbers: pass machine: \"{m}\" to use it.\n"
+                    "\nThis is this machine's board. This workspace is linked to {m}, which has its own board and ticket numbers: pass machine: \"{m}\" to use it."
                 ));
+                if self.host().new_tickets_on(project).is_some() {
+                    body.push_str(
+                        " New tickets go there unless board_create gets machine: \"this mac\".",
+                    );
+                }
+                body.push('\n');
             }
         }
         Ok(body)
     }
+}
+
+/// Ends the reply to a ticket made on the linked machine `m`.
+fn on_their_board(m: &str) -> String {
+    format!(" It is on {m}'s board: pass machine: \"{m}\" in later calls about it.")
 }
 
 /// Reply text for old steps `first..=last` that moved to start at `to`.

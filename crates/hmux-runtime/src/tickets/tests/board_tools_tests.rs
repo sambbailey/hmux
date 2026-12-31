@@ -1277,3 +1277,110 @@ fn board_message_reaches_a_working_agent_only_with_the_setting() {
     assert!(e.host.calls().iter().any(|c| matches!(c, HostCall::Prompt { agent, text, .. }
         if *agent == run.agent_id && text.contains("not from the user") && text.ends_with("Login is back."))));
 }
+
+fn linked(e: &Env, tool: &str, args: Value) -> Result<String, String> {
+    e.eng
+        .board_call(hmux_core::link_board::LINKED_CHAT, P, tool, &args)
+}
+
+/// The tool of each `linked_chat` line in a ticket's history, oldest first.
+fn linked_lines(e: &Env, id: u32) -> Vec<String> {
+    e.eng
+        .with_db(|db| db.events(P, id))
+        .unwrap()
+        .iter()
+        .filter(|ev| ev.kind == "linked_chat")
+        .map(|ev| ev.payload["tool"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn newest(e: &Env, id: u32) -> Option<String> {
+    linked_lines(e, id).pop()
+}
+
+fn to_review(e: &Env, id: u32) {
+    e.eng
+        .with_db(|db| {
+            db.transition(P, id, |t| {
+                t.state = TicketState::Review;
+                t.sub_status = None;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_linked_chats_changes_are_in_the_history() {
+    let Some(e) = env(json!({"auto_start": false, "agent_ticket_mode": "auto"})) else {
+        return;
+    };
+    linked(&e, "board_create", json!({"title": "From the Mac"})).unwrap();
+    assert_eq!(newest(&e, 1).as_deref(), Some("board_create"));
+    linked(&e, "board_update", json!({"id": 1, "title": "Renamed"})).unwrap();
+    assert_eq!(newest(&e, 1).as_deref(), Some("board_update"));
+
+    let t = user_ticket(&e, "Work").id;
+    linked(&e, "board_start", json!({"id": t})).unwrap();
+    e.eng.idle();
+    assert_eq!(newest(&e, t).as_deref(), Some("board_start"));
+    e.eng
+        .input(
+            P,
+            t,
+            Input::Ask {
+                question: "Which?".into(),
+                detail: None,
+                file: None,
+                approval: false,
+                level: None,
+                must_ask_reason: None,
+                options: vec![],
+            },
+        )
+        .unwrap();
+    linked(&e, "board_answer", json!({"id": t, "text": "The first"})).unwrap();
+    e.eng.idle();
+    assert_eq!(newest(&e, t).as_deref(), Some("board_answer"));
+    to_review(&e, t);
+    linked(&e, "board_send_back", json!({"id": t, "notes": "redo"})).unwrap();
+    e.eng.idle();
+    assert_eq!(newest(&e, t).as_deref(), Some("board_send_back"));
+
+    let p = user_ticket(&e, "Planned").id;
+    let step = crate::tickets::PlanStep {
+        n: 1,
+        title: "s".into(),
+        files: Vec::new(),
+        new_files: Vec::new(),
+        change: "c".into(),
+        check: "k".into(),
+        sub: None,
+        status: crate::tickets::StepStatus::Todo,
+        note: String::new(),
+    };
+    e.eng
+        .with_db(|db| {
+            db.set_design(P, p, "design")?;
+            db.set_plan(P, p, &[step])
+        })
+        .unwrap();
+    linked(&e, "board_approve_plan", json!({"id": p})).unwrap();
+    e.eng.idle();
+    assert_eq!(newest(&e, p).as_deref(), Some("board_approve_plan"));
+}
+
+#[test]
+fn only_a_linked_chats_changes_are_marked() {
+    let Some(e) = env(json!({"auto_start": false, "agent_ticket_mode": "auto"})) else {
+        return;
+    };
+    call(&e, "board_create", json!({"title": "Here"})).unwrap();
+    call(&e, "board_update", json!({"id": 1, "title": "Still here"})).unwrap();
+    assert!(linked_lines(&e, 1).is_empty());
+    linked(&e, "board_get", json!({"id": 1})).unwrap();
+    linked(&e, "board_list", json!({})).unwrap();
+    linked(&e, "board_reorder", json!({"ids": [1]})).unwrap();
+    linked(&e, "board_answer", json!({"id": 1, "text": "yes"})).unwrap_err();
+    assert!(linked_lines(&e, 1).is_empty());
+}

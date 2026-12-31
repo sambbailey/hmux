@@ -710,7 +710,13 @@ fn board_tools() -> Vec<Value> {
         board_tool("board_schedule_delete", asks("Delete a schedule for good. To pause it, turn it off with board_schedule_update. Tickets it created stay."), json!({"schedule": schedule_prop()}), &["schedule"]),
     ];
     for t in &mut tools {
-        t["inputSchema"]["properties"]["machine"] = json!({"type": "string", "description": "In a linked workspace, the other machine's name: the call then goes to its board, which has its own ticket numbers. Leave out for this machine."});
+        let machine = if t["name"] == "board_create" {
+            "In a linked workspace, the machine whose board gets the ticket: the other machine's name, or \"this mac\". Leave out to follow the user's \"New tickets run on\" setting; if that machine is away the ticket is made here. The reply names the machine. Name it yourself when you pass parent_id or after and that setting is the other machine."
+        } else {
+            "In a linked workspace, the other machine's name: the call then goes to its board, which has its own ticket numbers. Leave out for this machine."
+        };
+        t["inputSchema"]["properties"]["machine"] =
+            json!({"type": "string", "description": machine});
     }
     tools
 }
@@ -1062,7 +1068,7 @@ fn reply_of(data: Option<&Value>) -> Reply {
 
 /// Sent when a chat with the board tools connects. Some clients show only tool
 /// names until a tool is looked up, so what the board can do must be said here.
-const BOARD_INSTRUCTIONS: &str = "This workspace has a ticket board. If work has to wait for a ticket, offer to create a ticket that starts after it (board_create with after: \"T-3\"), or set after on an existing Backlog ticket with board_update. It then starts by itself when the board starts tickets automatically. Never tell the user to come back and say when. A ticket can wait for one ticket, not for a branch. For work that repeats, the board has schedules (board_schedule_list, board_schedule_create). A workspace linked to another machine has a board there too: board_list names it, and every board tool takes machine to use it.";
+const BOARD_INSTRUCTIONS: &str = "This workspace has a ticket board. If work has to wait for a ticket, offer to create a ticket that starts after it (board_create with after: \"T-3\"), or set after on an existing Backlog ticket with board_update. It then starts by itself when the board starts tickets automatically. Never tell the user to come back and say when. A ticket can wait for one ticket, not for a branch. For work that repeats, the board has schedules (board_schedule_list, board_schedule_create). A workspace linked to another machine has a board there too: board_list names it, and every board tool takes machine to use it. New tickets go where the user's \"New tickets run on\" setting says, unless you pass machine.";
 
 /// The `initialize` result for a tab offered `tools`, told to queue full test
 /// runs when `queue`.
@@ -1938,6 +1944,24 @@ mod tests {
                 "{role} {f}"
             );
         }
+    }
+
+    #[test]
+    fn board_create_says_where_a_ticket_goes() {
+        let t = listed("lead", "board");
+        let machine = |name: &str| {
+            let tool = t.iter().find(|x| x["name"] == name).unwrap();
+            tool["inputSchema"]["properties"]["machine"]["description"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let create = machine("board_create");
+        assert!(
+            create.contains("New tickets run on") && create.contains("this mac"),
+            "{create}"
+        );
+        assert!(machine("board_get").contains("Leave out for this machine"));
     }
 
     #[test]

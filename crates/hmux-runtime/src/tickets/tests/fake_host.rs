@@ -1,7 +1,7 @@
 //! Recording `TicketHost` for engine tests.
 
 use crate::tickets::host::EditSession;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use jiff::tz::TimeZone;
 
 use crate::acp_runtime::subagents::StartPicks;
+use crate::link::board::Fail;
 use crate::tickets::config::BoardConfig;
 use crate::tickets::confirm::ConfirmRequest;
 use crate::tickets::host::TicketHost;
@@ -160,6 +161,14 @@ pub struct FakeHost {
     /// between a transition and the engine's return, where a racing owner
     /// action would.
     pub on_needs_you: Mutex<Option<NeedsYouHook>>,
+    /// The linked machine's name.
+    pub linked: Mutex<Option<String>>,
+    /// New tickets run on the linked machine.
+    pub new_on_linked: AtomicBool,
+    /// What `linked_board` answers, in order.
+    pub linked_says: Mutex<VecDeque<Result<String, Fail>>>,
+    /// Each `linked_board` call: machine, tool, args.
+    pub linked_calls: Mutex<Vec<(String, String, serde_json::Value)>>,
     /// Runs when a starting ticket asks for a linked Mac's work.
     pub on_fresh_base: Mutex<Option<PromptHook>>,
 }
@@ -196,6 +205,10 @@ impl FakeHost {
             on_prompt: Mutex::new(None),
             on_stop: Mutex::new(None),
             on_needs_you: Mutex::new(None),
+            linked: Default::default(),
+            new_on_linked: Default::default(),
+            linked_says: Default::default(),
+            linked_calls: Default::default(),
             on_fresh_base: Mutex::new(None),
         }
     }
@@ -259,6 +272,39 @@ impl FakeHost {
 }
 
 impl TicketHost for FakeHost {
+    fn linked_machine(&self, _project: &str) -> Option<String> {
+        self.linked.lock().unwrap().clone()
+    }
+
+    fn new_tickets_on(&self, project: &str) -> Option<String> {
+        self.new_on_linked
+            .load(Ordering::SeqCst)
+            .then(|| self.linked_machine(project))
+            .flatten()
+    }
+
+    fn is_this_machine(&self, name: &str) -> bool {
+        name.eq_ignore_ascii_case("studio")
+    }
+
+    fn linked_board(
+        &self,
+        _project: &str,
+        machine: &str,
+        tool: &str,
+        args: &serde_json::Value,
+    ) -> Result<String, Fail> {
+        self.linked_calls
+            .lock()
+            .unwrap()
+            .push((machine.into(), tool.into(), args.clone()));
+        self.linked_says
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("no answer set for the linked machine")
+    }
+
     fn chat_mark(&self, agent_id: &str) -> Option<String> {
         self.marks.lock().unwrap().get(agent_id).cloned()
     }
