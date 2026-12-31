@@ -72,6 +72,18 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
           <div class="muted reviewing">Reviewing…{{ (ticket().reviewRound ?? 0) > 0 ? ' round ' + ((ticket().reviewRound ?? 0) + 1) + '/' + ((ticket().reviewMaxRounds ?? 0) + 1) : '' }}. Approve and send back unlock when it finishes.</div>
         </section>
       }
+      @if (ticket().subStatus === 'checking and reviewing') {
+        <section>
+          <h3 class="sec-title">Reviewer</h3>
+          <div class="muted reviewing">Reviewing while the checks run. Approve and send back unlock when both finish.</div>
+        </section>
+      }
+      @if (ticket().state === 'review' && ticket().subStatus === 'running checks') {
+        <section>
+          <h3 class="sec-title">Reviewer</h3>
+          <div class="muted reviewing">Review passed. Approve and send back unlock when the checks finish.</div>
+        </section>
+      }
       @if (verdicts(); as vs) {
         @if (vs.length) {
           <section>

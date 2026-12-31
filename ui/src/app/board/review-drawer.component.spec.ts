@@ -121,6 +121,20 @@ describe('ReviewDrawerComponent', () => {
     expect((btn(idle.el, 'Approve & merge') as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('locks them while the checks run beside or after the review', async () => {
+    for (const [subStatus, words] of [
+      ['checking and reviewing', 'Reviewing while the checks run. Approve and send back unlock when both finish.'],
+      ['running checks', 'Review passed. Approve and send back unlock when the checks finish.'],
+    ]) {
+      TestBed.resetTestingModule();
+      const { el } = await setup(ticket({ subStatus }));
+      expect(el.textContent).toContain(words);
+      expect((btn(el, 'Approve & merge') as HTMLButtonElement).disabled).toBe(true);
+      expect((btn(el, 'Send back') as HTMLButtonElement).disabled).toBe(true);
+      el.remove();
+    }
+  });
+
   it('shows summary, check result, files and diffs', async () => {
     const { el } = await setup(ticket());
     expect(el.textContent).toContain('Did the thing');

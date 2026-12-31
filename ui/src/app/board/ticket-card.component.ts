@@ -11,6 +11,14 @@ export function waitsForSlot(t: { state: string; subStatus?: string | null }): b
   return t.state === 'review' && t.subStatus === 'waiting for slot';
 }
 
+/** The one line of a ticket in Review whose checks still go, beside or after its review; null otherwise. */
+export function reviewAndChecks(t: TicketDto): string | null {
+  const both = t.subStatus === 'checking and reviewing';
+  if (t.state !== 'review' || (!both && t.subStatus !== 'running checks')) return null;
+  const review = !both ? 'Review passed' : t.reviewQueuePosition ? `In review queue #${t.reviewQueuePosition}` : 'Reviewing';
+  return `${review} · ${t.checks?.state === 'running' ? 'checks running' : 'checks waiting'}`;
+}
+
 /** How hmux's own planning of a ticket reads on its card and page. */
 export const AUTO_PLAN_WORDS: Record<AutoPlanState, string> = {
   queued: 'Waiting to be planned',
@@ -40,7 +48,7 @@ export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan' | 'checks'> & 
     case 'in_progress': return 'running';
     case 'blocked': return 'needs_you';
     // A sub-task waiting on its lead (ready to merge, or mid-conflict) is not done.
-    case 'review': return t.subStatus === 'proving' ? 'running' : t.subStatus === 'waiting for slot' || t.subStatus === 'ready to merge' || t.subStatus === 'conflict' || t.subStatus === 'waiting for main checkout' || t.subStatus === 'resolving conflict' || t.subStatus === 'waiting for you to apply' ? 'idle' : 'done';
+    case 'review': return t.subStatus === 'proving' ? 'running' : t.subStatus === 'waiting for slot' || t.subStatus === 'running checks' || t.subStatus === 'checking and reviewing' || t.subStatus === 'ready to merge' || t.subStatus === 'conflict' || t.subStatus === 'waiting for main checkout' || t.subStatus === 'resolving conflict' || t.subStatus === 'waiting for you to apply' ? 'idle' : 'done';
     case 'done': return 'done';
     default: return 'idle';
   }
@@ -206,6 +214,12 @@ export class TicketCardComponent {
     if (t.state === 'blocked') return { text: 'Needs you', kind: 'needs' };
     if (t.autoPlan && this.stuck()) return { text: autoPlanWords(t, this.waitsFor()), kind: 'needs' };
     // Before the problems: an earlier failure or retry must not hide what happens now.
+    const both = reviewAndChecks(t);
+    if (both) {
+      const round = this.round() > 1 ? `Review round ${this.round()}/${this.rounds()}` : '';
+      const title = [t.checks && checksLabel(t.checks), round, this.problems(), ...this.conflicts()].filter(Boolean).join('\n');
+      return { text: both, kind: 'plain', title: title || undefined };
+    }
     if (t.checks) return { text: checksLabel(t.checks), kind: 'plain', title: [this.problems(), ...this.conflicts()].filter(Boolean).join('\n') || undefined };
     if (waitsForSlot(t)) return { text: SENT_BACK_LINE, kind: 'plain' };
     if (t.state === 'review' && t.reviewQueuePosition) return { text: `In review queue · #${t.reviewQueuePosition}`, kind: 'reviewing' };
@@ -263,7 +277,7 @@ export class TicketCardComponent {
     return t.state === 'done' && t.activeMs ? formatDuration(t.activeMs) : '';
   });
   private readonly proofRunning = computed(() => this.ticket().proof === 'queued' || this.ticket().proof === 'proving');
-  protected readonly reviewing = computed(() => this.ticket().state === 'review' && this.ticket().subStatus === 'reviewing');
+  protected readonly reviewing = computed(() => this.ticket().state === 'review' && (this.ticket().subStatus === 'reviewing' || this.ticket().subStatus === 'checking and reviewing'));
   /** This review's number: the send-backs so far, plus this one. */
   protected readonly round = computed(() => (this.ticket().reviewRound ?? 0) + 1);
   /** Reviews a run gets at most: the allowed send-backs, plus the last. */

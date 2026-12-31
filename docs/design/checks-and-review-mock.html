@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>T-66 · Checks and review at the same time</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark, light). */
+.dark{--pane-bg:#0a0a0b;--surface:#141417;--hairline:#1c1c20;--border:#232328;--text:#ededef;--text-2:#a1a1a8;--text-3:#7c7c85;--st-running:#ededef;color-scheme:dark}
+.light{--pane-bg:#fff;--surface:#fff;--hairline:#ececef;--border:#e2e2e6;--text:#1b1b1f;--text-2:#4d4d55;--text-3:#66666e;--st-running:#1b1b1f;color-scheme:light}
+*{box-sizing:border-box}body{margin:0;background:var(--pane-bg);color:var(--text);font:13px/1.45 'Geist Sans',Geist,sans-serif}
+.page{padding:28px 32px 48px;max-width:1240px}h1{font-size:15px;font-weight:600;margin:0 0 4px}
+.cap{color:var(--text-3);font-size:12px;margin:0 0 14px;max-width:100ch}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,560px),1fr));gap:14px}
+.frame{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;padding:14px;border:1px solid var(--hairline);border-radius:12px;background:var(--pane-bg);color:var(--text)}
+.mono{font-family:'Geist Mono',monospace;font-variant-numeric:tabular-nums}
+.card{display:flex;flex-direction:column;gap:5px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:12px;min-width:0}
+.card b{font-size:13px;font-weight:600}.r{display:flex;align-items:center;gap:7px;min-height:16px;color:var(--text-3);min-width:0}
+.who{color:var(--text-2)}.l{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.e{margin-left:auto;flex:none;font-size:11px}
+.d{flex:none;width:6px;height:6px;border-radius:50%;background:var(--st-running)}.d.run{animation:pu 1.8s ease-in-out infinite}
+.d.wait{width:7px;height:7px;border:1.5px solid var(--text-3);background:transparent}.d.none{display:none}
+@keyframes pu{50%{opacity:.3}}@media(prefers-reduced-motion:reduce){.d{animation:none!important}}
+</style></head><body class="dark"><div class="page">
+<h1>T-66 · Checks and review at the same time</h1>
+<p class="cap">One status line, as the owner picked. The ticket is in the Review column from submit. The dot and the time are the checks', as today. Hovering the line gives the full words, such as “Waiting to run checks · after T-54”. Dark, then light.</p>
+<div id="o" class="pair"></div></div><script>
+const cards=[
+['Both at work','Reviewer','run','Reviewing · checks running','3:05'],
+['Checks wait their turn','Reviewer','wait','Reviewing · checks waiting','2:10'],
+['No reviewer free yet','Claude','run','In review queue #2 · checks running','1:12'],
+['Review passed first','Claude','run','Review passed · checks running','6:40'],
+['Checks passed first (as today)','Reviewer','none','Reviewing…','']];
+const card=([n,who,d,l,t])=>`<div class="card"><b>${n}</b><div class="r"><span class="who">${who}</span><span class="e mono">T-66</span></div><div class="r"><span class="d ${d}"></span><span class="l" title="${l}">${l}</span><span class="e mono">${t}</span></div></div>`;
+document.getElementById('o').innerHTML=['dark','light'].map(t=>`<div class="frame ${t}">${cards.map(card).join('')}</div>`).join('');
+</script></body></html>
