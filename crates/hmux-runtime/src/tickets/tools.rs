@@ -14,8 +14,8 @@ use super::config::{self, AgentTicketMode};
 use super::engine::{lock, snapshot, AskSlot, TicketEngine};
 use super::git;
 use super::machine::{
-    self, block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_CONFLICT, SUB_MERGE_WAIT,
-    SUB_MERGING, SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
+    self, block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_CHECKING_AND_REVIEWING, SUB_CONFLICT,
+    SUB_MERGE_WAIT, SUB_MERGING, SUB_READY, SUB_RUNNING_CHECKS,
 };
 use super::plan::{ground_steps, StepInput};
 use super::stops::{EndedBy, StopKind};
@@ -25,6 +25,8 @@ use super::{
 use crate::acp_runtime::TicketTools;
 use crate::api::misc::preview_data_url;
 use crate::eventlog;
+
+const SUBMIT_BOTH_TEXT: &str = "Submitted. The checks and the review are running at the same time. End your turn: you get one message if something must change.";
 
 const SUBMIT_WAIT_SLACK: Duration = Duration::from_secs(60);
 const SUBMIT_PENDING_TEXT: &str = "Still running checks; you'll be told the result.";
@@ -605,9 +607,7 @@ impl TicketEngine {
             .with_db(|db| db.ticket(&run.project_id, run.ticket_id))
             .ok()
             .flatten()
-            .is_some_and(|t| {
-                t.state == TicketState::Review && t.sub_status.as_deref() == Some(SUB_REVIEWING)
-            });
+            .is_some_and(|t| machine::under_review(&t));
         if live {
             Ok(run)
         } else {
@@ -624,14 +624,18 @@ impl TicketEngine {
                 if summary.is_empty() {
                     return Err("review_pass needs a summary".into());
                 }
-                self.input(
-                    project,
-                    id,
-                    Input::ReviewPass {
-                        summary: summary.to_string(),
-                    },
-                )
-                .map_err(|e| e.to_string())?;
+                let passed = self
+                    .input(
+                        project,
+                        id,
+                        Input::ReviewPass {
+                            summary: summary.to_string(),
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                if machine::checks_pending(&passed) {
+                    return Ok("Verdict recorded: pass. The checks are still running; the ticket goes on when they pass. You are done.".into());
+                }
                 Ok(if cfg.reviewer_auto_merge {
                     "Verdict recorded: pass. The ticket is being merged. You are done."
                 } else {
@@ -1337,16 +1341,22 @@ impl TicketEngine {
             .map_err(|e| e.to_string())?
             .last()
             .map_or(0, |e| e.id);
-        self.input(
-            project,
-            id,
-            Input::Submit {
-                summary: summary.to_string(),
-                has_commits,
-                dirty,
-            },
-        )
-        .map_err(|e| e.to_string())?;
+        let submitted = self
+            .input(
+                project,
+                id,
+                Input::Submit {
+                    summary: summary.to_string(),
+                    has_commits,
+                    dirty,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        // Either side may answer now, so its one message comes as a prompt. The
+        // returned ticket, not a fresh read: a fast failure is told only once.
+        if submitted.sub_status.as_deref() == Some(SUB_CHECKING_AND_REVIEWING) {
+            return Ok(SUBMIT_BOTH_TEXT.into());
+        }
 
         // Wait for the checks worker (if any) to report back, but not forever:
         // the checks have their own timeout, plus slack for the merge-free tail.

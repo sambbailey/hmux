@@ -172,7 +172,7 @@ fn ticket_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ticket_submit_for_review",
-            "description": "Submit your finished work for review. Commit everything first. It runs the project's checks and returns when they finish: either the ticket is in Review, or you get the failure to fix.",
+            "description": "Submit your finished work for review. Commit everything first. It runs the project's checks. With a reviewer it returns at once, and you get a message if something must change. Without one it returns when the checks finish: either the ticket is in Review, or you get the failure to fix.",
             "inputSchema": {"type": "object", "properties": {
                 "summary": {"type": "string", "description": "Required, must not be empty. What changed and why, how you verified it, anything the reviewer should look at."}
             }, "required": ["summary"]}

@@ -6236,14 +6236,15 @@ fn without_a_check_command_the_agent_runs_the_suite_once() {
 }
 
 #[test]
-fn the_reviewer_knows_the_checks_passed() {
+fn the_reviewer_is_not_told_the_checks_passed() {
     let mut cfg = reviewer_cfg();
     cfg["check_command"] = json!("true");
     let Some((e, reviewer)) = reviewing(cfg) else {
         return;
     };
     let text = prompts_to(&e, &reviewer).remove(0);
-    assert!(text.contains("already passed on this commit"), "{text}");
+    assert!(!text.contains("already passed on this commit"), "{text}");
+    assert!(text.contains("are running on this commit now"), "{text}");
 }
 
 #[test]

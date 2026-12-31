@@ -10,7 +10,7 @@ use crate::tickets::db::Db;
 use crate::tickets::engine::{AgentEvent, TicketEngine};
 use crate::tickets::fake_host::{FakeHost, HostCall};
 use crate::tickets::git;
-use crate::tickets::machine::Input;
+use crate::tickets::machine::{Input, SUB_REVIEWING};
 use crate::tickets::{config, CreatedBy, NewTicket, Ticket, TicketState};
 use hmux_core::must_ask::{self, MustAsk, LEVEL_SCALE, OLD_LEVEL_SCALE, REASONS};
 
@@ -1773,6 +1773,10 @@ fn epic_reviewer_sees_the_subtasks_current_steps_and_decisions() {
                 Ok(vec![])
             })
         })
+        .unwrap();
+    // The claim a free reviewer slot makes before its tab is started.
+    e.eng
+        .with_db(|db| db.set_review_agent(P, 1, Some("starting")))
         .unwrap();
     e.eng.start_reviewer(P, 1).unwrap();
     let sent = prompts(&e);
@@ -3558,4 +3562,75 @@ fn an_open_must_ask_carries_its_label() {
             .expect("open ask");
         assert_eq!(open.must_ask.as_deref(), Some(label), "{tool}");
     }
+}
+
+// ---- checks and review at the same time ----
+
+/// T-1 on a board with a reviewer and a check that waits for the returned
+/// file, which gives its exit code; submitted through the tool.
+fn submitted_to_both() -> Option<(Env, tempfile::TempDir, String)> {
+    let dir = tempfile::tempdir().unwrap();
+    let command = format!(
+        "until [ -e '{g}' ]; do [ -d '{d}' ] || exit 1; sleep 0.02; done; exit $(cat '{g}')",
+        g = dir.path().join("gate").display(),
+        d = dir.path().display()
+    );
+    let e = env(json!({"reviewer_enabled": true, "check_command": command}))?;
+    commit_file(&e, "w.txt");
+    let out = call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    assert!(
+        out.starts_with("Submitted. The checks and the review"),
+        "{out}"
+    );
+    Some((e, dir, out))
+}
+
+fn gate(dir: &Path, code: &str) {
+    std::fs::write(dir.join("tmp"), code).unwrap();
+    std::fs::rename(dir.join("tmp"), dir.join("gate")).unwrap();
+}
+
+fn agent_messages(e: &Env) -> Vec<String> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::Prompt { agent, text, .. } if agent == AGENT => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn submit_returns_while_both_run() {
+    let Some((e, dir, _)) = submitted_to_both() else {
+        return;
+    };
+    let t = ticket(&e, 1);
+    assert_eq!(t.sub_status.as_deref(), Some("checking and reviewing"));
+    let before = agent_messages(&e).len();
+    gate(dir.path(), "1");
+    e.eng.idle();
+    assert_eq!(agent_messages(&e).len(), before + 1);
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn a_pass_during_the_checks_says_so() {
+    let Some((e, dir, _)) = submitted_to_both() else {
+        return;
+    };
+    let reviewer = || e.eng.detail(P, 1).unwrap().run.unwrap().review_agent_id;
+    let end = Instant::now() + Duration::from_secs(20);
+    let tab = loop {
+        if let Some(a) = reviewer().filter(|a| a != "starting") {
+            break a;
+        }
+        assert!(Instant::now() < end, "no reviewer");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let out = rcall(&e, &tab, "review_pass", json!({"summary": "ok"})).unwrap();
+    assert!(out.contains("The checks are still running"), "{out}");
+    gate(dir.path(), "0");
+    e.eng.idle();
 }
