@@ -1215,3 +1215,37 @@ fn a_leads_sub_task_on_a_running_epic_is_not_gated() {
         .unwrap();
     assert!(!crate::tickets::autoplan::unplanned(&sub, None));
 }
+
+#[test]
+fn board_tools_name_both_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = format!(
+        "until [ -e '{g}' ]; do [ -d '{d}' ] || exit 1; sleep 0.02; done",
+        g = dir.path().join("gate").display(),
+        d = dir.path().display()
+    );
+    let Some(e) = env(json!({"reviewer_enabled": true, "check_command": command})) else {
+        return;
+    };
+    user_ticket(&e, "one");
+    e.eng.idle();
+    let submit = Input::Submit {
+        summary: "done".into(),
+        has_commits: true,
+        dirty: false,
+    };
+    e.eng.input(P, 1, submit).unwrap();
+    let until = |what: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !call(&e, "board_list", json!({})).unwrap().contains(what) {
+            assert!(Instant::now() < end, "never read {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    until("T-1 [review: reviewing, running checks for ");
+    let summary = "ok".into();
+    e.eng.input(P, 1, Input::ReviewPass { summary }).unwrap();
+    until("T-1 [review: review passed, running checks for ");
+    std::fs::write(dir.path().join("gate"), "").unwrap();
+    e.eng.idle();
+}

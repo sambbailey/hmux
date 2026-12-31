@@ -298,6 +298,38 @@ describe('TicketCardComponent checks queue', () => {
     const el = render({ subStatus: 'running checks', checksQueued: true, progress: 'writing tests' });
     expect(el.querySelector('.line')?.textContent).toBe('Waiting to run checks');
   });
+
+  describe('in Review, beside the reviewer', () => {
+    const card = (over: Partial<TicketDto>) => {
+      TestBed.resetTestingModule();
+      const el = render({ state: 'review', subStatus: 'checking and reviewing', ...over });
+      return { read: read(el), who: el.querySelector('.who')?.textContent, title: el.querySelector('.line')?.getAttribute('title') ?? '' };
+    };
+
+    it('gives both states on one line', () => {
+      expect(card({ checks: at('running') })).toMatchObject({ read: ['Reviewing · checks running', '1:05', 'checks'], who: 'Reviewer' });
+      const waiting = card({ checks: at('waiting', 'T-54') });
+      expect(waiting.read).toEqual(['Reviewing · checks waiting', '1:05', 'limited']);
+      expect(waiting.title).toContain('Waiting to run checks · after T-54');
+      expect(card({ checks: at('running'), reviewQueuePosition: 2 })).toMatchObject({ read: ['In review queue #2 · checks running', '1:05', 'checks'], who: 'Claude' });
+    });
+
+    it('says the review passed while the checks go on', () => {
+      expect(card({ subStatus: 'running checks', checks: at('running') })).toMatchObject({ read: ['Review passed · checks running', '1:05', 'checks'], who: 'Claude' });
+      expect(card({ subStatus: 'running checks', checks: at('waiting') }).read[0]).toBe('Review passed · checks waiting');
+    });
+
+    it('keeps the round in the tooltip', () => {
+      const el = card({ checks: at('running'), reviewRound: 1, reviewMaxRounds: 3 });
+      expect(el.read[0]).toBe('Reviewing · checks running');
+      expect(el.title).toContain('round 2/4');
+    });
+
+    it('leaves a merge and a blocked ticket as they were', () => {
+      expect(card({ subStatus: 'merging', checks: at('running') }).read[0]).toBe('Running checks');
+      expect(card({ state: 'blocked', checks: at('running') }).read[0]).toBe('Needs you');
+    });
+  });
 });
 
 describe('TicketCardComponent with Proof', () => {

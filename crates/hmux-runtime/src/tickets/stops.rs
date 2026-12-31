@@ -11,9 +11,9 @@ use serde_json::Value;
 use super::db::Db;
 use super::engine::TicketEngine;
 use super::machine::{
-    block_kind, Input, BLOCK_ASK, BLOCK_CHECKS, BLOCK_ERROR, BLOCK_MERGE, BLOCK_PERMISSION,
-    BLOCK_STOPPED, SUB_APPLY, SUB_MERGE_WAIT, SUB_MERGING, SUB_PROVING, SUB_REVIEWING,
-    SUB_WAITING_SLOT,
+    block_kind, checks_pending, Input, BLOCK_ASK, BLOCK_CHECKS, BLOCK_ERROR, BLOCK_MERGE,
+    BLOCK_PERMISSION, BLOCK_STOPPED, SUB_APPLY, SUB_MERGE_WAIT, SUB_MERGING, SUB_PROVING,
+    SUB_REVIEWING, SUB_WAITING_SLOT,
 };
 use super::{Ticket, TicketState};
 
@@ -111,8 +111,13 @@ impl StopKind {
         let merging = matches!(sub, Some(SUB_MERGING | SUB_MERGE_WAIT));
         // Sent back and waiting for a slot: nothing for the owner to do.
         let back = sub == Some(SUB_WAITING_SLOT);
-        let waits_in_review =
-            review && !merging && !back && sub != Some(SUB_REVIEWING) && sub != Some(SUB_PROVING);
+        let checking = checks_pending(t);
+        let waits_in_review = review
+            && !merging
+            && !back
+            && !checking
+            && sub != Some(SUB_REVIEWING)
+            && sub != Some(SUB_PROVING);
         match self {
             StopKind::Question => blocked(BLOCK_ASK),
             StopKind::Permission => blocked(BLOCK_PERMISSION),
@@ -120,7 +125,9 @@ impl StopKind {
             StopKind::TabExited => blocked(BLOCK_ERROR),
             StopKind::Checks => blocked(BLOCK_CHECKS),
             StopKind::MergeWaiting => review && merging,
-            StopKind::MergeFailed => blocked(BLOCK_MERGE) || (review && !merging && !back),
+            StopKind::MergeFailed => {
+                blocked(BLOCK_MERGE) || (review && !merging && !back && !checking)
+            }
             StopKind::ReviewRounds
             | StopKind::ReviewerFailed
             | StopKind::ProofRounds

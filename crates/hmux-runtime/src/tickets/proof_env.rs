@@ -29,6 +29,7 @@ pub fn build(turn: &Slot, cmd: &str, cwd: &Path, out: &Path, timeout: Duration) 
         timed_out: false,
         output_tail,
         duration_ms: 0,
+        stopped: false,
     };
     if let Err(e) = fs::create_dir_all(out) {
         return failed(format!("cannot create {}: {e}", out.display()));
@@ -42,6 +43,7 @@ pub fn build(turn: &Slot, cmd: &str, cwd: &Path, out: &Path, timeout: Duration) 
         timeout,
         16_384,
         &[("HMUX_PROOF_OUT", &out_text)],
+        &|| false,
     );
     let empty = fs::read_dir(out).map_or(true, |mut d| d.next().is_none());
     if outcome.exit_code == Some(0) && !outcome.timed_out && empty {

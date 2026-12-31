@@ -11,7 +11,7 @@ use super::*;
 use crate::acp_runtime::TicketTools;
 use crate::tickets::fake_host::{FakeHost, HostCall};
 use crate::tickets::host::EditSession;
-use crate::tickets::machine::Input;
+use crate::tickets::machine::{Effect, Input};
 use crate::tickets::{config, git};
 use crate::tickets::{CreatedBy, NewTicket, TicketKind, TicketState};
 
@@ -5583,8 +5583,9 @@ fn gated_check(dir: &Path) -> (String, impl Fn(&str)) {
     let gate = dir.join("gate");
     let tmp = dir.join("tmp");
     let command = format!(
-        "until [ -e '{g}' ]; do sleep 0.02; done; r=$(cat '{g}'); rm '{g}'; exit $r",
-        g = gate.display()
+        "until [ -e '{g}' ]; do [ -d '{d}' ] || exit 1; sleep 0.02; done; r=$(cat '{g}'); rm '{g}'; exit $r",
+        g = gate.display(),
+        d = dir.display()
     );
     let release = move |code: &str| {
         std::fs::write(&tmp, code).unwrap();
@@ -6235,14 +6236,15 @@ fn without_a_check_command_the_agent_runs_the_suite_once() {
 }
 
 #[test]
-fn the_reviewer_knows_the_checks_passed() {
+fn the_reviewer_is_not_told_the_checks_passed() {
     let mut cfg = reviewer_cfg();
     cfg["check_command"] = json!("true");
     let Some((e, reviewer)) = reviewing(cfg) else {
         return;
     };
     let text = prompts_to(&e, &reviewer).remove(0);
-    assert!(text.contains("already passed on this commit"), "{text}");
+    assert!(!text.contains("already passed on this commit"), "{text}");
+    assert!(text.contains("are running on this commit now"), "{text}");
 }
 
 #[test]
@@ -6408,6 +6410,475 @@ fn an_unchecked_catch_up_is_rechecked() {
     move_base(&e);
     approve_to_done(&e);
     assert_eq!(check_count(&e, run), 2);
+}
+
+// ---- cancelling checks ----
+
+fn stop_checks(e: &Env, id: u32) {
+    let t = state(e, id);
+    let run = e.eng.detail(P, id).unwrap().run;
+    e.eng
+        .exec(P, &t, run.as_ref(), vec![Effect::StopChecks])
+        .unwrap();
+}
+
+/// T-1 running its gated check and T-2 waiting behind it.
+fn two_at_checks(command: &str) -> Option<Env> {
+    let e = running(json!({"check_command": command}), 2)?;
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("running", || is(&e, 1, ChecksState::Running));
+    e.eng.input(P, 2, submit()).unwrap();
+    wait_until("waiting", || is(&e, 2, ChecksState::Waiting));
+    Some(e)
+}
+
+fn run_of(e: &Env, id: u32) -> i64 {
+    e.eng.detail(P, id).unwrap().run.unwrap().id
+}
+
+fn checked_of(e: &Env, run: i64) -> Option<String> {
+    e.eng.with_db(|db| db.checked_sha(run)).unwrap()
+}
+
+#[test]
+fn stopping_checks_frees_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (command, release) = gated_check(dir.path());
+    let Some(e) = two_at_checks(&command) else {
+        return;
+    };
+    stop_checks(&e, 1);
+    wait_until("second runs", || is(&e, 2, ChecksState::Running));
+    wait_until("first gone", || checks(&e, 1).is_none());
+    let run = run_of(&e, 1);
+    assert_eq!(check_count(&e, run), 0);
+    assert_eq!(checked_of(&e, run), None);
+    release("0");
+    e.eng.idle();
+}
+
+#[test]
+fn stopping_a_waiting_check_leaves_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (command, release) = gated_check(dir.path());
+    let Some(e) = two_at_checks(&command) else {
+        return;
+    };
+    stop_checks(&e, 2);
+    wait_until("second left", || checks(&e, 2).is_none());
+    assert!(is(&e, 1, ChecksState::Running));
+    release("0");
+    e.eng.idle();
+}
+
+#[test]
+fn a_new_submit_forgets_the_last_checked_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (command, release) = gated_check(dir.path());
+    let Some(e) = running(json!({"check_command": command}), 1) else {
+        return;
+    };
+    let run = run_of(&e, 1);
+    e.eng.with_db(|db| db.set_checked_sha(run, "old")).unwrap();
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("running", || is(&e, 1, ChecksState::Running));
+    assert_eq!(checked_of(&e, run), None);
+    release("0");
+    e.eng.idle();
+}
+
+#[test]
+fn never_still_checks_a_commit_nothing_checked() {
+    let Some((e, run)) = recheck_board(None, "never") else {
+        return;
+    };
+    e.eng.with_db(|db| db.clear_checked_sha(run)).unwrap();
+    approve_to_done(&e);
+    assert_eq!(check_count(&e, run), 2);
+}
+
+// ---- checks and review at the same time ----
+
+/// A reviewer and a gated check command that says BOOM; `extra` config on top.
+fn both_env(extra: Value) -> Option<(Env, tempfile::TempDir, impl Fn(&str))> {
+    let dir = tempfile::tempdir().unwrap();
+    let (command, release) = gated_check(dir.path());
+    let pids = dir.path().join("pids");
+    let mut cfg = reviewer_cfg();
+    cfg["check_command"] = json!(format!(
+        "echo BOOM; echo $$ >> '{}'; {command}",
+        pids.display()
+    ));
+    cfg.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let e = env(cfg)?;
+    Some((e, dir, release))
+}
+
+/// Submit T-`id` and wait for its reviewer to have its prompt; returns its tab.
+fn send_in(e: &Env, id: u32, file: &str) -> String {
+    work(e, id, file, "x\n");
+    e.eng.input(P, id, submit()).unwrap();
+    wait_until("reviewer", || {
+        reviewer_of(e, id).is_some_and(|a| !agent_prompts(e, &a).is_empty())
+    });
+    reviewer_of(e, id).unwrap()
+}
+
+/// [`both_env`] with T-1 submitted: (env, gate, release, agent, reviewer).
+#[allow(clippy::type_complexity)]
+fn both_going(extra: Value) -> Option<(Env, tempfile::TempDir, impl Fn(&str), String, String)> {
+    let (e, dir, release) = both_env(extra)?;
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    let agent = agent_of(&e, 1);
+    let reviewer = send_in(&e, 1, "b.txt");
+    wait_until("running", || is(&e, 1, ChecksState::Running));
+    Some((e, dir, release, agent, reviewer))
+}
+
+fn review_passes(e: &Env, id: u32) {
+    let summary = "ok".into();
+    e.eng.input(P, id, Input::ReviewPass { summary }).unwrap();
+}
+
+fn review_sends_back(e: &Env, id: u32) {
+    let notes = "FIX THE THING".into();
+    e.eng.input(P, id, Input::ReviewSendBack { notes }).unwrap();
+}
+
+fn sub_is(e: &Env, id: u32, sub: &str) -> bool {
+    state(e, id).sub_status.as_deref() == Some(sub)
+}
+
+fn rounds(e: &Env, id: u32) -> (u32, u32) {
+    let run = e.eng.detail(P, id).unwrap().run.unwrap();
+    (run.review_rounds, run.check_failures)
+}
+
+#[test]
+fn both_start_on_submit() {
+    let Some((e, _dir, release, _, _)) = both_going(json!({})) else {
+        return;
+    };
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    assert!(sub_is(&e, 1, "checking and reviewing"));
+    assert!(is(&e, 1, ChecksState::Running));
+    release("0");
+    e.eng.idle();
+    assert!(sub_is(&e, 1, "reviewing"));
+}
+
+#[test]
+fn it_merges_only_after_both() {
+    for checks_first in [true, false] {
+        let Some((e, _dir, release, _, _)) = both_going(json!({"reviewer_auto_merge": true}))
+        else {
+            return;
+        };
+        let base = base_sha(&e);
+        let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+        if checks_first {
+            release("0");
+            wait_until("checked", || sub_is(&e, 1, "reviewing"));
+        } else {
+            review_passes(&e, 1);
+            wait_until("reviewed", || sub_is(&e, 1, "running checks"));
+        }
+        assert_eq!(base_sha(&e), base, "checks_first={checks_first}");
+        if checks_first {
+            review_passes(&e, 1);
+        } else {
+            release("0");
+        }
+        e.eng.idle();
+        assert_eq!(state(&e, 1).state, TicketState::Done);
+        assert_ne!(base_sha(&e), base);
+        let events = e.eng.with_db(|db| db.events(P, 1)).unwrap();
+        let pass = events.iter().find(|x| x.kind == "review_pass").unwrap();
+        assert_eq!(checked_of(&e, run.id), run.submitted_sha);
+        assert_eq!(pass.payload["sha"].as_str(), run.submitted_sha.as_deref());
+    }
+}
+
+#[test]
+fn failed_checks_send_one_message() {
+    let Some((e, _dir, release, agent, reviewer)) = both_going(json!({})) else {
+        return;
+    };
+    let before = agent_prompts(&e, &agent).len();
+    release("1");
+    e.eng.idle();
+    let texts = agent_prompts(&e, &agent);
+    assert_eq!(texts.len(), before + 1, "{texts:?}");
+    assert!(texts[before].contains("BOOM"), "{}", texts[before]);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert!(e
+        .host
+        .calls()
+        .contains(&HostCall::Archive(reviewer.clone())));
+    assert_eq!(rounds(&e, 1), (0, 1));
+    let verdict = json!({"summary": "ok"});
+    assert!(e
+        .eng
+        .review_call(&reviewer, "review_pass", &verdict)
+        .is_err());
+}
+
+#[test]
+fn a_send_back_kills_the_checks() {
+    let cfg = json!({"reviewer_max_concurrent": 2});
+    let Some((e, dir, release, agent, _)) = both_going(cfg) else {
+        return;
+    };
+    e.eng.create(P, nt("other", false)).unwrap();
+    wait_until("second starts", || {
+        e.eng.with_db(|db| db.active_run(P, 2)).unwrap().is_some()
+    });
+    send_in(&e, 2, "c.txt");
+    wait_until("second waits", || is(&e, 2, ChecksState::Waiting));
+    let pid: i32 = std::fs::read_to_string(dir.path().join("pids"))
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let before = agent_prompts(&e, &agent).len();
+    review_sends_back(&e, 1);
+    wait_until("second runs", || is(&e, 2, ChecksState::Running));
+    // SAFETY: signal 0 only asks whether the process exists.
+    wait_until("first killed", || unsafe { libc::kill(pid, 0) } != 0);
+    let texts = agent_prompts(&e, &agent);
+    assert_eq!(texts.len(), before + 1, "{texts:?}");
+    assert!(texts[before].contains("FIX THE THING"));
+    assert!(!texts[before].contains("BOOM"));
+    release("0");
+    e.eng.idle();
+}
+
+#[test]
+fn both_failing_sends_one_message() {
+    let Some((e, _dir, release, agent, _)) = both_going(json!({})) else {
+        return;
+    };
+    let before = agent_prompts(&e, &agent).len();
+    review_sends_back(&e, 1);
+    wait_until("checks gone", || checks(&e, 1).is_none());
+    release("1");
+    e.eng.idle();
+    assert_eq!(agent_prompts(&e, &agent).len(), before + 1);
+    assert_eq!(rounds(&e, 1), (1, 0));
+}
+
+#[test]
+fn a_resubmit_is_not_judged_by_the_old_checks() {
+    let Some((e, _dir, release, _, _)) = both_going(json!({})) else {
+        return;
+    };
+    let run = run_of(&e, 1);
+    review_sends_back(&e, 1);
+    send_in(&e, 1, "c.txt");
+    wait_until("new check runs", || {
+        e.eng.check_entries(Some((P, 1))).len() == 1 && is(&e, 1, ChecksState::Running)
+    });
+    assert_eq!(check_count(&e, run), 0);
+    release("0");
+    e.eng.idle();
+    assert_eq!(check_count(&e, run), 1);
+    assert!(sub_is(&e, 1, "reviewing"));
+}
+
+#[test]
+fn failed_checks_go_back_on_a_full_board() {
+    let Some((e, _dir, release)) = both_env(json!({"max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    send_in(&e, 1, "b.txt");
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    release("1");
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::InProgress, None));
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+
+    send_in(&e, 1, "c.txt");
+    release("0");
+    wait_until("second starts", || {
+        state(&e, 2).state == TicketState::InProgress
+    });
+    e.eng.idle();
+    review_sends_back(&e, 1);
+    e.eng.idle();
+    assert!(waits_for_slot(&e, 1), "{:?}", state(&e, 1));
+}
+
+#[test]
+fn reviewers_still_wait_for_a_free_reviewer() {
+    let Some((e, _dir, release, _, _)) = both_going(json!({"reviewer_max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("other", false)).unwrap();
+    wait_until("second starts", || {
+        e.eng.with_db(|db| db.active_run(P, 2)).unwrap().is_some()
+    });
+    work(&e, 2, "c.txt", "x\n");
+    e.eng.input(P, 2, submit()).unwrap();
+    wait_until("second waits", || is(&e, 2, ChecksState::Waiting));
+    assert_eq!(reviewer_tabs(&e), 1);
+    assert_eq!(reviewer_of(&e, 2), None);
+    release("0");
+    wait_until("second runs", || is(&e, 2, ChecksState::Running));
+    release("0");
+    e.eng.idle();
+}
+
+#[test]
+fn a_subtask_is_ready_only_after_both() {
+    let Some((e, _dir, release)) = both_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    let lead = agent_of(&e, 1);
+    let before = agent_prompts(&e, &lead).len();
+    send_in(&e, 2, "sub.txt");
+    review_passes(&e, 2);
+    wait_until("reviewed", || sub_is(&e, 2, "running checks"));
+    assert_eq!(agent_prompts(&e, &lead).len(), before);
+    release("0");
+    e.eng.idle();
+    assert!(sub_is(&e, 2, "ready to merge"));
+    assert_eq!(agent_prompts(&e, &lead).len(), before + 1);
+}
+
+// ---- restart with checks and review going ----
+
+#[test]
+fn restart_during_both_keeps_a_live_reviewer() {
+    let cfg = json!({"reviewer_auto_merge": true, "on_restart": "auto_resume"});
+    let Some((e, _dir, release, _, reviewer)) = both_going(cfg) else {
+        return;
+    };
+    e.eng.reconcile_all();
+    wait_until("checks again", || {
+        e.eng.check_entries(Some((P, 1))).len() == 1 && is(&e, 1, ChecksState::Running)
+    });
+    assert!(sub_is(&e, 1, "checking and reviewing"));
+    assert_eq!(reviewer_of(&e, 1), Some(reviewer));
+    assert_eq!(reviewer_tabs(&e), 1);
+    release("0");
+    wait_until("checked", || sub_is(&e, 1, "reviewing"));
+    review_passes(&e, 1);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn restart_during_both_with_a_dead_reviewer() {
+    let cfg = json!({"on_restart": "auto_resume"});
+    let Some((e, _dir, _release, _, reviewer)) = both_going(cfg) else {
+        return;
+    };
+    e.host.mark_dead(&reviewer);
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert_eq!(checks(&e, 1), None);
+
+    let cfg = json!({"unattended": true, "on_restart": "auto_resume"});
+    let Some((e, _dir, release, _, reviewer)) = both_going(cfg) else {
+        return;
+    };
+    e.host.mark_dead(&reviewer);
+    e.eng.reconcile_all();
+    wait_until("new reviewer", || {
+        reviewer_of(&e, 1).is_some_and(|a| a != reviewer && !agent_prompts(&e, &a).is_empty())
+    });
+    wait_until("checks again", || {
+        e.eng.check_entries(Some((P, 1))).len() == 1 && is(&e, 1, ChecksState::Running)
+    });
+    release("0");
+    e.eng.idle();
+    assert!(sub_is(&e, 1, "reviewing"));
+}
+
+#[test]
+fn restart_after_the_review_passed_only_checks_again() {
+    let cfg = json!({"reviewer_auto_merge": true, "on_restart": "auto_resume"});
+    let Some((e, _dir, release, _, _)) = both_going(cfg) else {
+        return;
+    };
+    review_passes(&e, 1);
+    wait_until("reviewed", || sub_is(&e, 1, "running checks"));
+    e.eng.reconcile_all();
+    wait_until("checks again", || {
+        e.eng.check_entries(Some((P, 1))).len() == 1 && is(&e, 1, ChecksState::Running)
+    });
+    assert_eq!(reviewer_tabs(&e), 1);
+    release("0");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn restart_during_both_can_block() {
+    for reviewed in [false, true] {
+        let cfg = json!({"on_restart": "block"});
+        let Some((e, _dir, _release, _, reviewer)) = both_going(cfg) else {
+            return;
+        };
+        if reviewed {
+            review_passes(&e, 1);
+            wait_until("reviewed", || sub_is(&e, 1, "running checks"));
+        }
+        e.eng.reconcile_all();
+        let t = state(&e, 1);
+        assert_eq!(t.state, TicketState::Blocked, "reviewed={reviewed}");
+        let reason = t.blocked_reason.unwrap();
+        assert!(reason.contains("hmux restarted during checks"), "{reason}");
+        assert_eq!(reviewer_of(&e, 1), None);
+        wait_until("reviewer released", || {
+            e.host
+                .calls()
+                .contains(&HostCall::Archive(reviewer.clone()))
+        });
+    }
+}
+
+#[test]
+fn restart_during_both_without_its_worktree() {
+    let cfg = json!({"on_restart": "auto_resume"});
+    let Some((e, _dir, _release, _, _)) = both_going(cfg) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    std::fs::remove_dir_all(&run.worktree_path).unwrap();
+    e.eng.reconcile_all();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    let reason = t.blocked_reason.unwrap();
+    assert!(reason.contains("worktree"), "{reason}");
+}
+
+#[test]
+fn agents_at_work_counts_the_reviewer_during_both() {
+    let Some((e, _dir, release, _, reviewer)) = both_going(json!({})) else {
+        return;
+    };
+    assert_eq!(e.eng.agents_at_work(), std::slice::from_ref(&reviewer));
+    review_passes(&e, 1);
+    wait_until("reviewed", || sub_is(&e, 1, "running checks"));
+    assert!(e.eng.agents_at_work().is_empty());
+    release("0");
+    e.eng.idle();
 }
 
 #[test]

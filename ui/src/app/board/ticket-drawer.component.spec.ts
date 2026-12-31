@@ -264,7 +264,7 @@ describe('TicketDrawerComponent', () => {
   });
 
   it('no delete while checks or a merge are in flight', async () => {
-    for (const subStatus of ['running checks', 'merging']) {
+    for (const subStatus of ['running checks', 'checking and reviewing', 'merging']) {
       TestBed.resetTestingModule();
       const { el } = await setup(ticket({ subStatus }));
       expect(btn(el, 'Delete')).toBeNull();
@@ -628,6 +628,12 @@ describe('TicketDrawerComponent checks queue', () => {
       el.remove();
       TestBed.resetTestingModule();
     }
+  });
+
+  it('gives both states while it is checked and reviewed', async () => {
+    const checks = { state: 'running' as const, sinceMs: Date.now() - 130_000 };
+    const { el } = await setup(ticket({ state: 'review', subStatus: 'checking and reviewing', checks }));
+    expect(el.querySelector('hmx-ticket-bar .st')!.textContent).toContain('Reviewing · checks running · 2:10');
   });
 
   it('says it waits to run checks', async () => {

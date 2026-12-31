@@ -135,7 +135,7 @@ pub fn full_run_note(who: TestRunner, check_command: &str) -> String {
         ),
         (TestRunner::Agent, true) => "Tests: run the tests for what you changed as you go, and the full suite once before you submit. This board has no check command, so nothing else runs it.".into(),
         (TestRunner::Reviewer, false) => format!(
-            "Tests: the full checks (`{cmd}`) already passed on this commit. Don't run them, or a whole suite, again; run only the targeted tests you need."
+            "Tests: the full checks (`{cmd}`) are running on this commit now, or did so already. Don't assume they pass, and don't run them, or a whole suite, yourself; run only the targeted tests you need. If they fail, this review is stopped."
         ),
         (TestRunner::Reviewer, true) => "Tests: this board has no check command, so the full suite ran only if the agent's summary says so. Run the targeted tests you need.".into(),
         (TestRunner::Merger(ConflictWith::Base), false) => format!(
@@ -144,7 +144,11 @@ pub fn full_run_note(who: TestRunner, check_command: &str) -> String {
         (TestRunner::Merger(ConflictWith::Base), true) => "Tests: run the tests nearest the change. This board has no check command, so nothing tests your result afterwards.".into(),
         (TestRunner::Merger(ConflictWith::LocalEdits), _) => "Tests: run the tests nearest the change. The board's checks don't cover the combined files, so nothing tests your result afterwards. Don't run a whole suite.".into(),
     };
-    format!("{role} {QUEUE_NOTE}")
+    let build = match who {
+        TestRunner::Agent | TestRunner::Reviewer => " Build in this worktree's own build folder: don't set `CARGO_TARGET_DIR` or point another tool at the board checks' build folder, or your build waits for theirs.",
+        TestRunner::Merger(_) => "",
+    };
+    format!("{role}{build} {QUEUE_NOTE}")
 }
 
 /// `{{plan_block}}` of an approved ticket's first prompt: how to follow the
@@ -633,7 +637,7 @@ mod tests {
             (
                 Reviewer,
                 "make t",
-                "(`make t`) already passed on this commit",
+                "(`make t`) are running on this commit now",
             ),
             (Reviewer, "", "only if the agent's summary says so"),
             (
@@ -660,6 +664,8 @@ mod tests {
         for (who, cmd, says) in cases {
             let note = full_run_note(who, cmd);
             assert!(note.contains(says), "{cmd:?}: {note}");
+            let builds = !matches!(who, Merger(_));
+            assert_eq!(note.contains("`CARGO_TARGET_DIR`"), builds, "{note}");
             assert!(!note.contains("``"), "{note}");
             assert!(note.contains("hmux full-run -- <command>"), "{note}");
             assert!(note.contains("Never stop processes by name"), "{note}");

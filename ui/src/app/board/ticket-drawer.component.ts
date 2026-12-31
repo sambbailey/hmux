@@ -3,7 +3,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRe
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto, AskOptionDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
-import { labelFor, ticketDot, ticketLabel } from './ticket-card.component';
+import { labelFor, reviewAndChecks, ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
@@ -23,7 +23,7 @@ export function errText(e: unknown): string {
 
 /** Checks, a review or a merge are in flight; the backend refuses reset/delete until they end. */
 export function isBusy(t: TicketDto): boolean {
-  return t.subStatus === 'running checks' || t.subStatus === 'merging' || t.subStatus === 'reviewing' || t.subStatus === 'resolving conflict';
+  return t.subStatus === 'running checks' || t.subStatus === 'checking and reviewing' || t.subStatus === 'merging' || t.subStatus === 'reviewing' || t.subStatus === 'resolving conflict';
 }
 
 function str(payload: unknown, key: string): string {
@@ -508,7 +508,9 @@ export class TicketDrawerComponent {
   });
   protected readonly label = computed(() => {
     const t = this.ticket();
-    if (t.checks && t.state !== 'blocked') return `${checksLabel(t.checks)} · ${formatElapsed(this.now() - t.checks.sinceMs)}`;
+    if (t.checks && t.state !== 'blocked') return `${reviewAndChecks(t) ?? checksLabel(t.checks)} · ${formatElapsed(this.now() - t.checks.sinceMs)}`;
+    const both = reviewAndChecks(t);
+    if (both) return both;
     if (t.checksQueued) return 'Waiting to run checks';
     // A merge blocked by the main checkout says so instead of just "In review".
     return t.state === 'review' && t.subStatus === 'waiting for main checkout' ? 'Waiting for main checkout' : stateLabel(t.state);

@@ -16,6 +16,7 @@ use super::confirm::{ConfirmAction, ConfirmRequest, Decision};
 use super::db::Db;
 use super::engine::{StartOutcome, TicketEngine};
 use super::machine::{block_kind, BLOCK_ASK};
+use super::machine::{SUB_CHECKING_AND_REVIEWING, SUB_RUNNING_CHECKS};
 use super::{CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
 use crate::eventlog;
 
@@ -245,7 +246,13 @@ fn state_tag(t: &TicketDto, now_ms: u64) -> String {
     if let Some(k) = &t.blocked_kind {
         s.push_str(&format!(": {k}"));
     } else if let Some(c) = &t.checks {
-        s.push_str(&format!(": {}", c.words(now_ms)));
+        // In Review the checks share the ticket with its reviewer.
+        let review = match t.sub_status.as_deref() {
+            Some(SUB_CHECKING_AND_REVIEWING) => "reviewing, ",
+            Some(SUB_RUNNING_CHECKS) if t.state == "review" => "review passed, ",
+            _ => "",
+        };
+        s.push_str(&format!(": {review}{}", c.words(now_ms)));
     } else if let Some(sub) = &t.sub_status {
         s.push_str(&format!(": {sub}"));
     }
