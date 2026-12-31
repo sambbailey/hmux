@@ -1195,6 +1195,45 @@ pub fn run_command(
     api::run_command(&TauriHost(app), api::RunCommandArgs { workspace_id, name })
 }
 
+/// The saved servers with their connections, and the ssh config's other hosts.
+#[tauri::command(async)]
+pub fn servers_list(app: AppHandle) -> CmdResult<api::ServersDto> {
+    api::servers_list(&TauriHost(app), api::NoArgs {})
+}
+
+#[tauri::command(async)]
+pub fn servers_add(
+    app: AppHandle,
+    input: hmux_runtime::servers::ServerInput,
+) -> CmdResult<hmux_runtime::servers::Server> {
+    api::servers_add(&TauriHost(app), api::ServerAddArgs { input })
+}
+
+#[tauri::command(async)]
+pub fn servers_edit(
+    app: AppHandle,
+    id: String,
+    input: hmux_runtime::servers::ServerInput,
+) -> CmdResult<hmux_runtime::servers::Server> {
+    api::servers_edit(&TauriHost(app), api::ServerEditArgs { id, input })
+}
+
+#[tauri::command(async)]
+pub fn servers_remove(app: AppHandle, id: String) -> CmdResult<()> {
+    api::servers_remove(&TauriHost(app), api::ServerArgs { id })
+}
+
+#[tauri::command(async)]
+pub fn servers_try_again(app: AppHandle, id: String) -> CmdResult<()> {
+    api::servers_try_again(&TauriHost(app), api::ServerArgs { id })
+}
+
+/// Open a shell on a saved server in a new Terminal tab.
+#[tauri::command(async)]
+pub fn servers_open(app: AppHandle, workspace_id: String, id: String) -> CmdResult<AgentDto> {
+    api::servers_open(&TauriHost(app), api::ServerOpenArgs { workspace_id, id })
+}
+
 /// The project's `.hmux/commands.json`, created when missing, for the Files view.
 #[tauri::command(async)]
 pub fn commands_file(app: AppHandle, workspace_id: String) -> CmdResult<std::path::PathBuf> {
@@ -2050,6 +2089,7 @@ mod tests {
             lead_pane: None,
             acp: None,
             run: None,
+            server: None,
         };
         assert_eq!(
             serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"],
@@ -2216,6 +2256,7 @@ mod tests {
             lead_pane: None,
             acp: None,
             run: None,
+            server: None,
         };
         assert_eq!(
             serde_json::to_value(AgentDto::from(&a)).unwrap()["effort"],
@@ -2254,6 +2295,7 @@ mod tests {
             lead_pane: None,
             acp: None,
             run: None,
+            server: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(v["createdBy"], "agent 1");
@@ -2288,6 +2330,7 @@ mod tests {
             lead_pane: None,
             acp: None,
             run: None,
+            server: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(
