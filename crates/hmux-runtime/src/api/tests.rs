@@ -4683,6 +4683,79 @@ mod waiting_plans {
         assert_eq!(b.phase(0, t), Phase::Ready);
     }
 
+    /// The plan was revised: `old` answers nothing and approves nothing.
+    fn assert_stale(b: &Board, ws: usize, id: u32, agent: &str, old: &str) {
+        let before = b.prompts(agent).len();
+        assert!(!b.answer(old, json!({"type": "approve"})));
+        assert!(!b.answer(old, json!({"type": "changes", "text": "no"})));
+        assert_eq!(b.prompts(agent).len(), before, "nothing was sent");
+        let t = b.eng.with_db(|db| db.ticket(&b.ws[ws], id)).unwrap();
+        assert!(t.unwrap().plan_approved_ms.is_none());
+    }
+
+    #[test]
+    fn a_plan_revised_only_in_its_acceptance_is_not_approved_by_the_old_key() {
+        let b = board();
+        let (t, agent) = b.ready(0, "Stop dead services");
+        let old = b.keys().remove(0);
+        let args = json!({"acceptance": "- one more criterion"});
+        b.eng
+            .plan_call(&agent, "plan_ticket_get", &json!({}))
+            .unwrap();
+        b.eng
+            .plan_call(&agent, "plan_ticket_update", &args)
+            .unwrap();
+        b.end_turn(&agent);
+        assert_stale(&b, 0, t, &agent, &old);
+        assert_ne!(b.keys(), [old]);
+    }
+
+    #[test]
+    fn an_epic_whose_sub_task_changed_is_not_approved_by_the_old_key() {
+        let b = board();
+        let ws = &b.ws[1];
+        let new = |title: &str, kind, parent_id| NewTicket {
+            title: title.into(),
+            description: "d".into(),
+            acceptance: String::new(),
+            created_by: CreatedBy::Reviewer(9),
+            proposed: false,
+            screenshots: Vec::new(),
+            starts_after: None,
+            kind,
+            parent_id,
+        };
+        let epic = b.eng.create(ws, new("Epic", TicketKind::Epic, None));
+        let epic = epic.unwrap().id;
+        b.eng.idle();
+        let agent = b.eng.with_db(|db| db.plan_agent(ws, epic)).unwrap();
+        let agent = agent.expect("no planner");
+        let sub = b.eng.create(ws, new("Part", TicketKind::Task, Some(epic)));
+        let sub = sub.unwrap().id;
+        b.save_design(1, epic, "Two parts.");
+        b.eng
+            .with_db(|db| {
+                let mut plan = db.ticket(ws, epic)?.unwrap().plan;
+                plan[0].sub = Some(sub);
+                db.set_plan(ws, epic, &plan)
+            })
+            .unwrap();
+        b.end_turn(&agent);
+        let old = b.keys().remove(0);
+        crate::tickets::plan::plan_ticket_update(
+            &b.eng,
+            ws,
+            sub,
+            None,
+            Some("Something else.".into()),
+            None,
+        )
+        .unwrap();
+        b.eng.idle();
+        assert_stale(&b, 1, epic, &agent, &old);
+        assert_ne!(b.keys(), [old]);
+    }
+
     #[test]
     fn request_changes_sends_the_text_to_the_planner_and_parks() {
         let b = board();

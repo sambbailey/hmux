@@ -3,6 +3,7 @@
 
 use anyhow::{anyhow, bail, Result};
 use hmux_core::must_ask::MustAsk;
+use serde_json::json;
 
 use super::autoplan::{self, Phase, PlanQuestion};
 use super::engine::TicketEngine;
@@ -49,18 +50,37 @@ pub(super) fn must_ask_of(events: &[EventRow], questions: &[PlanQuestion]) -> Op
         .map(|r| r.label().to_string())
 }
 
-/// FNV-1a: the same after a restart.
-fn revision(t: &Ticket) -> String {
-    let steps = t
+/// Everything approving `t` approves; `kids`: an epic's sub-tasks. Nothing
+/// that changes without the plan being revised. The same after a restart.
+fn revision(t: &Ticket, kids: &[Ticket]) -> String {
+    let steps: Vec<_> = t
         .plan
         .iter()
-        .flat_map(|s| [&s.title, &s.change, &s.check].into_iter().chain(&s.files));
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for text in [&t.title, &t.design].into_iter().chain(steps) {
-        for b in text.bytes().chain([0]) {
-            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-        }
-    }
+        .map(|s| {
+            (
+                s.n,
+                &s.title,
+                &s.change,
+                &s.check,
+                &s.files,
+                &s.new_files,
+                s.sub,
+            )
+        })
+        .collect();
+    let kids: Vec<_> = kids
+        .iter()
+        .map(|k| (k.id, &k.title, &k.description, &k.acceptance))
+        .collect();
+    // JSON keeps fields and lists apart.
+    let all = json!([t.title, t.description, t.acceptance, t.design, steps, kids]);
+    // FNV-1a.
+    let h = all
+        .to_string()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
     format!("{h:016x}")
 }
 
@@ -121,7 +141,7 @@ pub(crate) fn plan_waits(eng: &TicketEngine, project: &str) -> Result<Vec<PlanWa
                 (
                     last_ms,
                     Wait::Ready {
-                        revision: revision(&t),
+                        revision: revision(&t, &db.children(project, id)?),
                         why,
                         detail: plan_text(&t),
                     },
@@ -167,4 +187,64 @@ pub(crate) fn tell_planner(
     }
     eng.on_owner_message(agent, text);
     eng.host().prompt(agent, text, &[])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tickets::{CreatedBy, PlanStep, StepStatus, TicketKind, TicketState};
+
+    fn ticket() -> Ticket {
+        let mut db = super::super::db::Db::open_in_memory().unwrap();
+        let new = super::super::NewTicket {
+            title: "t".into(),
+            description: "d".into(),
+            acceptance: "a".into(),
+            created_by: CreatedBy::Chat,
+            proposed: false,
+            screenshots: Vec::new(),
+            starts_after: None,
+            kind: TicketKind::Task,
+            parent_id: None,
+        };
+        let mut t = db.create_ticket("p", new, 1).unwrap();
+        t.plan = vec![PlanStep {
+            n: 1,
+            title: "s".into(),
+            files: vec!["a.rs".into()],
+            new_files: Vec::new(),
+            change: "c".into(),
+            check: "k".into(),
+            sub: None,
+            status: StepStatus::Todo,
+            note: String::new(),
+        }];
+        t
+    }
+
+    fn changed(f: impl FnOnce(&mut Ticket)) -> bool {
+        let mut t = ticket();
+        f(&mut t);
+        revision(&t, &[]) != revision(&ticket(), &[])
+    }
+
+    #[test]
+    fn the_revision_changes_with_the_plan_and_with_nothing_else() {
+        assert!(changed(|t| t.description.push('x')));
+        assert!(changed(|t| t.plan[0].sub = Some(2)));
+        assert!(changed(|t| {
+            t.plan[0].new_files = std::mem::take(&mut t.plan[0].files);
+        }));
+        assert!(changed(|t| {
+            t.description = String::new();
+            t.acceptance = "da".into();
+        }));
+        assert!(!changed(|t| {
+            t.updated_ms += 1;
+            t.position += 1;
+            t.state = TicketState::Backlog;
+            t.plan[0].status = StepStatus::Done;
+            t.plan[0].note = "n".into();
+        }));
+    }
 }
