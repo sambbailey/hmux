@@ -1407,6 +1407,7 @@ pub fn acp_prompt(
     text: String,
     files: Option<Vec<String>>,
     mentions: Option<Vec<String>>,
+    linked_mentions: Option<Vec<api::LinkedMention>>,
 ) -> CmdResult<()> {
     api::acp_prompt(
         &TauriHost(app),
@@ -1415,6 +1416,7 @@ pub fn acp_prompt(
             text,
             files,
             mentions,
+            linked_mentions,
         },
     )
 }

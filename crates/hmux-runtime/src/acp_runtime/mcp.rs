@@ -412,7 +412,13 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
             if msg.trim().is_empty() {
                 Response::err(0, "bad_args", "ask_agent needs a text")
             } else {
-                match rt.ask_agent(lead, arg(args, "agent"), msg) {
+                let machine = Some(arg(args, "machine")).filter(|m| !m.is_empty());
+                let who = arg(args, "agent");
+                let res = match machine {
+                    Some(m) => rt.ask_linked(lead, who, Some(m), msg),
+                    None => rt.ask_agent(lead, who, msg),
+                };
+                match res {
                     Ok(body) => text(rt, lead, body),
                     Err(e) => Response::err(0, "ask", e),
                 }

@@ -26,7 +26,7 @@ The owner told a chat to message a ticket's agent and was refused, because only 
 - **Limit:** 3 messages to an agent per message from the owner. Only the owner writing in the asking chat restarts the count. A reply's wake does not, although it is delivered as the owner's prompt, so two agents cannot keep each other going. With an `@` as well, the limit is still 3, not 6.
 - **Unchanged:** an `@` works as before, setting on or off. So do the 90% usage stop, one open question per agent, the sender shown in both tabs, and permission prompts and questions going to the owner.
 - **Texts:** the `ask_agent` description tells Claude to message a ticket agent only when the owner asks for it or has agreed to it. With the setting off, the refusal to such a chat names the setting.
-- **Not included:** other workspaces, linked remotes, a setting for the limits.
+- **Not included:** other workspaces, a setting for the limits. The linked workspace's other machine: see below.
 
 ## Usage
 
@@ -76,3 +76,14 @@ One cost remains: a message to a tab with a long chat makes that agent process i
 - A Claude tab on this Mac takes the question at its next step, as it does the owner's message. It answers with `reply_agent`; only that text goes back, and the turn's final message stays its own.
 - A turn that ends with no reply is asked once more, then the asker is told it was not answered. A stopped or failed turn tells the asker at once.
 - Where it can't join (another agent kind, a `run_on` tab, a session started before `reply_agent`, a turn already answering an agent, a stopped turn), it waits, and its queue row says why. A question that starts its own turn is answered by that turn's final message, as before.
+
+## Agents on the linked machine (2026-12-31)
+
+The owner wanted to message an agent on a linked remote as they do one here, with the same lines in the chat.
+
+- **`@` on the Mac** lists the remote's tabs too while it can be reached, named `T-13 · Sporerack`. The copy of its chat is fetched from there. A chat on the remote can't `@` the Mac's tabs: the remote can't reach the Mac.
+- **Same tool, same limits:** `ask_agent` goes to the machine the mentioned agent is on. Three messages per mention, one open question per agent, and the 90% usage stop, read on the machine that runs the agent.
+- **Without an `@`:** `ask_agent` takes `machine`. The remote board's own "Chats can message ticket agents" decides, and whom it covers is checked there.
+- **A plain ticket number is this machine's.** The other machine's always comes with its name.
+- **How:** the Mac's server calls `hmux-hook link-board` over ssh (`link/board.rs`) with `agent_who`, `agent_tell`, `agent_wait` and `agent_chat`. The question and its answer are saved on the remote (`linked_asks`, kept 14 days). The Mac holds a request for the answer and asks again after a lost connection, sleep or a restart on either side. A question has a key, so one sent twice is asked once.
+- **Needs** this version on both machines; an older one there is named in the refusal, and nothing is sent.
