@@ -422,6 +422,7 @@
           [initialSection]="settingsSection()"
           [initialAgent]="settingsAgent()"
           (signIn)="signInAgent($event)"
+          (openServer)="signInServer($event)"
           [initialBoardWorkspace]="settingsBoardWorkspace() ?? workspace()!.id"
           (saved)="settings.set($event); themePreview.set(null)"
           (themePreview)="themePreview.set($event)"
@@ -613,16 +614,19 @@
               <ng-container *ngTemplateOutlet="ticketTabsTpl; context: { $implicit: ticketTabRows(), ws: w }" />
             </div>
           }
-          @if (groups.terminals.length) {
+          @if (groups.terminals.length || serversFor(w)) {
             <div class="side-more side-terms" role="group" aria-label="Terminals">
               <ng-template #newTermTpl>
                 <button type="button" class="new-term" title="New terminal (⇧⌘T)" aria-label="New terminal" (click)="newAgent('shell', w.id)">
                   <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
                 </button>
+                @if (serversFor(w)) {
+                  <hmx-server-menu [below]="!sideRail()" (pick)="openServer($event, w.id)" (add)="openSettingsAt('servers')" />
+                }
               </ng-template>
               <span class="side-line" aria-hidden="true"></span>
               @if (!sideRail()) {
-                <div class="side-head"><span>Terminals</span><ng-container *ngTemplateOutlet="newTermTpl" /></div>
+                <div class="side-head"><span>Terminals</span><span class="side-new"><ng-container *ngTemplateOutlet="newTermTpl" /></span></div>
               }
               <ng-container *ngTemplateOutlet="itemsTpl; context: { $implicit: groups.terminals, ws: w }" />
               @if (sideRail()) {

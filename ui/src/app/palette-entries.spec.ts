@@ -1,6 +1,7 @@
 import { vi } from 'vitest';
 import { AgentDto, SimDeviceDto, WorkspaceDto } from './api.service';
 import { paletteEntries, PaletteActions, PaletteState } from './palette-entries';
+import { server } from './servers/testing';
 
 const agent = (id: string): AgentDto => ({ id, name: id, status: 'idle' }) as AgentDto;
 const ws = (id: string, agents: AgentDto[], extra: Partial<WorkspaceDto> = {}): WorkspaceDto => ({ id, name: id, path: `/p/${id}`, agents, groups: [], ...extra });
@@ -24,6 +25,7 @@ function actions() {
     addCommand: vi.fn<PaletteActions['addCommand']>(),
     addAgent: vi.fn<PaletteActions['addAgent']>(),
     openSimulator: vi.fn<PaletteActions['openSimulator']>(),
+    openServer: vi.fn<PaletteActions['openServer']>(),
   };
 }
 
@@ -42,6 +44,19 @@ const state = (over: Partial<PaletteState> = {}): PaletteState => ({
 });
 
 describe('paletteEntries', () => {
+  it('lists the saved servers in a workspace on this Mac, not in a remote one', () => {
+    const run = actions();
+    const servers = [server(), server({ id: 'staging', name: 'staging', state: { kind: 'signIn' } })];
+    const rows = (current: WorkspaceDto) => paletteEntries(state({ current, servers }), run).filter((e) => e.group === 'Servers');
+    expect(rows(proj).map((e) => [e.label, e.detail, e.hint])).toEqual([
+      ['web-1', 'deploy@web-1.example.com', undefined],
+      ['staging', 'deploy@web-1.example.com', 'Password needed'],
+    ]);
+    rows(proj)[1].run();
+    expect(run.openServer).toHaveBeenCalledWith('staging');
+    expect(rows(ws('far', [], { connectionId: 'r1' }))).toEqual([]);
+  });
+
   it('open_simulator_then_the_devices_running_ones_first', () => {
     const device = (udid: string, state: SimDeviceDto['state'], tablet = false) => ({ udid, name: `Phone ${udid}`, os: 'iOS 26.5', tablet, state, touch: null, bootError: null }) as SimDeviceDto;
     const run = actions();

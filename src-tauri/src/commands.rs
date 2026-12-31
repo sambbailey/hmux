@@ -2347,6 +2347,7 @@ mod tests {
             status: Status::Idle,
             claude_active: false,
             run_end: None,
+            server_exit: None,
         })
         .unwrap();
         assert_eq!(

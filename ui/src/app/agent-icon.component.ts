@@ -1,5 +1,5 @@
 import { modelMark } from './local-models';
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Injector, computed, inject, input } from '@angular/core';
 import { AgentDto, Heat } from './api.service';
 import { checksOf, commandState, effectiveKind, limitWaitMs } from './status';
 import { BRAND_ICONS } from './brand-icons';
@@ -7,7 +7,12 @@ import { harnessOf } from './harness';
 import { jobOf, mateDot } from './mate/job';
 import { lookOf } from './mate/looks';
 import { MateIconComponent } from './mate/mate-icon.component';
+import { serverState } from './servers/server-state.component';
+import { ServersService } from './servers/servers.service';
 import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
+
+/** A saved server's connection as its tabs' dot. */
+const SERVER_DOT = { ok: 'done', warn: 'ask', err: 'stopped', busy: 'connecting', idle: 'idle' };
 
 /**
  * Kind icon (the Claude logo, with a >_ badge for Claude Code; or the
@@ -17,7 +22,8 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
  * Dots: a running agent's is orange and throbs (at half speed when it is
  * slow), a running command pulses green, needs-you is amber with a soft ring, done is
  * green, idle a subtle grey, stopped red, a live shell a hollow ring (a shell
- * running Claude Code gets Claude's icon and dots, see `effectiveKind`), waiting
+ * running Claude Code gets Claude's icon and dots, see `effectiveKind`; one on a
+ * saved server has its connection's state), waiting
  * for the usage limit, or for a turn to run its ticket's checks, a still,
  * thicker hollow dot; running those checks a plain pulsing one. One gone quiet wears the
  * `.hmx-heat` dot from styles.css. While its pane connects the dot flashes.
@@ -56,7 +62,7 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
       } @else if (working()) {
         <span class="dot throb" data-dot="running" [attr.data-heat]="shownHeat()"></span>
       } @else if (dot(); as d) {
-        <span class="dot" [attr.data-dot]="d" [attr.data-cmd]="isCommand() ? '' : null" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || d === 'checks' || connecting()"></span>
+        <span class="dot" [attr.data-dot]="d" [attr.data-cmd]="isCommand() ? '' : null" [class.hmx-heat]="shownHeat()" [attr.data-heat]="shownHeat()" [class.pulse]="(d === 'running' && !shownHeat()) || d === 'checks' || d === 'connecting' || connecting()"></span>
       }
     </span>
     }
@@ -98,6 +104,8 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
       background: var(--st-needs-you);
       box-shadow: 0 0 0 2px var(--icon-cut, var(--pane-bg)), 0 0 0 4px color-mix(in srgb, var(--st-needs-you) 22%, transparent);
     }
+    /* A server that waits for a sign-in: no ring, it can wait. */
+    .dot[data-dot='ask'] { background: var(--st-needs-you); }
     .dot[data-dot='stopped'] { background: var(--st-stopped); }
     .dot[data-dot='shell'] { background: var(--icon-cut, var(--pane-bg)); border: 1px solid var(--focus-border); }
     .dot[data-dot='limited'] { width: 7px; height: 7px; background: var(--icon-cut, var(--pane-bg)); border: 1.5px solid var(--text-3); }
@@ -107,6 +115,8 @@ import { COMMAND_ICON, TERMINAL_ICON } from './terminal-icon';
   `,
 })
 export class AgentIconComponent {
+  /** The servers are asked for only by a tab on one. */
+  private readonly injector = inject(Injector);
   protected readonly job = computed(() => jobOf(this.agent()));
   protected readonly look = computed(() => lookOf(this.agent()));
   protected readonly teamDot = computed(() => mateDot(this.agent().status));
@@ -142,6 +152,8 @@ export class AgentIconComponent {
     const a = this.agent();
     const c = commandState(a);
     if (c) return c === 'failed' ? 'stopped' : c;
+    const on = a.server && this.kind() === 'shell' ? this.injector.get(ServersService).byId(a.server.id) : undefined;
+    if (on) return SERVER_DOT[serverState(on.state).tone];
     if (a.status === 'stopped') return 'stopped';
     if (this.kind() === 'shell') return 'shell';
     const checks = checksOf(a);

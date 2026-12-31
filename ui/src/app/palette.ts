@@ -33,8 +33,8 @@ export function fuzzyScore(query: string, text: string): number | null {
   return score;
 }
 
-export type PaletteGroup = 'Active' | 'Commands' | 'Agents' | 'Workspaces' | 'Actions' | 'New ticket';
-export const GROUP_ORDER: PaletteGroup[] = ['Active', 'Commands', 'Agents', 'Workspaces', 'Actions', 'New ticket'];
+export type PaletteGroup = 'Active' | 'Commands' | 'Servers' | 'Agents' | 'Workspaces' | 'Actions' | 'New ticket';
+export const GROUP_ORDER: PaletteGroup[] = ['Active', 'Commands', 'Servers', 'Agents', 'Workspaces', 'Actions', 'New ticket'];
 
 export interface PaletteItem {
   id: string;
