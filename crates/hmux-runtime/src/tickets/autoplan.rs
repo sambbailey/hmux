@@ -25,6 +25,8 @@ pub(super) const ANSWER_EVENT: &str = "plan_answer";
 
 pub(super) const NEEDS_DESCRIPTION: &str = "Put what you and the user settled, or the path to the plan file, in the description: the agent builds from it.";
 const CARRY_ON: &str = "Carry on planning this ticket.";
+const SETTLED: &str =
+    "These were settled without the owner. Revise the design and steps to match, then end your turn:";
 const OWNER_JOINED: &str =
     "The owner joined. Plan with them in the chat from here and wait for them to approve.";
 const DENIED: &str = "Planning is read-only. Use another way, or plan_ask.";
@@ -199,6 +201,27 @@ const PLAN_EDITS: [&str; 6] = [
 fn since_answer(events: &[EventRow]) -> &[EventRow] {
     let from = events.iter().rposition(|e| e.kind == ANSWER_EVENT);
     &events[from.map_or(0, |i| i + 1)..]
+}
+
+/// What a queued planner is told: with what was settled without the owner
+/// since their last answer.
+fn carry_on_text(events: &[EventRow]) -> String {
+    let lines: Vec<String> = since_answer(events)
+        .iter()
+        .filter(|e| {
+            e.kind == DECIDED_EVENT
+                && (e.payload["from"] == "check" || e.payload.get("settles").is_some())
+        })
+        .map(|e| {
+            let text = |k: &str| e.payload[k].as_str().unwrap_or_default();
+            format!("- {} -> {}", text("question"), text("decision"))
+        })
+        .collect();
+    if lines.is_empty() {
+        CARRY_ON.to_string()
+    } else {
+        format!("{CARRY_ON} {SETTLED}\n{}", lines.join("\n"))
+    }
 }
 
 /// The questions put to the owner that have no answer.
@@ -448,10 +471,10 @@ impl TicketEngine {
                 .unwrap_or_else(|| AutoPlan::new(Phase::Queued));
             a.phase = Phase::Running;
             db.set_auto_plan(project, t.id, &a)?;
-            Ok(Some(t.id))
+            Ok(Some((t.id, carry_on_text(&db.events(project, t.id)?))))
         });
         match next {
-            Ok(Some(id)) => self.planner_worker(project, id, CARRY_ON.to_string()),
+            Ok(Some((id, again))) => self.planner_worker(project, id, again),
             Ok(None) => {}
             Err(e) => eventlog::log(format!("auto plan {project} failed: {e:#}")),
         }
@@ -944,7 +967,7 @@ impl TicketEngine {
             Ok((agents, checkers, reopened)) => {
                 // Unlike a live find, nothing has told these planners yet.
                 for (planner, found) in reopened {
-                    self.host().note_agent(&planner, &find_note(&found));
+                    self.host().note_agent(&planner, &find_note(&found, &[]));
                 }
                 agents
                     .iter()
