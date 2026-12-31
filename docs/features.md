@@ -97,7 +97,8 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 **From ticket to merge**
 
 - Each ticket gets its own agent, git worktree and branch.
-- Tickets start by themselves up to a limit (2 at once to start with). A ticket can wait for another one.
+- Tickets start by themselves up to a limit (2 at once to start with). A ticket can wait for other tickets and for local branches; it starts once they are all done or merged.
+- A ticket's card shows the latest commit when it is newer than the agent's note.
 - **Plan with Claude:** plan a ticket in a chat, with steps, a design and mocks, then approve the plan.
 - Attach screenshots, and set "Done when".
 - An optional setup command runs for a new worktree.

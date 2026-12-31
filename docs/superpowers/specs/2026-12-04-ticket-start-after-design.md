@@ -3,6 +3,8 @@
 **Date:** 2026-12-04
 **Status:** Short design for owner approval. Small change; no builder check.
 
+**Since T-42:** "start after" is a list of tickets and local branches (finished when merged), not one parent ticket.
+
 ## Intent
 
 An agent working on a ticket can create follow-up tickets (`ticket_create`). Today a follow-up that is not held starts as soon as a slot is free, branching from base before the parent's change is merged. If the follow-up depends on the parent's change it builds on stale code. Let the agent mark such a ticket so it only starts once its parent is Done (merged).
