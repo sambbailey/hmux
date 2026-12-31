@@ -7,6 +7,8 @@ import { LinkService, olderRemote } from './link.service';
 /** The calls a move makes, to this Mac's server and to the remote's. */
 export const MOVE_CALLS = ['ticket_move_out', 'ticket_move_file', 'ticket_move_put', 'ticket_move_in', 'ticket_move_end', 'ticket_moves', 'board_numbers'] as const;
 
+const UNLINKED = 'Unlinked while moving. The ticket stays on this Mac.';
+
 export type MoveEnd = 'remove' | 'keep' | 'settle' | 'drop' | 'refuse';
 
 export interface MoveRow {
@@ -100,6 +102,8 @@ export class TicketMoveService {
     if (!pair) return Promise.reject(new Error('This workspace is not linked.'));
     const home = pair.id;
     return this.queued(home, async () => {
+      // Unlinked while this move waited its turn.
+      if (!this.stillLinked(pair)) throw new Error('This workspace is not linked.');
       const [mac, far] = this.sides(pair);
       const [source, target] = from === mac.ws ? [mac, far] : [far, mac];
       let key: string | null = null;
@@ -111,14 +115,19 @@ export class TicketMoveService {
           await this.call(target, 'ticket_move_put', { key, n: shot.n, file });
         }
         const there = await this.call<number>(target, 'ticket_move_in', { machine: source.name, package: pkg });
-        await this.end(source, key, 'remove');
-        await this.end(target, key, 'settle');
-        return { workspaceId: to, id: there };
+        if ((await this.handOver(source, target, key)).status !== 'kept') return { workspaceId: to, id: there };
       } catch (e) {
         if (olderRemote(e)) {
           this.markOlder(home);
           await this.settleNow(pair).catch(() => {});
           throw new Error(`Update hmux on ${far.name} to move tickets.`);
+        }
+        if (key && source === mac && !this.stillLinked(pair)) {
+          const out = await this.rows(mac).then(
+            (rows) => rows.find((r) => r.key === key && r.dir === 'out'),
+            () => undefined,
+          );
+          if (out?.status === 'kept') throw new Error(UNLINKED);
         }
         if (this.links.online(home)()) {
           try {
@@ -132,6 +141,9 @@ export class TicketMoveService {
         if (!this.links.online(home)()) throw new Error(`Moving to ${target.name}. It finishes when ${far.name} is back.`);
         throw new Error(text(e));
       }
+      // Outside the try, so the catch does not reword it. Only an unlink on
+      // this Mac lets go of a held ticket while its remote is connected.
+      throw new Error(source === mac ? UNLINKED : `Unlinked while moving. The ticket stays on ${source.name}.`);
     });
   }
 
@@ -185,10 +197,7 @@ export class TicketMoveService {
         if (m.dir === 'out') {
           // Refused first, so a late arrival can't follow our keeping it.
           if ((await this.end(y, m.key, 'refuse')).status === 'refused') await this.end(x, m.key, 'keep');
-          else {
-            await this.end(x, m.key, 'remove');
-            await this.end(y, m.key, 'settle');
-          }
+          else await this.handOver(x, y, m.key);
         } else {
           const out = theirs.find((r) => r.key === m.key && r.dir === 'out');
           if (!out || out.status === 'moved') await this.end(x, m.key, 'settle');
@@ -233,6 +242,23 @@ export class TicketMoveService {
     const b = await this.call<number>(far, 'board_numbers', {});
     if (!(b % 1000 === 0 && b > a)) await this.call(far, 'board_numbers', { atLeast: (Math.floor(Math.max(a, b) / 1000) + 1) * 1000 });
     await this.links.options(pair.id, { numbered: true });
+  }
+
+  /**
+   * The ticket has arrived on `target`: take it off `source`, then release or
+   * drop the target's copy by what the source answers. An unlink may have
+   * released the source meanwhile (`kept`); its copy then stays and the
+   * target's goes. Returns the source's row.
+   */
+  private async handOver(source: Side, target: Side, key: string): Promise<MoveRow> {
+    const row = await this.end(source, key, 'remove');
+    await this.end(target, key, row.status === 'kept' ? 'drop' : 'settle');
+    return row;
+  }
+
+  /** `pair` is still this Mac's link: not unlinked, nor linked again elsewhere. */
+  private stillLinked(pair: Linked): boolean {
+    return this.linked().some((l) => l.id === pair.id && l.link.remoteId === pair.link.remoteId && l.link.remoteWorkspaceId === pair.link.remoteWorkspaceId);
   }
 
   private sides(pair: Linked): [Side, Side] {
