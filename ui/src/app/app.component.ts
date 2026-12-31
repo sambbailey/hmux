@@ -166,6 +166,9 @@ function readGitPaneOpen(): boolean {
   }
 }
 
+/** Held while this Mac's store cannot be saved (see `unsaved.rs`). */
+export const UNSAVED_NOTICE = 'Disk full, changes not saved';
+
 @Component({
   selector: 'app-root',
   imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, ServerMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, ScrollEdgesDirective, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent, MachineHeadComponent, MachineNameComponent],
@@ -428,7 +431,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly notifications = inject(NotificationCenter);
   /** In-app toasts: the notice after an update or from the board, and agent alerts. */
   protected readonly toasts = inject(Toasts);
-  readonly toast = this.toasts.notice;
+  readonly toast = this.toasts.shown;
   readonly agentToasts = this.toasts.agents;
   /** Downloading and installing; the app relaunches when done. */
   readonly updating = signal(false);
@@ -914,6 +917,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
       this.api.onPaneRestarted((e) => this.remountPane(e.agentId)),
       this.api.onAgentToast((e) => this.onAgentToast(e)),
+      this.api.onStoreSaved((saved) => this.showUnsaved(!saved)),
       this.api.onOpenTicket((e) => this.openTicket(e.workspaceId, e.ticketId)),
       this.api.onAgentRemoved((e) => this.dropAgent(e.agentId)),
       this.api.onAgentUpdated((e) => this.store.patchAgent(e.agentId, { name: e.name })),
@@ -1021,6 +1025,12 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private showToast(text: string): void {
     this.toasts.show(text);
+  }
+
+  /** This Mac's changes are only in memory (disk full): say so until they are saved. */
+  private showUnsaved(unsaved: boolean): void {
+    if (unsaved) this.toasts.hold(UNSAVED_NOTICE);
+    else this.toasts.release();
   }
 
   /** An alert about a plain subagent belongs to its lead, whose chat holds its card. */
@@ -3131,6 +3141,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private applyState(state: StateDto, appliedSeq: number): void {
+    this.showUnsaved(state.unsaved === true);
     const fetched = state.workspaces.map((w) => {
       const saving = this.pendingGroups.get(w.id);
       return { ...w, agents: w.agents ?? [], ...(saving ? { groups: saving.groups } : {}) };

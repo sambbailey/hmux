@@ -1,4 +1,4 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { AgentToastEvent } from './api.service';
 import { NotificationCenter } from './notifications.service';
 
@@ -14,6 +14,10 @@ const MAX_AGENT_TOASTS = 3;
  * The in-app toasts: one notice ("Updated to hmux 0.3.8", board messages)
  * and up to three agent alerts. Every toast also goes to the notification
  * center; one that times out or is pushed out stays unread there.
+ *
+ * A held notice ("Disk full, changes not saved") stays until it is released:
+ * no timer. It shares the notice's place: a passing notice covers it for its
+ * few seconds, then it shows again.
  */
 @Injectable({ providedIn: 'root' })
 export class Toasts {
@@ -26,6 +30,38 @@ export class Toasts {
   private noticeNid: number | undefined;
   private seq = 0;
   private timers = new Map<number, ReturnType<typeof setTimeout>>();
+  /** What is held, shown or dismissed; null when nothing is. */
+  private holding: string | null = null;
+  private heldNid: number | undefined;
+  /** The held notice while on screen (its × hides it until held anew). */
+  readonly held = signal<string | null>(null);
+  /** What the one notice place shows. */
+  readonly shown = computed(() => this.notice() ?? this.held());
+
+  /** Keep `text` up until [`release`]; one notification center entry each time it starts. */
+  hold(text: string): void {
+    if (this.holding === text) return;
+    if (this.heldNid !== undefined) this.notifications.markRead(this.heldNid);
+    this.holding = text;
+    this.heldNid = this.notifications.add({ kind: 'info', title: text, body: '' });
+    this.held.set(text);
+  }
+
+  /** Take the held notice down; its entry is read, as it no longer holds. */
+  release(): void {
+    if (this.holding === null) return;
+    if (this.heldNid !== undefined) this.notifications.markRead(this.heldNid);
+    this.holding = null;
+    this.heldNid = undefined;
+    this.held.set(null);
+  }
+
+  /** The × of whatever the notice place shows. */
+  dismissShown(): void {
+    if (this.notice() !== null) return this.dismissNotice();
+    if (this.heldNid !== undefined) this.notifications.markRead(this.heldNid);
+    this.held.set(null);
+  }
 
   show(text: string): void {
     clearTimeout(this.noticeTimer);

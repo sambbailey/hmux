@@ -151,6 +151,9 @@ pub struct StateDto {
     /// How long each working agent has been silent (see `heat`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub heats: Vec<crate::heat::HeatDto>,
+    /// The last save met a full disk: changes are only in memory.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsaved: bool,
 }
 
 /// The agent a terminal is linked to.
@@ -339,6 +342,7 @@ impl WorkspaceDto {
 pub fn state_dto(store: &Store) -> StateDto {
     StateDto {
         heats: Vec::new(),
+        unsaved: store.unsaved(),
         workspaces: store
             .workspaces
             .iter()

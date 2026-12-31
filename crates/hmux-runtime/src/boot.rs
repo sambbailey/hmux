@@ -201,6 +201,7 @@ pub fn start_session_watch<H: Host>(host: H) {
         .name("hmux-session-watch".into())
         .spawn(move || loop {
             std::thread::sleep(SESSION_WATCH_INTERVAL);
+            crate::unsaved::tick(&host);
             tmux_recovery::tick(&host);
             if let Some(engine) = host.ticket_engine() {
                 engine.limit_tick();

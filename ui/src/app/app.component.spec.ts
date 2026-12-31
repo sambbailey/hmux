@@ -203,6 +203,7 @@ function setup(
     onPaneRestarted: async (cb: any) => ((handlers['paneRestarted'] = cb), () => {}),
     onOpenTicket: async (cb: any) => ((handlers['openTicket'] = cb), () => {}),
     onAgentToast: async (cb: any) => ((handlers['toast'] = cb), () => {}),
+    onStoreSaved: async (cb: any) => ((handlers['storeSaved'] = cb), () => {}),
     onPaneExited: async () => () => {},
     onFileDrop: async (cb: any) => ((handlers['drop'] = cb), () => {}),
     onAgentRemoved: async (cb: any) => ((handlers['removed'] = cb), () => {}),
@@ -698,6 +699,19 @@ describe('AppComponent', () => {
         } finally {
           vi.useRealTimers();
         }
+      });
+
+      it('holds the disk full notice while the store is unsaved', async () => {
+        const h = setup({ ...twoAgents, unsaved: true });
+        const f = await render();
+        await settle(f);
+        expect(toast(f)?.textContent).toContain('Disk full, changes not saved');
+        h['storeSaved'](true);
+        await settle(f);
+        expect(toast(f)).toBeNull();
+        h['storeSaved'](false);
+        await settle(f);
+        expect(toast(f)?.textContent).toContain('Disk full, changes not saved');
       });
 
       it('closes when clicked', async () => {

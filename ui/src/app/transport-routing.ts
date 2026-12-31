@@ -21,7 +21,7 @@ interface StateLike {
 }
 
 /** Events about this machine (its agents' accounts, its settings, its installed agents, its mic, its simulators, its saved servers, the Claude it runs for remotes): a remote's are not ours. */
-const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'agent-limits-changed', 'settings-changed', 'voice:event', 'about-you-changed', 'simulators-changed', 'servers-changed', 'agents-setup-changed', 'owner_here', 'owner_left', 'remote-claude-ended', 'claude-account-changed', 'board-config-changed']);
+const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'agent-limits-changed', 'settings-changed', 'voice:event', 'about-you-changed', 'simulators-changed', 'servers-changed', 'agents-setup-changed', 'owner_here', 'owner_left', 'remote-claude-ended', 'claude-account-changed', 'board-config-changed', 'store-saved']);
 /**
  * A plan usage alert (worded in usage_alert.rs). Every Mac raises its own for the
  * account it is signed in to, so a remote's repeats ours. Told by its title: a

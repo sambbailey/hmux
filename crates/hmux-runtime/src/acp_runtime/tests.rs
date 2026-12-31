@@ -1133,6 +1133,30 @@ fn stop_keeps_queued_prompts_waiting_instead_of_sending_them() {
 }
 
 #[test]
+fn a_full_disk_crash_says_so() {
+    let f = fx(Script {
+        crash_with: Some("Error: ENOSPC: No space left on device, write".into()),
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("crashed", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. })
+    });
+    let AcpTabState::Crashed { stderr_tail } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
+    assert!(
+        stderr_tail.starts_with(super::DISK_FULL_LINE),
+        "{stderr_tail}"
+    );
+    assert!(
+        stderr_tail.contains("No space left on device"),
+        "{stderr_tail}"
+    );
+    assert_eq!(stderr_tail.matches(super::DISK_FULL_LINE).count(), 1);
+}
+
+#[test]
 fn adapter_exit_mid_turn_stops_with_stderr_tail() {
     let f = fx(Script {
         crash_with: Some("boom: adapter died".into()),

@@ -514,6 +514,8 @@ export interface StateDto {
   selectedWorkspaceId?: string | null;
   /** Every working agent's heat; absent from an older runtime. */
   heats?: HeatDto[];
+  /** The last save met a full disk: changes are only in memory. Absent when saved. */
+  unsaved?: boolean;
 }
 /** Heard from just now; silent a while (thinking, a long command); silent for minutes. */
 export type Heat = 'active' | 'slow' | 'quiet';
@@ -2225,6 +2227,10 @@ export class HmuxApi {
   /** The list or a connection changed: fetch again. */
   onServersChanged(cb: () => void): Promise<Unlisten> {
     return this.on<unknown>('servers-changed', () => cb());
+  }
+  /** This Mac's store could not be saved (disk full), or saved again. */
+  onStoreSaved(cb: (saved: boolean) => void): Promise<Unlisten> {
+    return this.on<{ saved: boolean }>('store-saved', (e) => cb(e.saved));
   }
   // About you.
   aboutYou(): Promise<AboutYouDto> {

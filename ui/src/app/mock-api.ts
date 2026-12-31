@@ -607,7 +607,7 @@ function diskState(): StateDto {
     { id: 'd54', name: 'T-54 Setting: chats can message agents', status: 'running', kind: 'acp', ticketOf: 'T-54' },
     { id: 'd33', name: 'T-33 Flood tests can fail', status: 'done', kind: 'acp', ticketOf: 'T-33', checks: { state: 'disk', sinceMs: Date.now() - 130_000 } },
   ];
-  return { selectedWorkspaceId: 'w1', workspaces: [MOCK_HOME(), { id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', agents, lastAgentId: 'd54', groups: [], isRepo: true }] };
+  return { selectedWorkspaceId: 'w1', unsaved: true, workspaces: [MOCK_HOME(), { id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', agents, lastAgentId: 'd54', groups: [], isRepo: true }] };
 }
 
 function initialState(scenario: MockScenario): StateDto {
@@ -2411,6 +2411,9 @@ export class MockHmuxApi implements Api {
   }
   onServersChanged(cb: () => void): Promise<Unlisten> {
     return this.on('servers-changed', cb);
+  }
+  onStoreSaved(cb: (saved: boolean) => void): Promise<Unlisten> {
+    return this.on<{ saved: boolean }>('store-saved', (e) => cb(e.saved));
   }
   /** About you; tests set it with `setAboutYou`. */
   private about: AboutYouDto = { available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] };

@@ -181,6 +181,8 @@ pub struct CoreState {
     pub(crate) stopping: Mutex<()>,
     /// The iPhones to alert. Takes no other lock under its own.
     pub phone_alerts: crate::phone_alerts::PhoneAlerts,
+    /// What `store-saved` last told: the store is unsaved (see `unsaved`).
+    pub(crate) told_unsaved: std::sync::atomic::AtomicBool,
 }
 
 impl CoreState {
@@ -223,6 +225,7 @@ impl CoreState {
             recovery: Mutex::new(Default::default()),
             recovery_tick: Mutex::new(()),
             local_server: false,
+            told_unsaved: Default::default(),
             app_compaction: Default::default(),
             stopped: Mutex::new(None),
             stopping: Mutex::new(()),

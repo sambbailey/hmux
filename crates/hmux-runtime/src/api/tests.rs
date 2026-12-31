@@ -761,14 +761,29 @@ fn ticket_start_reports_started_as_null() {
         json!({"workspaceId": "p", "title": "T", "description": "", "acceptance": ""}),
     )
     .unwrap();
-    // Not a git project: starting is refused, not a panic.
-    let err = dispatch(
+    let eng = h.engine.as_ref().unwrap();
+    // The board's own start fails first (not a git project): back to Backlog.
+    eng.idle();
+    let out = dispatch(
         &h,
         "ticket_start",
         json!({"workspaceId": "p", "id": t["id"]}),
     )
-    .unwrap_err();
-    assert_eq!(err.code, "failed");
+    .unwrap();
+    assert_eq!(out, Value::Null);
+    // The owner's start fails the same way, and leaves it in Backlog again.
+    eng.idle();
+    let id = t["id"].as_u64().unwrap() as u32;
+    let back = eng.with_db(|db| db.ticket("p", id)).unwrap().unwrap();
+    assert_eq!(back.state, crate::tickets::TicketState::Backlog);
+    assert!(
+        back.blocked_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("needs a git repo"),
+        "{:?}",
+        back.blocked_reason
+    );
 }
 
 #[test]
@@ -5186,4 +5201,111 @@ mod waiting_plans {
         assert_eq!(r.rt.state(&agent), AcpTabState::Starting);
         assert_eq!(r.b.keys().len(), 1);
     }
+}
+
+/// [`host`] whose store saves fail as on a full disk.
+fn host_disk_full() -> TestHost {
+    let h = host();
+    h.state
+        .store
+        .lock()
+        .unwrap()
+        .fail_saves(Some(std::io::ErrorKind::StorageFull));
+    h
+}
+
+fn saved_agents(h: &TestHost) -> usize {
+    let s = Store::load(&h.state.paths.store).unwrap();
+    s.workspaces.iter().map(|w| w.agents.len()).sum()
+}
+
+#[test]
+fn a_terminal_opens_and_runs_while_saving_fails() {
+    let h = host_disk_full();
+    let ws = first_ws_id(&h);
+    let a = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell", "name": "sh"}),
+    )
+    .expect("opens although nothing can be saved");
+    let id = a["id"].as_str().unwrap().to_string();
+    let session = {
+        let store = h.state.store.lock().unwrap();
+        store
+            .agent(&hmux_core::ids::AgentId(id.clone()))
+            .unwrap()
+            .session
+            .clone()
+    };
+    assert!(
+        h.state.tmux.has_session(&session).unwrap(),
+        "its shell runs"
+    );
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert_eq!(st["unsaved"], true);
+    let agents = st["workspaces"][0]["agents"].as_array().unwrap();
+    assert!(agents.iter().any(|x| x["id"] == id.as_str()));
+    assert_eq!(saved_agents(&h), 0);
+}
+
+#[test]
+fn rename_select_stop_restart_and_close_work_too() {
+    let h = host_disk_full();
+    let ws = first_ws_id(&h);
+    let id = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell", "name": "sh"}),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    dispatch(&h, "rename_agent", json!({"agentId": id, "name": "r"})).unwrap();
+    dispatch(
+        &h,
+        "rename_workspace",
+        json!({"workspaceId": ws, "name": "W"}),
+    )
+    .unwrap();
+    dispatch(&h, "select_workspace", json!({"workspaceId": ws})).unwrap();
+    dispatch(&h, "stop_agent", json!({"agentId": id})).unwrap();
+    dispatch(&h, "restart_agent", json!({"agentId": id})).unwrap();
+    dispatch(&h, "remove_agent", json!({"agentId": id})).unwrap();
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert_eq!(st["workspaces"][0]["name"], "W");
+    assert!(st["workspaces"][0]["agents"].as_array().unwrap().is_empty());
+    assert_eq!(st["unsaved"], true);
+}
+
+#[test]
+fn one_event_when_it_starts_and_one_when_saved() {
+    let h = host_disk_full();
+    let ws = first_ws_id(&h);
+    dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell", "name": "sh"}),
+    )
+    .unwrap();
+    crate::unsaved::tick(&h);
+    crate::unsaved::tick(&h);
+    assert_eq!(emitted(&h, crate::unsaved::EVENT), 1);
+    h.state.store.lock().unwrap().fail_saves(None);
+    crate::unsaved::tick(&h);
+    crate::unsaved::tick(&h);
+    assert_eq!(emitted(&h, crate::unsaved::EVENT), 2);
+    let saved: Vec<Value> = h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(e, _)| e == crate::unsaved::EVENT)
+        .map(|(_, v)| v["saved"].clone())
+        .collect();
+    assert_eq!(saved, vec![json!(false), json!(true)]);
+    assert_eq!(saved_agents(&h), 1, "the tab is in store.json now");
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert!(st.get("unsaved").is_none(), "left out when saved");
 }

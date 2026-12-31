@@ -40,6 +40,44 @@ describe('Toasts', () => {
     expect(center.unread()).toBe(0);
   });
 
+  it('a_held_notice_outlives_six_seconds', () => {
+    toasts.hold('Disk full, changes not saved');
+    vi.advanceTimersByTime(60_000);
+    expect(toasts.shown()).toBe('Disk full, changes not saved');
+    toasts.hold('Disk full, changes not saved');
+    expect(center.items()).toHaveLength(1);
+  });
+
+  it('release_takes_it_down', () => {
+    toasts.hold('Disk full, changes not saved');
+    toasts.release();
+    expect(toasts.shown()).toBeNull();
+    expect(center.unread()).toBe(0);
+  });
+
+  it('dismissed_it_stays_away_until_held_anew', () => {
+    toasts.hold('Disk full, changes not saved');
+    toasts.dismissShown();
+    expect(toasts.shown()).toBeNull();
+    toasts.hold('Disk full, changes not saved');
+    expect(toasts.shown()).toBeNull();
+    toasts.release();
+    toasts.hold('Disk full, changes not saved');
+    expect(toasts.shown()).toBe('Disk full, changes not saved');
+    expect(center.items()).toHaveLength(2);
+  });
+
+  it('a_passing_notice_gives_way_to_it', () => {
+    toasts.hold('Disk full, changes not saved');
+    toasts.show('Updated');
+    expect(toasts.shown()).toBe('Updated');
+    vi.advanceTimersByTime(6000);
+    expect(toasts.shown()).toBe('Disk full, changes not saved');
+    toasts.show('Updated');
+    toasts.dismissShown();
+    expect(toasts.shown()).toBe('Disk full, changes not saved');
+  });
+
   it('only_the_three_newest_agent_toasts_show', () => {
     ['T1', 'T2', 'T3', 'T4'].forEach((t) => toasts.add(alert(t)));
     expect(toasts.agents().map((t) => t.title)).toEqual(['T2', 'T3', 'T4']);

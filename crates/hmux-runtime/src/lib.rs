@@ -67,5 +67,6 @@ pub mod term_wait;
 mod test_tmux;
 pub mod tickets;
 pub mod tmux_recovery;
+pub mod unsaved;
 pub mod usage_history;
 pub mod usage_poller;
