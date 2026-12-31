@@ -39,6 +39,7 @@ const STARTING: &str = "starting";
 
 const RECORDED: &str = "Recorded. End your turn.";
 const OVER: &str = "This check is over.";
+const FINISH_CHECK: &str = "Finish the check and call plan_check_done.";
 
 impl TicketEngine {
     pub(super) fn start_plan_check(&self, project: &str, id: u32) {
@@ -200,10 +201,16 @@ impl TicketEngine {
                 self.host()
                     .deny_permission(agent_id, "This check is read-only. Use another way.");
             }
-            // Not told yet: a checker's lost work is not acted on (planners too).
-            AgentEvent::PermissionClosed | AgentEvent::WorkLost => {}
-            AgentEvent::TurnEnded | AgentEvent::Exited { .. } if self.held_by_limit() => {
+            AgentEvent::PermissionClosed => {}
+            AgentEvent::TurnEnded | AgentEvent::Exited { .. } | AgentEvent::WorkLost
+                if self.held_by_limit() =>
+            {
                 self.drop_check(&project, id)
+            }
+            AgentEvent::WorkLost => {
+                if let Err(e) = self.try_tell_lost(agent_id, FINISH_CHECK) {
+                    self.check_failed(&project, id, &format!("{e:#}"));
+                }
             }
             AgentEvent::OwnerStopped | AgentEvent::Exited { .. } if self.cut_by_hmux(agent_id) => {
                 self.drop_check(&project, id)

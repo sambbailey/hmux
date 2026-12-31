@@ -103,7 +103,8 @@ impl TicketEngine {
         }
     }
 
-    /// `tell_lost` for a caller that must know the prompt failed.
+    /// `tell_lost` for a caller that must know the prompt failed: every role
+    /// without a run (reviewer, merger, planner, plan checker) comes here.
     pub(super) fn try_tell_lost(&self, agent_id: &str, then: &str) -> Result<()> {
         let Some(lost) = self.host().take_lost(agent_id) else {
             return Ok(());
