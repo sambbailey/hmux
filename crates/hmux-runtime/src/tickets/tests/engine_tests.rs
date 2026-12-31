@@ -5805,6 +5805,20 @@ fn an_unattended_retry_is_a_stop_hmux_settled_then_one_alert() {
 }
 
 #[test]
+fn clearing_the_check_command_makes_a_running_ticket_attended() {
+    let Some(e) = running(json!({"check_command": "true", "max_nudges": 0}), 1) else {
+        return;
+    };
+    e.eng.with_db(|db| {
+        config::save_override(db, None, &json!({"unattended": true})).unwrap();
+        config::save_override(db, Some(P), &json!({"check_command": null})).unwrap();
+    });
+    e.eng.input(P, 1, Input::TurnEnded).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+}
+
+#[test]
 fn unattended_commits_after_review_land_only_after_a_new_review() {
     let cfg = json!({"unattended": true, "check_command": "true"});
     let Some(e) = env(cfg) else { return };
