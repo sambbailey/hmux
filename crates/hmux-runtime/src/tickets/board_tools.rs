@@ -260,8 +260,14 @@ impl Order {
 impl TicketEngine {
     /// Fill in the branches `order` names, from git. A branch of a ticket at
     /// work becomes a wait for that ticket, so that the loop check covers it.
-    /// Runs git: call it before taking the database lock.
-    pub(crate) fn look_up(&self, project: &str, mut order: Order) -> Result<Order, String> {
+    /// A branch already in the list of `edited` needs no look: it may be
+    /// deleted by now. Runs git: call it before taking the database lock.
+    pub(crate) fn look_up(
+        &self,
+        project: &str,
+        mut order: Order,
+        edited: Option<u32>,
+    ) -> Result<Order, String> {
         if !order.after.iter().any(|r| matches!(r, AfterRef::Branch(_))) {
             return Ok(order);
         }
@@ -282,8 +288,20 @@ impl TicketEngine {
                 Ok::<_, anyhow::Error>(working)
             })
             .map_err(err)?;
+        let listed = match edited {
+            Some(id) => self.with_db(|db| db.ticket(project, id)).map_err(err)?,
+            None => None,
+        };
+        let listed = listed.map(|t| t.starts_after).unwrap_or_default();
         for r in &mut order.after {
             let AfterRef::Branch(b) = r else { continue };
+            // `resolve_edit` takes what is saved for it.
+            if listed
+                .iter()
+                .any(|w| matches!(w, Wait::Branch(k) if k.name == b.name))
+            {
+                continue;
+            }
             let unknown = || format!("There is no ticket or local branch \"{}\".", b.name);
             let repo = repo.as_deref().ok_or_else(unknown)?;
             let tip = tips.get(&b.name).ok_or_else(unknown)?;
@@ -489,7 +507,7 @@ impl TicketEngine {
             "board_create" => self.board_create(agent_id, project, args),
             "board_update" => id().and_then(|id| {
                 let order = Order::from_edit(args)?
-                    .map(|o| self.look_up(project, o))
+                    .map(|o| self.look_up(project, o, Some(id)))
                     .transpose()?;
                 let description = opt(args, "description");
                 let planned = says_planned(args)
@@ -790,7 +808,7 @@ impl TicketEngine {
             None | Some(Value::Null) => None,
             v => Some(parse_id(v)?),
         };
-        let order = self.look_up(project, Order::from_args(args)?)?;
+        let order = self.look_up(project, Order::from_args(args)?, None)?;
         // A sub-task is never planned on its own.
         let planned = says_planned(args) && parent_id.is_none();
         if planned && kind == TicketKind::Epic {
@@ -917,7 +935,7 @@ impl TicketEngine {
         let names: Vec<String> = open.iter().map(|(n, _)| n.clone()).collect();
         let mut note = format!("{} starts after {}.", t.label(), wait_names(&names));
         for (name, w) in &open {
-            if matches!(w, Wait::Branch(b) if !b.own) {
+            if matches!(w, Wait::Branch(b) if !b.own && b.state == BranchState::Open) {
                 note.push_str(&format!(
                     " {name} has no commits of its own yet; it counts once it has some and they are merged."
                 ));

@@ -1573,6 +1573,15 @@ fn an_edit_keeps_what_is_known_about_a_branch_that_stays() {
     .unwrap();
     let b = branch_wait(&e, 3);
     assert_eq!((b.own, b.tip.as_deref()), (true, Some("abc")));
+    // Even one that is gone by now can stay.
+    run_git(e._repo.path(), &["branch", "-q", "-D", "side"]);
+    call(
+        &e,
+        "board_update",
+        json!({"id": 3, "after": ["side", "T-2"]}),
+    )
+    .unwrap();
+    assert_eq!(branch_wait(&e, 3).tip.as_deref(), Some("abc"));
 }
 
 #[test]

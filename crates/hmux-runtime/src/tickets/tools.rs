@@ -1655,7 +1655,7 @@ impl TicketTools for TicketEngine {
                 let (title, description, acceptance) =
                     (s("title"), s("description"), s("acceptance"));
                 let order = Order::from_edit(args)?
-                    .map(|o| self.look_up(&project, o))
+                    .map(|o| self.look_up(&project, o, Some(id)))
                     .transpose()?;
                 let edit = plan_ticket_edit(
                     self,
@@ -1701,7 +1701,7 @@ impl TicketTools for TicketEngine {
                     s("title").unwrap_or_default(),
                     s("description").unwrap_or_default(),
                     s("acceptance").unwrap_or_default(),
-                    &self.look_up(&project, Order::from_args(args)?)?,
+                    &self.look_up(&project, Order::from_args(args)?, None)?,
                 )
                 .map_err(|e| e.to_string())?;
                 let t = self

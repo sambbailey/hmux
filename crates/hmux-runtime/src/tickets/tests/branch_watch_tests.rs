@@ -119,7 +119,7 @@ fn delete(repo: &Path, branch: &str) {
 /// A new ticket that starts after `after`, as the board tools make it.
 fn add(e: &Env, after: serde_json::Value) -> u32 {
     let order = Order::from_args(&json!({"after": after})).unwrap();
-    let order = e.eng.look_up(P, order).unwrap();
+    let order = e.eng.look_up(P, order, None).unwrap();
     let starts_after = e.eng.with_db(|db| order.resolve(db, P, None)).unwrap();
     let t = e
         .eng
