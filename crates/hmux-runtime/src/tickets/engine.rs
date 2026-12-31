@@ -100,6 +100,9 @@ pub(super) struct Inner {
     pub(super) trigger_zone: Mutex<Option<TimeZone>>,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
+    /// Serialises the end of a move, so `Keep` (an unlink) never lands between
+    /// `Remove` deleting the ticket and storing `moved`.
+    pub(super) move_ends: Mutex<()>,
     /// The checks now waiting for their turn or running.
     pub(super) live_checks: Mutex<live_checks::Registry>,
     /// The number of each ticket's current checks: every start and stop takes
@@ -288,6 +291,7 @@ impl TicketEngine {
                 limit_seen: AtomicBool::new(false),
                 trigger_zone: Mutex::new(None),
                 plan_open: Mutex::new(()),
+                move_ends: Mutex::new(()),
                 live_checks: Default::default(),
                 measuring: Mutex::default(),
                 plan_seen: Mutex::new(HashMap::new()),

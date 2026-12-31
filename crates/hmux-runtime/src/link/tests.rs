@@ -229,6 +229,45 @@ fn send(t: &Twin) -> String {
     git::send(&t.mac, url(t), "devbox", "master").unwrap()
 }
 
+/// A worktree as `git worktree add` leaves it for a moment: its `HEAD` holds
+/// an all-zero id. The returned thread finishes it 300 ms later.
+fn half_made_worktree(repo: &Path, at: &Path) -> std::thread::JoinHandle<()> {
+    git(
+        repo,
+        &["worktree", "add", "-q", "--detach", at.to_str().unwrap()],
+    );
+    let head = repo
+        .join(".git/worktrees")
+        .join(at.file_name().unwrap())
+        .join("HEAD");
+    let whole = std::fs::read_to_string(&head).unwrap();
+    std::fs::write(&head, format!("{}\n", "0".repeat(40))).unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::write(head, whole).unwrap();
+    })
+}
+
+#[test]
+fn a_fetch_waits_out_a_half_made_worktree() {
+    let t = twin();
+    commit(&t.boxed, "more.txt", "more\n");
+    let made = half_made_worktree(&t.mac, &t.root.path().join("half"));
+    let got = git::fetch(&t.mac, url(&t), "devbox", "master");
+    made.join().unwrap();
+    assert_eq!(got, Ok(head(&t.boxed)));
+}
+
+#[test]
+fn a_send_waits_out_a_half_made_worktree() {
+    let t = twin();
+    commit(&t.mac, "mine.txt", "mine\n");
+    let made = half_made_worktree(&t.boxed, &t.root.path().join("half"));
+    let got = git::send(&t.mac, url(&t), "devbox", "master");
+    made.join().unwrap();
+    assert_eq!(got, Ok(head(&t.mac)));
+}
+
 #[test]
 fn fetch_changes_no_branch_and_no_file() {
     let t = twin();
