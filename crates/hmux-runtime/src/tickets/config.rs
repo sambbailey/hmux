@@ -135,6 +135,8 @@ pub struct BoardConfig {
     pub ask_timeout_secs: u64,
     /// Seconds a chat tab's asking board tool waits for the owner's Allow.
     pub confirm_timeout_secs: u64,
+    /// A chat may message a ticket's building agent without an @. Read live.
+    pub chats_message_ticket_agents: bool,
     pub branch_template: String,
     /// `None` = existing agent-folder root, resolved at use.
     pub worktree_root: Option<PathBuf>,
@@ -264,6 +266,7 @@ impl Default for BoardConfig {
             agents_decide_up_to: 6,
             ask_timeout_secs: 600,
             confirm_timeout_secs: 600,
+            chats_message_ticket_agents: false,
             branch_template: "hmux/t-{{id}}-{{slug}}".to_string(),
             worktree_root: None,
             merge_style: MergeStyle::NoFf,
@@ -1091,6 +1094,20 @@ mod tests {
         }
         let errs = validate(&at(11)).unwrap_err();
         assert_eq!(errs[0].0, "agents_decide_up_to");
+    }
+
+    #[test]
+    fn chats_message_ticket_agents_is_off_and_a_project_overrides_it() {
+        let on = |g: Option<bool>, p: Option<bool>| {
+            let v = |b| json!({"chats_message_ticket_agents": b});
+            effective(g.map(v).as_ref(), p.map(v).as_ref())
+                .unwrap()
+                .chats_message_ticket_agents
+        };
+        assert!(!on(None, None));
+        assert!(on(Some(true), None));
+        assert!(!on(Some(true), Some(false)));
+        assert!(on(Some(false), Some(true)));
     }
 
     #[test]

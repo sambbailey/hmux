@@ -403,12 +403,25 @@ fn planned_prop() -> Value {
     json!({"type": "boolean", "description": "true only when the user has settled this ticket's design with you in this chat, or approved its plan file, and the description holds the result or the file's path. hmux then skips its own planning; after and parking still apply. Never set it for your own idea or while a question to the user is open. For an epic, set it with board_update once its sub-tasks exist (optional)."})
 }
 
-fn ask_agent_tool() -> Value {
+/// `chat`: a tab the board setting "Chats can message ticket agents" can cover.
+/// One text for the setting on and off, so an open chat can use it at once.
+fn ask_agent_tool(chat: bool) -> Value {
+    let (description, agent) = if chat {
+        (
+            "Message an agent the user mentioned with @ (by name or id). If this workspace's board settings allow it, you can also message the agent building a ticket without an @, by ticket number such as T-44: do so only when the user asks for it or has agreed to it. It works in its own tab and you are told when it replies, so don't wait or check. You get 3 messages per mention, or per message from the user, and each costs that agent's usage: ask one complete question, point to files and branches instead of pasting them. If this is refused, tell the user why.",
+            "The agent's name or id, or a ticket number such as T-44.",
+        )
+    } else {
+        (
+            "Message an agent the user mentioned with @ (by name or id). It works in its own tab and you are told when it replies, so don't wait or check. You get 3 messages per mention, and each costs that agent's usage: ask one complete question, point to files and branches instead of pasting them. If this is refused, tell the user why.",
+            "The mentioned agent's name or id.",
+        )
+    };
     json!({
         "name": "ask_agent",
-        "description": "Message an agent the user mentioned with @ (by name or id). It works in its own tab and you are told when it replies, so don't wait or check. You get 3 messages per mention, and each costs that agent's usage: ask one complete question, point to files and branches instead of pasting them. If this is refused, tell the user why.",
+        "description": description,
         "inputSchema": {"type": "object", "properties": {
-            "agent": {"type": "string", "description": "The mentioned agent's name or id."},
+            "agent": {"type": "string", "description": agent},
             "text": {"type": "string", "description": "The question or task, complete on its own."}
         }, "required": ["agent", "text"]}
     })
@@ -776,7 +789,7 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     if has("merger") {
         // A merger settles its one conflict, asking either side.
         let mut tools = merge_tools();
-        tools.push(ask_agent_tool());
+        tools.push(ask_agent_tool(false));
         return Value::Array(tools);
     }
     if has("proof") {
@@ -844,7 +857,7 @@ pub fn tools_for(role: &str, features: &str) -> Value {
                 "agent": {"type": "string", "description": "The subagent's name or id."}
             }, "required": ["agent"]}
         }),
-        ask_agent_tool(),
+        ask_agent_tool(has("board")),
         reply_agent_tool(),
     ];
     if teams {
@@ -1950,6 +1963,21 @@ mod tests {
         ] {
             let got = names(&listed(role, features)).contains(&"ask_agent");
             assert_eq!(got, has, "{role} {features}");
+        }
+    }
+
+    #[test]
+    fn only_chats_are_told_they_may_message_ticket_agents() {
+        for (features, chat) in [("board", true), ("tickets", false), ("merger", false)] {
+            let tools = listed("lead", features);
+            let ask = tools.iter().find(|t| t["name"] == "ask_agent").unwrap();
+            let d = ask.to_string();
+            assert_eq!(d.contains("T-44"), chat, "{features}: {d}");
+            assert_eq!(
+                d.contains("only when the user asks for it or has agreed to it"),
+                chat,
+                "{features}: {d}"
+            );
         }
     }
 

@@ -89,6 +89,7 @@ const GROUPS: Group[] = [
       { key: 'agents_decide_up_to', label: 'Agents decide up to', kind: 'level' },
       { key: 'ask_timeout_secs', label: 'Question timeout', note: 'Seconds to wait for your answer.', kind: 'int' },
       { key: 'confirm_timeout_secs', label: 'Chat confirm timeout', note: 'Seconds Claude chat waits for your Allow.', kind: 'int' },
+      { key: 'chats_message_ticket_agents', label: 'Chats can message ticket agents', note: 'Without an @, when you ask for it. Messages use the other agent’s account.', kind: 'bool' },
       { key: 'blocked_after_secs', label: 'Blocked after', note: 'Seconds a stalled agent waits before the ticket shows as blocked.', kind: 'int' },
     ],
   },

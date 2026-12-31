@@ -491,6 +491,16 @@ pub trait TicketTools: Send + Sync {
     fn proof_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
         Vec::new()
     }
+    /// The board setting of this workspace: a chat may message a ticket's
+    /// building agent without an @.
+    fn chats_message_ticket_agents(&self, _project: &str) -> bool {
+        false
+    }
+    /// The agent building the ticket `ticket` names (`T-44`, `T-18.1`), or why
+    /// there is none. `None`: not a ticket reference.
+    fn agent_of_ticket(&self, _project: &str, _ticket: &str) -> Option<Result<String, String>> {
+        None
+    }
     /// True when this agent is a ticket's merger tab.
     fn is_merger_agent(&self, _agent_id: &str) -> bool {
         false
