@@ -6407,6 +6407,19 @@ fn first_prompt(cfg: Value) -> Option<String> {
 }
 
 #[test]
+fn first_prompt_asks_for_progress() {
+    for cfg in [json!({}), json!({"prompt_template": "Do {{label}}."})] {
+        let Some(text) = first_prompt(cfg) else {
+            return;
+        };
+        assert!(
+            text.contains(crate::tickets::prompt::PROGRESS_NOTE),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn the_agent_leaves_the_full_run_to_the_submit() {
     let Some(text) = first_prompt(json!({"check_command": "true"})) else {
         return;

@@ -95,7 +95,7 @@ fn planned_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "ticket_step_done",
-            "description": "Mark a plan step done once its check passes. Call it after each step, in order.",
+            "description": "Mark a plan step done as soon as its check passes, before starting the next one. Call it after each step, in order.",
             "inputSchema": {"type": "object", "properties": {
                 "n": {"type": "integer", "description": "The step's number."},
                 "note": {"type": "string", "description": "One line on what you did and how you checked it."}
@@ -140,7 +140,7 @@ fn ticket_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ticket_progress",
-            "description": "Tell the user in one short line what you are doing right now. It shows on the ticket card.",
+            "description": "Tell the user in one short line what you are doing right now. It shows on the ticket card. Send one when you move to a new piece of work and when a wait ends.",
             "inputSchema": {"type": "object", "properties": {
                 "text": {"type": "string", "description": "A short status line."}
             }, "required": ["text"]}

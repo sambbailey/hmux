@@ -115,6 +115,10 @@ fn design_text(design: &str) -> String {
 /// rendering, so a custom `prompt_template` gets it too.
 pub const SCHEDULED_NOTE: &str = "This ticket was created by a schedule. Do the check it describes first. If nothing needs changing, call `ticket_nothing_to_do` with what you checked; don't make a change just to have one.";
 
+/// Added to the first prompt of a ticket's agent and of an epic's lead,
+/// whatever the template says.
+pub const PROGRESS_NOTE: &str = "The owner follows your work by one line on the ticket's card. Call `ticket_progress` when you move to a new piece of work, when you start waiting for something, and as soon as that wait ends.";
+
 /// Who a [`full_run_note`] is for.
 #[derive(Debug, Clone, Copy)]
 pub enum TestRunner {
