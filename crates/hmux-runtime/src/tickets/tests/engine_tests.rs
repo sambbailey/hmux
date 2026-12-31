@@ -7198,3 +7198,100 @@ fn a_waiting_merge_that_checks_again_is_board_work() {
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Done);
 }
+
+#[test]
+fn a_start_held_by_a_short_limit_is_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    assert!(e.eng.at_work(), "held by a short limit");
+    limit(&e, Some(20_000));
+    assert!(!e.eng.at_work(), "a limit over 5 hours away");
+    limit(&e, Some(2_000));
+    *e.host.quiet.lock().unwrap() = true;
+    assert!(!e.eng.at_work(), "everything stopped");
+    *e.host.quiet.lock().unwrap() = false;
+    *e.host.held_since.lock().unwrap() = Some(e.host.now_ms() + 1);
+    assert!(!e.eng.at_work(), "made before the stop");
+    *e.host.held_since.lock().unwrap() = None;
+    assert!(e.eng.at_work());
+    limit(&e, None);
+    e.eng.limit_tick();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn a_start_held_in_another_workspace_is_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    limit(&e, Some(2_000));
+    e.eng.create("q", nt("x", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(
+        e.eng.detail("q", 1).unwrap().ticket.state,
+        TicketState::Backlog
+    );
+    assert!(e.eng.at_work());
+}
+
+#[test]
+fn tickets_that_cannot_start_are_not_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("proposed", true)).unwrap();
+    e.eng.idle();
+    assert!(!e.eng.at_work(), "a proposed ticket");
+
+    let Some(e) = env(json!({})) else { return };
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    planned(&e);
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.plan_approved_ms = None;
+                Ok(Vec::new())
+            })
+        })
+        .unwrap();
+    assert!(!e.eng.at_work(), "a plan without approval");
+
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    assert!(!e.eng.at_work(), "auto_start off");
+
+    let Some(e) = env(json!({"max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    assert!(!e.eng.at_work(), "no free slot");
+}
+
+#[test]
+fn a_sent_back_ticket_held_by_a_limit_is_board_work() {
+    let Some((e, _)) = full_board_with_a_review(json!({})) else {
+        return;
+    };
+    force(&e, 4, TicketState::Done, None);
+    reviewer_says_no(&e, 1);
+    limit(&e, Some((e.host.now_ms() + 60 * 60 * 1000) / 1000));
+    assert!(waits_for_slot(&e, 1));
+    assert!(!e.eng.at_work(), "the board is full");
+    to_review(&e, 2, "two.txt", "two\n");
+    assert!(waits_for_slot(&e, 1));
+    assert!(e.eng.at_work(), "a slot is free");
+}
