@@ -8,7 +8,8 @@
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
-use serde_json::Value;
+use hmux_core::link_board::LINKED_CHAT;
+use serde_json::{json, Value};
 
 use super::autoplan::Phase;
 use super::commands::{self, TicketDto};
@@ -27,6 +28,20 @@ const REVIEW_TEXT: &str =
     "A ticket reaches Review when its agent submits; it cannot be moved there.";
 const CANCEL_TEXT: &str =
     "The request was cancelled (the turn was stopped or the tab closed); nothing was changed.";
+/// The history line of a change a chat on a linked Mac made.
+pub(super) const LINKED_CHAT_EVENT: &str = "linked_chat";
+/// The tools on one ticket that change it and leave it on the board.
+const CHANGING: &[&str] = &[
+    "board_update",
+    "board_answer",
+    "board_approve_plan",
+    "board_start",
+    "board_resume",
+    "board_move",
+    "board_send_back",
+    "board_approve",
+    "board_reset",
+];
 /// Done tickets `board_list` shows, newest first; the rest are counted.
 const DONE_SHOWN: usize = 10;
 /// Lines of a check's output `board_get` shows.
@@ -444,6 +459,11 @@ impl TicketEngine {
             }
             other => Err(format!("unknown tool {other}")),
         };
+        if res.is_ok() && CHANGING.contains(&tool) {
+            if let Ok(id) = id() {
+                self.note_linked_chat(agent_id, project, id, tool);
+            }
+        }
         if let Err(e) = &res {
             eventlog::log(format!(
                 "board tool {tool} by {agent_id} on {project} failed ({} bytes)",
@@ -655,6 +675,7 @@ impl TicketEngine {
                 planned,
             )
             .map_err(err)?;
+        self.note_linked_chat(agent_id, project, t.id, "board_create");
         let backlog = column_name(&cfg.columns, TicketState::Backlog);
         let mut out = if t.parent_id.is_none() && !planned {
             let first = super::tools::planned_first(t.proposed);
@@ -673,6 +694,23 @@ impl TicketEngine {
             out.push_str(NO_CHECK_NOTE);
         }
         Ok(out)
+    }
+
+    /// Say in the ticket's history that a chat on a linked Mac did `tool`;
+    /// nothing for this machine's own chats. The change is already made, so a
+    /// failed write is only logged.
+    pub(super) fn note_linked_chat(&self, agent_id: &str, project: &str, id: u32, tool: &str) {
+        if agent_id != LINKED_CHAT {
+            return;
+        }
+        let now = self.host().now_ms();
+        let wrote = self.with_db(|db| {
+            db.add_event(project, id, LINKED_CHAT_EVENT, &json!({"tool": tool}), now)
+        });
+        match wrote {
+            Ok(()) => self.host().board_changed(project),
+            Err(_) => eventlog::log(format!("history of {tool} on ticket {id} not written")),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

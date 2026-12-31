@@ -320,3 +320,27 @@ fn a_shared_name_needs_the_number() {
     assert!(r.contains("use the number"), "{r}");
     assert_eq!(all(&e).len(), 2);
 }
+
+#[test]
+fn a_linked_run_now_is_in_the_tickets_history() {
+    let e = env("auto");
+    review(&e);
+    let args = json!({"schedule": "Daily review"});
+    e.eng
+        .board_call(
+            hmux_core::link_board::LINKED_CHAT,
+            P,
+            "board_schedule_run_now",
+            &args,
+        )
+        .unwrap();
+    let lines: Vec<Value> = e
+        .eng
+        .with_db(|db| db.events(P, 1))
+        .unwrap()
+        .into_iter()
+        .filter(|ev| ev.kind == "linked_chat")
+        .map(|ev| ev.payload)
+        .collect();
+    assert_eq!(lines, [json!({"tool": "board_schedule_run_now"})]);
+}
