@@ -285,7 +285,9 @@ impl TicketEngine {
                                              "must_ask_reason": m.reason,
                                              "choices": m.q.choices, "level": m.level,
                                              "decision": m.decision, "effects": m.effects,
-                                             "from": "check"});
+                                             "from": "check",
+                                             "limit": cfg.agents_decide_up_to,
+                                             "unattended": cfg.unattended});
                         db.add_event(&project, id, QUESTION_EVENT, &payload, now)?;
                     }
                     a.phase = Phase::Asking;

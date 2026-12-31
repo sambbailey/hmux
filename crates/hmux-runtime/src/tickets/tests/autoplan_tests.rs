@@ -820,6 +820,152 @@ mod plan_ask {
         assert_eq!(e.phase(t), Phase::Running);
     }
 
+    fn save(e: &Env, project: Option<&str>, v: Value) {
+        commands::board_config_set(&e.eng, project, &v).unwrap();
+        e.eng.idle();
+    }
+
+    /// A planner's level 8 question, waiting at limit 6.
+    fn waiting(cfg: Value, level: u32) -> (Env, u32, String) {
+        let (e, t, agent) = planning(cfg);
+        ask(&e, &agent, args(level)).unwrap();
+        assert_eq!(e.phase(t), Phase::Asking);
+        (e, t, agent)
+    }
+
+    #[test]
+    fn plan_ask_raising_the_level_settles_open_questions() {
+        let (e, t, agent) = waiting(json!({}), 8);
+        save(&e, Some(P), json!({"agents_decide_up_to": 7}));
+        assert_eq!(e.phase(t), Phase::Asking);
+        save(&e, Some(P), json!({"agents_decide_up_to": 8}));
+        assert_eq!(e.phase(t), Phase::Running);
+        assert_eq!(events(&e, t, "plan_decided").len(), 1);
+        assert!(e.host.calls().contains(&HostCall::NeedsYou {
+            agent: agent.clone(),
+            on: false
+        }));
+        let told = e.prompts(&agent).pop().unwrap();
+        assert!(told.contains("Which port? -> 8080"), "{told}");
+    }
+
+    #[test]
+    fn plan_ask_turning_unattended_on_in_the_defaults_settles_inheriting_workspaces() {
+        let (e, t, _) = waiting(json!({"check_command": "true"}), 9);
+        // Workspace "q" has no check command, "r" says off.
+        let other = |p: &str, cfg: Value| {
+            e.eng
+                .with_db(|db| config::save_override(db, Some(p), &cfg))
+                .unwrap();
+            let id = e
+                .eng
+                .create(
+                    p,
+                    NewTicket {
+                        title: "t".into(),
+                        description: "d".into(),
+                        acceptance: String::new(),
+                        created_by: CreatedBy::Chat,
+                        proposed: false,
+                        screenshots: Vec::new(),
+                        starts_after: None,
+                        kind: TicketKind::Task,
+                        parent_id: None,
+                    },
+                )
+                .unwrap()
+                .id;
+            e.eng.idle();
+            let agent = e.eng.with_db(|db| db.plan_agent(p, id)).unwrap().unwrap();
+            ask(&e, &agent, args(9)).unwrap();
+            (p.to_string(), id)
+        };
+        let q = other("q", json!({}));
+        let r = other("r", json!({"check_command": "true", "unattended": false}));
+        save(&e, None, json!({"unattended": true}));
+        assert_ne!(e.phase(t), Phase::Asking);
+        for (p, id) in [q, r] {
+            let a = e.eng.with_db(|db| db.auto_plan(&p, id)).unwrap().unwrap();
+            assert_eq!(a.phase, Phase::Asking, "{p}");
+        }
+    }
+
+    #[test]
+    fn plan_ask_must_ask_stays_open_when_the_level_is_raised() {
+        let (e, t, agent) = planning(json!({}));
+        let mut must = args(11);
+        must["must_ask_reason"] = json!("interrupt");
+        ask(&e, &agent, must).unwrap();
+        // A question from before levels were stored.
+        log(
+            &e,
+            t,
+            "plan_question",
+            json!({"question": "Old?", "decision": "d"}),
+        );
+        save(&e, Some(P), json!({"agents_decide_up_to": 10}));
+        assert_eq!(e.phase(t), Phase::Asking);
+        assert_eq!(events(&e, t, "plan_decided").len(), 0);
+    }
+
+    #[test]
+    fn plan_ask_open_question_survives_a_restart() {
+        for (limit, settled) in [(7, false), (8, true)] {
+            let (e, t, _) = waiting(json!({}), 8);
+            e.eng
+                .with_db(|db| {
+                    config::save_override(db, Some(P), &json!({"agents_decide_up_to": limit}))
+                })
+                .unwrap();
+            e.eng.reconcile_all();
+            e.eng.idle();
+            assert_eq!(e.phase(t) != Phase::Asking, settled, "{limit}");
+            assert_eq!(e.plan(t).question.is_none(), settled, "{limit}");
+        }
+    }
+
+    /// A plan whose check asked `missed`.
+    fn check_asked(cfg: Value, missed: Value) -> (Env, u32) {
+        let (e, t, _) = planning(cfg);
+        e.save_plan(t, &[None]);
+        e.end_turn(t);
+        let checker = e.plan(t).checker.expect("no checker");
+        e.eng
+            .plan_check_call(&checker, "plan_check_done", &json!({"missed": missed}))
+            .unwrap();
+        e.eng.idle();
+        assert_eq!(e.phase(t), Phase::Asking);
+        (e, t)
+    }
+
+    fn found(question: &str, level: u32) -> Value {
+        json!({"question": question, "why": "w", "level": level, "decision": "yes",
+               "effects": "nothing"})
+    }
+
+    #[test]
+    fn plan_ask_settles_only_some_of_a_checks_finds() {
+        let mut must = found("Quit it?", 11);
+        must["must_ask_reason"] = json!("interrupt");
+        let (e, t) = check_asked(json!({}), json!([found("Layout?", 8), must]));
+        save(&e, Some(P), json!({"agents_decide_up_to": 10}));
+        assert_eq!(e.phase(t), Phase::Asking);
+        assert_eq!(e.plan(t).question.as_deref(), Some("Quit it?"));
+        assert_eq!(e.plan(t).asks.len(), 1);
+    }
+
+    #[test]
+    fn plan_ask_attended_level_raise_settles_the_checkers_finds() {
+        // Already within the level, and asked because nobody runs unattended.
+        let (e, t) = check_asked(json!({}), json!([found("Layout?", 3)]));
+        save(&e, Some(P), json!({"max_concurrent": 2}));
+        e.eng.reconcile_all();
+        e.eng.idle();
+        assert_eq!(e.phase(t), Phase::Asking, "nothing was raised");
+        save(&e, Some(P), json!({"agents_decide_up_to": 7}));
+        assert_ne!(e.phase(t), Phase::Asking);
+    }
+
     #[test]
     fn plan_ask_is_refused_in_the_owners_planning() {
         let (e, t, agent) = planning(json!({}));

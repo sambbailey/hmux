@@ -1,6 +1,8 @@
 //! Tickets agents make are planned before they start. This holds where each
 //! one stands and drives the planner chat.
 
+use std::collections::HashSet;
+
 use anyhow::{anyhow, Result};
 use hmux_core::must_ask::LEVEL_SCALE;
 use serde::{Deserialize, Serialize};
@@ -224,20 +226,56 @@ fn carry_on_text(events: &[EventRow]) -> String {
     }
 }
 
+/// The question events nothing has answered or settled.
+fn open_asks(events: &[EventRow]) -> Vec<&EventRow> {
+    let since = since_answer(events);
+    let settled: HashSet<i64> = since
+        .iter()
+        .filter(|e| e.kind == DECIDED_EVENT)
+        .filter_map(|e| e.payload["settles"].as_i64())
+        .collect();
+    since
+        .iter()
+        .filter(|e| e.kind == QUESTION_EVENT && !settled.contains(&e.id))
+        .collect()
+}
+
+fn asked_question(e: &EventRow) -> PlanQuestion {
+    let text = |k: &str| e.payload[k].as_str().unwrap_or_default().to_string();
+    PlanQuestion {
+        question: text("question"),
+        detail: text("detail"),
+        choices: serde_json::from_value(e.payload["choices"].clone()).unwrap_or_default(),
+    }
+}
+
 /// The questions put to the owner that have no answer.
 pub(super) fn unanswered(events: &[EventRow]) -> Vec<PlanQuestion> {
-    since_answer(events)
-        .iter()
-        .filter(|e| e.kind == QUESTION_EVENT)
-        .map(|e| {
-            let text = |k: &str| e.payload[k].as_str().unwrap_or_default().to_string();
-            PlanQuestion {
-                question: text("question"),
-                detail: text("detail"),
-                choices: serde_json::from_value(e.payload["choices"].clone()).unwrap_or_default(),
-            }
-        })
-        .collect()
+    open_asks(events).into_iter().map(asked_question).collect()
+}
+
+/// Whether an open question is now one agents decide. A checker's find also
+/// records what was in force when it was asked, since one already within the
+/// level is asked while attended: only a higher level or Unattended coming on
+/// settles that, not a restart or an unrelated change.
+fn now_decidable(payload: &Value, cfg: &BoardConfig) -> bool {
+    let level = payload["level"]
+        .as_u64()
+        .and_then(|l| u32::try_from(l).ok());
+    let within = level.is_some_and(|l| within_limit(l, cfg.agents_decide_up_to, LEVEL_SCALE));
+    let loosened = match payload["limit"].as_u64() {
+        Some(then) => {
+            u64::from(cfg.agents_decide_up_to) > then
+                || (cfg.unattended && payload["unattended"] == false)
+        }
+        None => true,
+    };
+    within
+        && loosened
+        && payload["must_ask_reason"].is_null()
+        && payload["decision"]
+            .as_str()
+            .is_some_and(|d| !d.trim().is_empty())
 }
 
 /// The planner changed the plan after the first unanswered question, so the
@@ -517,6 +555,64 @@ impl TicketEngine {
             Ok(Some(id)) => self.start_plan_check(project, id),
             Ok(None) => {}
             Err(e) => eventlog::log(format!("auto plan {project} failed: {e:#}")),
+        }
+    }
+
+    /// Settle the open planning questions that are now within the level: the
+    /// planner is queued once none is left, else its card keeps the rest.
+    pub(super) fn settle_open_asks(&self, project: &str) {
+        let now = self.host().now_ms();
+        let done = self.with_db(|db| {
+            let cfg = config::in_force(db, project)?;
+            let mut changed = false;
+            let mut freed = Vec::new();
+            for (id, mut a) in db.auto_plans(project)? {
+                if a.phase != Phase::Asking
+                    || !db
+                        .ticket(project, id)?
+                        .is_some_and(|t| unplanned(&t, Some(&a)))
+                {
+                    continue;
+                }
+                let events = db.events(project, id)?;
+                let (settled, left): (Vec<&EventRow>, Vec<&EventRow>) = open_asks(&events)
+                    .into_iter()
+                    .partition(|e| now_decidable(&e.payload, &cfg));
+                if settled.is_empty() {
+                    continue;
+                }
+                for e in settled {
+                    let p = &e.payload;
+                    let payload = json!({"question": p["question"], "detail": p["detail"],
+                                         "decision": p["decision"], "effects": p["effects"],
+                                         "level": p["level"], "settles": e.id});
+                    db.add_event(project, id, DECIDED_EVENT, &payload, now)?;
+                }
+                a.asks = left.into_iter().map(asked_question).collect();
+                if a.asks.is_empty() {
+                    a.phase = Phase::Queued;
+                    a.question = None;
+                    a.attempts = 0;
+                    freed.extend(db.plan_agent(project, id)?);
+                } else {
+                    let lines: Vec<&str> = a.asks.iter().map(|q| q.question.as_str()).collect();
+                    a.question = Some(lines.join("\n"));
+                }
+                db.set_auto_plan(project, id, &a)?;
+                changed = true;
+            }
+            Ok::<_, anyhow::Error>((changed, freed))
+        });
+        match done {
+            Ok((changed, freed)) => {
+                freed
+                    .iter()
+                    .for_each(|a| self.host().set_needs_you(a, false));
+                if changed {
+                    self.host().board_changed(project);
+                }
+            }
+            Err(e) => eventlog::log(format!("settle questions {project} failed: {e:#}")),
         }
     }
 
@@ -978,6 +1074,7 @@ impl TicketEngine {
             }
             Err(e) => eventlog::log(format!("reconcile auto plans {project} failed: {e:#}")),
         }
+        self.settle_open_asks(project);
     }
 
     /// The owner opened the planner: the planning is theirs.
