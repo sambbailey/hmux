@@ -1,5 +1,6 @@
 import { ApplicationRef, ChangeDetectionStrategy, Component, DestroyRef, ElementRef, EnvironmentInjector, Injector, OnInit, computed, createComponent, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { FoundFileDto, HmuxApi } from './api.service';
+import { LinkedService } from './linked.service';
 import { agentChip, agentsFor } from './at-agents';
 import { FilePlace, copyImage, savePasted } from './attach-images';
 import { AtQuery, atQuery, chipNames } from './at-mention';
@@ -167,6 +168,7 @@ export class MessageBoxComponent implements OnInit {
   private readonly api = inject(HmuxApi);
   private readonly drafts = inject(ChatDrafts);
   private readonly store = inject(WorkspaceStore);
+  private readonly linked = inject(LinkedService);
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -253,11 +255,21 @@ export class MessageBoxComponent implements OnInit {
   /** Enter or Tab pressed before the rows for the newest text came. */
   private atWaiting: 'Enter' | 'Tab' | null = null;
   protected readonly atShown = computed(() => !this.menuShown() && this.atRows() !== null && this.at() !== null && this.at()!.start !== this.atDismissed());
+  /** Those agents as they are now. */
+  private readonly mentioned = computed(() => {
+    const all = new Map(this.mentionable().map((a) => [a.id, a]));
+    return this.atAgents().map((id) => all.get(id)).filter((a) => a !== undefined);
+  });
+  private readonly mentionable = computed(() => {
+    const id = this.agentId();
+    const ws = id ? this.store.workspaceOf(id)?.id : this.workspaceId();
+    return ws ? this.linked.mentionable(ws) : [];
+  });
   protected readonly atSections = computed<MenuSection[]>(() => {
     const match = (this.atFor() ?? '').split('/').pop();
     const now = Date.now();
     const did = this.calls()?.lastActions();
-    const agents: MenuRow[] = this.atAgents().map((id) => this.store.agentById(id)).filter((a) => a !== null).map((a) => ({
+    const agents: MenuRow[] = this.mentioned().map((a) => ({
       id: `ag-${a.id}`, label: a.name, agent: a, match, enabled: true,
       path: (a.status === 'needs_you' || a.status === 'stopped' ? null : did?.get(a.id)) ?? tabStatusLabel(a),
       time: a.statusChangedMs == null ? '' : ago(a.statusChangedMs, now),
@@ -623,8 +635,7 @@ export class MessageBoxComponent implements OnInit {
       let live = true;
       const show = (rows: FoundFileDto[] | null) => {
         if (!live) return;
-        const ws = id ? this.store.workspaceOf(id) : this.store.workspaces().find((w) => w.id === place);
-        const agents = agentsFor(ws?.agents ?? [], id ?? '', query).map((a) => a.id);
+        const agents = agentsFor(untracked(this.mentionable), id ?? '', query).map((a) => a.id);
         this.atAgents.set(agents);
         // An older remote finds no files, but its agents are known here.
         this.atRows.set(rows ?? (agents.length ? [] : null));
@@ -680,7 +691,7 @@ export class MessageBoxComponent implements OnInit {
   /** Add a row as a chip, in place of its `@…`; `open` looks inside a folder instead. */
   protected pickAt(id: string, open = false): void {
     const at = this.at();
-    const agent = id.startsWith('ag-') ? this.store.agentById(id.slice('ag-'.length)) : null;
+    const agent = id.startsWith('ag-') ? this.mentionable().find((a) => a.id === id.slice('ag-'.length)) : null;
     if (at && agent) {
       this.mention(at, agentChip(agent));
       return;

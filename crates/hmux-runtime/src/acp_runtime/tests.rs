@@ -12218,6 +12218,9 @@ fn ticket_named(title: &str) -> NewTicket {
 #[path = "asks_tests.rs"]
 mod asks;
 
+#[path = "linked_asks_tests.rs"]
+mod linked_asks;
+
 #[test]
 fn spawn_keeps_a_teammates_job_and_no_other() {
     use hmux_core::job::Job;

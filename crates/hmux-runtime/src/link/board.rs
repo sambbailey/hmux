@@ -1,4 +1,4 @@
-//! The board tools of a linked workspace's other machine. A chat on the Mac
+//! The board tools, and the messages between agents, of a linked workspace's other machine. A chat on the Mac
 //! passes `machine`; this Mac's server runs `hmux-hook link-board` there over
 //! ssh, and that hands the call to the hmux on that machine, which applies its
 //! own board's rules. Nothing listens on the network and the app need not be
@@ -10,13 +10,15 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use hmux_core::ids::WorkspaceId;
 use hmux_core::ipc::{Request, Response};
-use hmux_core::link_board::{Answer, Call, LINKED_CHAT, OP, READY};
+use hmux_core::link_board::{Answer, Call, CHAT_TOOL, LINKED_CHAT, OP, READY};
 use hmux_core::store::WorkspaceLink;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{folder, link_of, name_ok};
+use crate::app_state::{lock, CoreState};
 use crate::eventlog;
 use crate::host::Host;
 
@@ -28,6 +30,35 @@ const ANSWER_WAIT: Duration = Duration::from_secs(120);
 /// `sh -c` whatever the login shell is; the usual install folder comes first,
 /// as a command over ssh gets a bare PATH.
 const COMMAND: &str = r#"exec sh -c 'PATH="$HOME/.local/bin:$PATH" exec hmux-hook link-board'"#;
+
+const UNKNOWN_TOOL: &str = "unknown tool";
+
+/// Why a call has no answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fail {
+    /// There is no machine to call any more.
+    Unlinked(String),
+    /// It did not get there; nothing happened.
+    NotSent(String),
+    /// The other machine said no.
+    Refused(String),
+    /// It may have gone through.
+    Lost(String),
+}
+
+impl Fail {
+    pub fn text(self) -> String {
+        match self {
+            Fail::Unlinked(s) | Fail::NotSent(s) | Fail::Refused(s) | Fail::Lost(s) => s,
+        }
+    }
+}
+
+fn too_old(name: &str) -> String {
+    format!(
+        "The hmux on {name} is too old for this, or is not installed. Update it there. Nothing was sent."
+    )
+}
 
 /// A saved remote, as far as ssh needs it (`remotes.json`).
 #[derive(Debug, Deserialize)]
@@ -77,8 +108,11 @@ fn ssh(r: &Saved) -> Result<Command, String> {
 /// The machine linked to `workspace_id`, by its name.
 pub fn linked_name<H: Host>(host: &H, workspace_id: &str) -> Option<String> {
     let link = link_of(host, workspace_id)?;
-    let dir = &host.state().paths.data_dir;
-    Some(saved(dir, &link).map_or(link.remote_name, |r| r.name))
+    Some(machine_name(host.state(), &link))
+}
+
+pub fn machine_name(core: &CoreState, link: &WorkspaceLink) -> String {
+    saved(&core.paths.data_dir, link).map_or_else(|_| link.remote_name.clone(), |r| r.name)
 }
 
 /// Run one board tool on the linked `machine`.
@@ -98,6 +132,23 @@ pub fn call<H: Host>(
             r.name
         ));
     }
+    call_core(host.state(), workspace_id, tool, args).map_err(Fail::text)
+}
+
+/// Run one tool on the machine linked to `workspace_id`.
+pub fn call_core(
+    core: &CoreState,
+    workspace_id: &str,
+    tool: &str,
+    args: &Value,
+) -> Result<String, Fail> {
+    let link = lock(&core.store)
+        .workspace(&WorkspaceId(workspace_id.to_string()))
+        .and_then(|w| w.link.clone())
+        .ok_or_else(|| {
+            Fail::Unlinked("This workspace is not linked to another machine.".to_string())
+        })?;
+    let r = saved(&core.paths.data_dir, &link).map_err(Fail::Unlinked)?;
     let mut args = args.clone();
     if let Some(o) = args.as_object_mut() {
         // This Mac's secret, and a name only this Mac knows.
@@ -109,7 +160,13 @@ pub fn call<H: Host>(
         tool: tool.to_string(),
         args,
     };
-    let res = run(ssh(&r)?, &sent, &r.name, READY_WAIT, ANSWER_WAIT);
+    let res = run(
+        ssh(&r).map_err(Fail::NotSent)?,
+        &sent,
+        &r.name,
+        READY_WAIT,
+        ANSWER_WAIT,
+    );
     eventlog::log(format!(
         "board tool {tool} on {} {}",
         r.id,
@@ -136,18 +193,19 @@ pub(super) fn run(
     name: &str,
     ready: Duration,
     answer: Duration,
-) -> Result<String, String> {
-    let line = serde_json::to_string(call).map_err(|e| e.to_string())?;
+) -> Result<String, Fail> {
+    let internal = |e: &str| Fail::NotSent(e.to_string());
+    let line = serde_json::to_string(call).map_err(|e| internal(&e.to_string()))?;
     let child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("could not run ssh: {e}"))?;
+        .map_err(|e| Fail::NotSent(format!("could not run ssh: {e}")))?;
     let mut child = Running(child);
-    let mut stdin = child.0.stdin.take().ok_or("no stdin")?;
-    let stdout = child.0.stdout.take().ok_or("no stdout")?;
-    let stderr = child.0.stderr.take().ok_or("no stderr")?;
+    let mut stdin = child.0.stdin.take().ok_or_else(|| internal("no stdin"))?;
+    let stdout = child.0.stdout.take().ok_or_else(|| internal("no stdout"))?;
+    let stderr = child.0.stderr.take().ok_or_else(|| internal("no stderr"))?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for l in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -171,29 +229,29 @@ pub(super) fn run(
             Ok(l) if l.trim() == READY => break,
             Ok(_) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                return Err(format!("{name} did not answer. Nothing was sent."));
+                return Err(Fail::NotSent(format!(
+                    "{name} did not answer. Nothing was sent."
+                )));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let code = child.0.wait().ok().and_then(|s| s.code());
                 let why = erx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
                 let why = why.lines().map(str::trim).rfind(|l| !l.is_empty());
-                return Err(match code {
+                return Err(Fail::NotSent(match code {
                     // ssh's own failure.
                     Some(255) => format!(
                         "Could not reach {name} over ssh: {}. Nothing was sent.",
                         why.unwrap_or("no reason given")
                     ),
-                    _ => format!(
-                        "The hmux on {name} is too old for this, or is not installed. Update it there. Nothing was sent."
-                    ),
-                });
+                    _ => too_old(name),
+                }));
             }
         }
     }
     let lost = || {
-        format!(
+        Fail::Lost(format!(
             "The connection to {name} was lost before it answered. The call may have gone through: check with board_list or board_get before you try again."
-        )
+        ))
     };
     writeln!(stdin, "{line}")
         .and_then(|_| stdin.flush())
@@ -201,7 +259,9 @@ pub(super) fn run(
     let got = rx.recv_timeout(answer).map_err(|_| lost())?;
     match serde_json::from_str::<Answer>(&got).map_err(|_| lost())? {
         Answer::Ok(text) => Ok(text),
-        Answer::Err(e) => Err(e),
+        // What an hmux from before `agent_tell` says to it.
+        Answer::Err(e) if e.starts_with(UNKNOWN_TOOL) => Err(Fail::NotSent(too_old(name))),
+        Answer::Err(e) => Err(Fail::Refused(e)),
         Answer::Unsure => Err(lost()),
     }
 }
@@ -234,9 +294,20 @@ fn serve<H: Host>(host: &H, args: &Value) -> Result<String, String> {
     if !trusted {
         return Err("Trust the linked folder there first.".into());
     }
+    if call.tool.starts_with("agent_") {
+        eventlog::log(format!("tool {} from a linked Mac", call.tool));
+        if call.tool == CHAT_TOOL {
+            let agent = call.args["agent"].as_str().unwrap_or_default();
+            return crate::api::chat_of(host, agent, &call.workspace);
+        }
+        let rt = host.state().acp.get().ok_or("hmux is still starting.")?;
+        return rt
+            .linked_tool(&call.workspace, &call.tool, &call.args)
+            .unwrap_or_else(|| Err(format!("{UNKNOWN_TOOL} {}", call.tool)));
+    }
     let engine = host.ticket_engine().ok_or("The board is not ready yet.")?;
     if !call.tool.starts_with("board_") {
-        return Err(format!("unknown tool {}", call.tool));
+        return Err(format!("{UNKNOWN_TOOL} {}", call.tool));
     }
     eventlog::log(format!("board tool {} from a linked Mac", call.tool));
     engine.board_call(LINKED_CHAT, &call.workspace, &call.tool, &call.args)
