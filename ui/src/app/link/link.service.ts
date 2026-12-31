@@ -1,5 +1,5 @@
 import { computed, effect, inject, Injectable, Signal, signal, untracked } from '@angular/core';
-import { FileChangeDto, WorkspaceDto, WorkspaceLinkDto } from '../api.service';
+import { FileChangeDto, TicketState, WorkspaceDto, WorkspaceLinkDto } from '../api.service';
 import { RemotesService } from '../remotes.service';
 import { LOCAL, RoutingTransport } from '../transport-routing';
 import { WorkspaceStore } from '../workspace-store';
@@ -58,6 +58,8 @@ export interface LinkState {
   /** The fetched tip is work the owner undid: not brought in by itself. */
   skipped: boolean;
   outcome: LinkOutcome | null;
+  /** The open ticket that brings the work in. An older server sends none. */
+  fixing?: { id: number; label: string; state: TicketState } | null;
   undo: { before: string; after: string; tickets: number } | null;
   aheadOfOrigin: number | null;
 }
@@ -158,7 +160,11 @@ export class LinkService {
       for (const l of this.linked()) if (this.up.has(l.link.remoteId)) this.here(l);
     }, HERE_MS);
     void this.router.on<{ workspaceId: string }>('board-changed', (e) => {
-      for (const l of this.linked()) if (l.link.remoteWorkspaceId === e.workspaceId) this.soon(l.id);
+      for (const l of this.linked()) {
+        if (l.link.remoteWorkspaceId === e.workspaceId) this.soon(l.id);
+        // The fix ticket moved on, landed or was deleted.
+        else if (l.id === e.workspaceId && this.states()[l.id]?.fixing) this.soon(l.id, 'refresh');
+      }
     });
     void this.router.on<{ workspaceId: string }>('link-changed', (e) => {
       if (this.find(e.workspaceId)) void this.refresh(e.workspaceId);
@@ -335,7 +341,8 @@ export class LinkService {
     }
     const waiting = state.tickets.length + state.otherCommits;
     if (!l.link.autoBringIn || !this.up.has(l.link.remoteId) || state.phase !== 'idle') return;
-    if (!state.tip || !waiting || state.rewritten || state.skipped) return;
+    // A fix ticket is on it: newer work comes in once that has landed.
+    if (!state.tip || !waiting || state.rewritten || state.skipped || state.fixing) return;
     if (state.outcome && state.outcome.kind !== 'done') return;
     const key = `${id} ${state.tip}`;
     if (this.tried.has(key)) return;
@@ -383,13 +390,14 @@ export class LinkService {
     void this.remote(l.link.remoteId, 'link_here', { workspaceId: l.link.remoteWorkspaceId }).catch(() => {});
   }
 
-  private soon(id: string): void {
-    if (this.timers.has(id)) return;
+  private soon(id: string, what: 'collect' | 'refresh' = 'collect'): void {
+    const key = `${what} ${id}`;
+    if (this.timers.has(key)) return;
     this.timers.set(
-      id,
+      key,
       setTimeout(() => {
-        this.timers.delete(id);
-        void this.collect(id);
+        this.timers.delete(key);
+        void this[what](id);
       }, BURST_MS),
     );
   }

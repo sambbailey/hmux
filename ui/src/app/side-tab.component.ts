@@ -15,6 +15,7 @@ import { MateIconComponent } from './mate/mate-icon.component';
 import { PaneLoading } from './pane-loading.service';
 import { SimStore } from './sim/sim-store';
 import { claudeLike } from './status';
+import { TermLinks } from './term-link/term-link-store';
 
 export const MAX_NAME = 80;
 
@@ -209,6 +210,7 @@ export class SideTabComponent {
 
   private readonly bg = inject(BgTasks);
   private readonly sims = inject(SimStore);
+  private readonly links = inject(TermLinks);
   protected readonly heats = inject(HeatService);
   protected readonly paneLoading = inject(PaneLoading);
   protected readonly maxName = MAX_NAME;
@@ -234,8 +236,11 @@ export class SideTabComponent {
   protected readonly asks = computed(() => (this.under() ? this.agent() : this.claude())?.status === 'needs_you');
   protected readonly ended = computed(() => !!this.agent()?.runName && this.agent()!.status === 'stopped');
   protected readonly simState = computed(() => (this.sim() ? this.host().simState(this.sim()!) : null));
-  /** The agent that is using this simulator. */
-  protected readonly user = computed(() => (this.sim() ? this.sims.agentOn(this.sim()!.udid) : null));
+  /** The agent that is using this simulator or terminal. */
+  protected readonly user = computed(() => {
+    const [sim, a] = [this.sim(), this.lead()];
+    return sim ? this.sims.agentOn(sim.udid) : a ? this.links.agentOn(a.id) : null;
+  });
   /** A teammate's pixel character: a Claude tab's (under its lead, and no review) or a terminal team's. */
   protected readonly character = computed(() => {
     const [a, m] = [this.agent(), this.mate()];
@@ -260,7 +265,8 @@ export class SideTabComponent {
 
   protected readonly spoken = computed(() => {
     const [a, m, user] = [this.agent(), this.mate(), this.user()];
-    return a ? this.host().statusText(a) : m ? (m.done ? 'finished' : m.status) : user ? `${user} is using it` : null;
+    const uses = user ? `${user} is using it` : null;
+    return a ? [this.host().statusText(a), uses].filter(Boolean).join(' · ') : m ? (m.done ? 'finished' : m.status) : uses;
   });
 
   protected readonly ticketName = computed(() => {

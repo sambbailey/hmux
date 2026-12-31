@@ -85,8 +85,9 @@ The pill sits left of the branch pill: a down arrow and "5 from devbox". It is t
 | Ready | "devbox finished 5 tickets", the list with IDs and diff sizes, See changes, Bring in. Commits that belong to no ticket are counted under the list. |
 | Working | "Bringing in…" or "Running checks…" |
 | Done | "5 tickets are in your master. Nothing was pushed.", Undo, Push… |
-| Clash | The files, "Your master has not changed", See changes, Let Claude fix it |
-| Checks failed | The end of the output, "Your master has not changed", Let Claude fix it |
+| Being fixed | After a clash or failed checks: "T-49 is bringing devbox's work in", where that ticket is, "Your master has not changed", Try again, Open T-49 |
+| Clash, with no ticket open | The files, "Your master has not changed", See changes, Let Claude fix it |
+| Checks failed, with no ticket open | The end of the output, "Your master has not changed", Let Claude fix it |
 | Push failed | Git's message, Try again. Never forced. |
 | Offline | When it was last seen and what was running, Try again |
 
@@ -94,7 +95,8 @@ The pill sits left of the branch pill: a down arrow and "5 from devbox". It is t
 - If both moved, the merge is made in a temporary worktree under `.worktrees/` and the workspace's check command runs there. Master moves only if it passes.
 - Uncommitted changes on the Mac are kept. If they overlap, nothing is merged and the files are named, as when approving a ticket.
 - **Undo** puts master back while it is still exactly the merged result and hasn't been pushed. Otherwise the button is gone.
-- **Let Claude fix it** makes a ticket on the Mac whose branch holds the merge. It goes through checks and review like any ticket, and always lands as a merge commit.
+- **A clash or failed checks** get a ticket by themselves, one at a time per workspace. It starts by the board's own rules. While it is open, "bring in by itself" waits for it. **Let Claude fix it** is left for when no ticket could be made or it was deleted.
+- That ticket is on the Mac, and its branch holds the merge. It goes through checks and review like any ticket, and always lands as a merge commit.
 - **See changes** opens the Git view on the difference between the two masters.
 - A ticket's merge commit is now recorded, so the list can tell which tickets are not on the Mac yet.
 

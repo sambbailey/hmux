@@ -1,15 +1,16 @@
-import { Type } from '@angular/core';
+import { Type, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import type { ServerDto } from '../api.service';
+import { RemoteDto, RemotesService } from '../remotes.service';
 import { ServerDialogComponent } from './server-dialog.component';
 import { ServerPageComponent } from './server-page.component';
 import { ServersPanelComponent } from './servers-panel.component';
 import { STATES, fakeServers, server } from './testing';
 
-async function render<T>(type: Type<T>, list: ServerDto[], inputs: Record<string, unknown> = {}, available: string[] = []) {
+async function render<T>(type: Type<T>, list: ServerDto[], inputs: Record<string, unknown> = {}, available: string[] = [], remotes: Partial<RemoteDto>[] = []) {
   const { svc, provider } = fakeServers(list, available);
-  TestBed.configureTestingModule({ providers: [provider] });
+  TestBed.configureTestingModule({ providers: [provider, { provide: RemotesService, useValue: { remotes: signal(remotes) } }] });
   const f = TestBed.createComponent(type);
   for (const [k, v] of Object.entries(inputs)) f.componentRef.setInput(k, v);
   const el: HTMLElement = f.nativeElement;
@@ -67,6 +68,24 @@ describe('ServersPanelComponent', () => {
     expect([...s.el.querySelectorAll('.name')].map((n) => n.textContent)).toEqual(['bastion', 'nas', 'Another server']);
     await s.press('Add bastion');
     expect([s.field('name').value, s.field('address').value]).toEqual(['bastion', 'bastion']);
+  });
+
+  it('offers a remote’s machine once, with its name and user, until it is saved', async () => {
+    const remotes = [
+      { id: 'r1', name: 'Studio', sshHost: 'studio', sshUser: 'sam' },
+      { id: 'r2', name: 'Studio 2', sshHost: 'studio', sshUser: 'sam' },
+      { id: 'r3', name: 'Box', sshHost: 'box' },
+      { id: 'r4', name: 'Web', sshHost: 'web-1.example.com' },
+    ];
+    const s = await render(ServersPanelComponent, [server()], {}, ['nas', 'studio'], remotes);
+    const rows = [...s.el.querySelectorAll('[data-host]')].map((b) => b.closest('.hmx-set-line')!);
+    expect(rows.map((r) => [s.text('.name', r), s.text('.hmx-set-st', r)])).toEqual([
+      ['Studio', 'From your remotes'], ['Box', 'From your remotes'], ['nas', 'From your SSH config'], ['Another server', 'Any machine you can reach with SSH'],
+    ]);
+    await s.press('Add Studio');
+    expect([s.field('name').value, s.field('address').value]).toEqual(['Studio', 'sam@studio']);
+    await s.press('Add', s.el.querySelector('form')!);
+    expect(s.svc.add).toHaveBeenCalledWith({ name: 'Studio', address: 'sam@studio', stayConnected: 'always' });
   });
 });
 
@@ -134,7 +153,7 @@ describe('ServerDialogComponent', () => {
   });
 
   it('a refused address is said under it, and the dialog stays', async () => {
-    const s = await render(ServerDialogComponent, [], { host: 'nas' });
+    const s = await render(ServerDialogComponent, [], { startAddress: 'nas' });
     const closed = vi.fn();
     s.c.closed.subscribe(closed);
     s.svc.add.mockRejectedValueOnce('Use user@host.');

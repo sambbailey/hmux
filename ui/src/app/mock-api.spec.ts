@@ -55,6 +55,25 @@ describe('mock simulators', () => {
   });
 });
 
+describe('mock linked terminals', () => {
+  it('links, guides and unlinks a terminal as the server does', async () => {
+    const api = new MockHmuxApi();
+    const ws = (await api.getState()).workspaces[0].id;
+    const term = (await api.createAgent(ws, 'vm', 'shell')).id;
+    await api.createAgent(ws, 'Fix login', 'claude');
+    const tabs = async () => (await api.getState()).workspaces[0].agents;
+    const agent = (await tabs()).find((a) => a.kind !== 'shell')!;
+    const link = async () => (await tabs()).find((a) => a.id === term)!.link;
+    await expect(api.linkTerminal(agent.id, agent.id)).rejects.toThrow();
+    await api.linkTerminal(term, agent.id);
+    expect(await link()).toEqual({ agentId: agent.id, name: agent.name, guide: false, opened: false });
+    await api.setTerminalGuide(term, true);
+    expect((await link())!.guide).toBe(true);
+    await api.unlinkTerminal(term);
+    expect(await link()).toBeUndefined();
+  });
+});
+
 describe('mock team', () => {
   it('has a lead with four teammates, one asking and one with no job', async () => {
     const api = new MockHmuxApi('team');

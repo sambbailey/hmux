@@ -372,9 +372,40 @@ pub struct Agent {
     /// The saved project command this Terminal tab runs; Restart reruns it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<CommandRun>,
+    /// The agent that may see and type into this terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<TermLink>,
     /// The saved server this Terminal tab is on; Restart opens a new shell there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<ServerTab>,
+}
+
+/// A terminal linked to an agent (docs/superpowers/specs/2026-12-30-linked-terminal-design.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TermLink {
+    pub agent_id: AgentId,
+    /// The agent opened the terminal itself.
+    #[serde(default)]
+    pub opened: bool,
+    /// The owner types, the agent only watches.
+    #[serde(default)]
+    pub guide: bool,
+    /// A wake is owed to the agent.
+    #[serde(default)]
+    pub waiting: bool,
+}
+
+impl TermLink {
+    /// A link to `agent_id` in Drive.
+    pub fn new(agent_id: AgentId, opened: bool) -> TermLink {
+        TermLink {
+            agent_id,
+            opened,
+            guide: false,
+            waiting: false,
+        }
+    }
 }
 
 /// A tab on a saved server.
@@ -415,6 +446,11 @@ pub struct RunEnd {
 }
 
 impl Agent {
+    /// A terminal with no agent running in it.
+    pub fn is_plain_terminal(&self) -> bool {
+        self.kind == AgentKind::Shell && !self.claude_active
+    }
+
     /// Whether the agent runs in a tmux session (every kind but ACP; an ACP
     /// agent's [`Agent::session`] is empty).
     pub fn has_tmux(&self) -> bool {
@@ -539,37 +575,37 @@ impl Workspace {
         Some(lead.unwrap_or_else(|| id.clone()))
     }
 
-    /// Put simulator tab `sim` in a split at the right of `beside`, whatever
-    /// split it was in. False, and nothing changed, when `beside` isn't there
-    /// or its split is full.
-    fn put_sim_beside(&mut self, sim: &AgentId, beside: &AgentId) -> bool {
-        let Some(beside) = self.cell_of(beside).filter(|id| id != sim) else {
+    /// Put `tab` in a split at the right of `beside`, whatever split it was in,
+    /// with `ratio` of the width left to `beside`. False, and nothing changed,
+    /// when `beside` isn't there or its split is full.
+    fn put_beside(&mut self, tab: &AgentId, beside: &AgentId, ratio: f32) -> bool {
+        let Some(beside) = self.cell_of(beside).filter(|id| id != tab) else {
             return false;
         };
         let holds = |g: &Group| g.tree.leaves().contains(&&beside);
         if let Some(g) = self.groups.iter().find(|g| holds(g)) {
             let leaves = g.tree.leaves();
-            if leaves.contains(&sim) {
+            if leaves.contains(&tab) {
                 return true;
             }
             if leaves.len() >= MAX_GROUP_LEAVES {
                 return false;
             }
         }
-        self.groups = groups_without(std::mem::take(&mut self.groups), sim);
+        self.groups = groups_without(std::mem::take(&mut self.groups), tab);
         let of = |id: &AgentId| LayoutNode::Leaf {
             agent_id: id.clone(),
         };
         let pair = LayoutNode::Split {
             dir: SplitDir::Row,
-            ratio: SIM_RATIO,
+            ratio,
             a: Box::new(of(&beside)),
-            b: Box::new(of(sim)),
+            b: Box::new(of(tab)),
         };
         match self.groups.iter_mut().find(|g| holds(g)) {
             Some(g) => g.tree = g.tree.clone().with_leaf(&beside, pair),
             None => self.groups.push(Group {
-                id: format!("grp-{sim}"),
+                id: format!("grp-{tab}"),
                 tree: pair,
             }),
         }
@@ -837,6 +873,7 @@ impl Store {
                 };
                 s.prune_groups();
                 s.fill_default_names();
+                s.restore_links();
                 Ok(s)
             }
             Err(e) => {
@@ -1146,6 +1183,7 @@ impl Store {
             lead_pane: None,
             acp: None,
             run: None,
+            link: None,
             server: None,
         });
         Ok(id)
@@ -1427,11 +1465,94 @@ impl Store {
                     w.last_agent_id = None;
                 }
                 let removed = w.agents.remove(i);
+                for a in &mut w.agents {
+                    if a.link.as_ref().is_some_and(|l| &l.agent_id == id) {
+                        (a.link, a.created_by) = (None, None);
+                    }
+                }
                 w.groups = groups_without(std::mem::take(&mut w.groups), id);
                 return Some(removed);
             }
         }
         None
+    }
+
+    /// Give agent `to` terminal `term`, in Drive. It is no longer its opener's.
+    /// Linking it again to the agent it is linked to changes nothing.
+    pub fn link_terminal(&mut self, term: &AgentId, to: &AgentId) -> anyhow::Result<()> {
+        let t = self
+            .agent(term)
+            .filter(|t| t.is_plain_terminal())
+            .ok_or_else(|| anyhow!("only a plain terminal can be linked"))?;
+        let agent = self
+            .agent(to)
+            .filter(|a| !a.is_plain_terminal())
+            .filter(|a| a.acp.as_ref().is_none_or(|i| i.parent_id.is_none()))
+            .ok_or_else(|| anyhow!("no such agent"))?;
+        if agent.workspace_id != t.workspace_id {
+            return Err(anyhow!("that agent is in another workspace"));
+        }
+        if t.link.as_ref().is_some_and(|l| &l.agent_id == to) {
+            return Ok(());
+        }
+        if let Some(t) = self.agent_mut(term) {
+            t.link = Some(TermLink::new(to.clone(), false));
+            t.created_by = None;
+        }
+        Ok(())
+    }
+
+    /// Take `term` from its agent, also from the one that opened it. True when
+    /// it was linked.
+    pub fn unlink_terminal(&mut self, term: &AgentId) -> bool {
+        let Some(t) = self.agent_mut(term).filter(|t| t.link.is_some()) else {
+            return false;
+        };
+        (t.link, t.created_by) = (None, None);
+        true
+    }
+
+    /// Move terminal `term` to the right of `beside`, sharing its place evenly.
+    /// False when there is no such terminal or no room; nothing changes then.
+    pub fn move_terminal_beside(
+        &mut self,
+        ws: &WorkspaceId,
+        term: &AgentId,
+        beside: &AgentId,
+    ) -> bool {
+        self.workspace_mut(ws).is_some_and(|w| {
+            w.agents
+                .iter()
+                .any(|a| &a.id == term && a.kind == AgentKind::Shell)
+                && w.put_beside(term, beside, 0.5)
+        })
+    }
+
+    /// Links as they are after a restart: the owner's are back in Guide, since
+    /// nobody knows who was in control. A terminal from before links were
+    /// stored is its opener's, when only one agent has the recorded name.
+    fn restore_links(&mut self) {
+        for w in &mut self.workspaces {
+            let names: Vec<(AgentId, String)> = w
+                .agents
+                .iter()
+                .map(|a| (a.id.clone(), a.name.clone()))
+                .collect();
+            for t in &mut w.agents {
+                if let Some(l) = &mut t.link {
+                    if names.iter().any(|(id, _)| id == &l.agent_id) {
+                        l.guide |= !l.opened;
+                    } else {
+                        t.link = None;
+                    }
+                } else if let (Some(by), AgentKind::Shell) = (&t.created_by, t.kind) {
+                    let mut openers = names.iter().filter(|(id, n)| n == by && id != &t.id);
+                    if let (Some((id, _)), None) = (openers.next(), openers.next()) {
+                        t.link = Some(TermLink::new(id.clone(), true));
+                    }
+                }
+            }
+        }
     }
 
     /// The tab of simulator `udid` in `ws`. A new one opens in a split at the
@@ -1458,7 +1579,7 @@ impl Store {
         };
         w.sims.push(tab.clone());
         if let Some(beside) = beside {
-            w.put_sim_beside(&tab.id, beside);
+            w.put_beside(&tab.id, beside, SIM_RATIO);
         }
         Ok(tab)
     }
@@ -1467,8 +1588,9 @@ impl Store {
     /// is in. True when they share a split after it; when there is no such tab
     /// or no room, nothing changes.
     pub fn move_sim_beside(&mut self, ws: &WorkspaceId, tab: &AgentId, beside: &AgentId) -> bool {
-        self.workspace_mut(ws)
-            .is_some_and(|w| w.sims.iter().any(|t| &t.id == tab) && w.put_sim_beside(tab, beside))
+        self.workspace_mut(ws).is_some_and(|w| {
+            w.sims.iter().any(|t| &t.id == tab) && w.put_beside(tab, beside, SIM_RATIO)
+        })
     }
 
     /// Show another device in simulator tab `tab`.
@@ -2762,6 +2884,170 @@ mod tests {
             store_in(&d).agent(&a).unwrap().created_by.as_deref(),
             Some("agent 1")
         );
+    }
+
+    /// A workspace with a chat "boss" and a plain terminal.
+    fn boss_and_term(s: &mut Store, dir: &Path) -> (WorkspaceId, AgentId, AgentId) {
+        let ws = s.add_workspace("proj", dir).unwrap().0;
+        let boss = s.add_agent(&ws, Some("boss"), AgentKind::Claude).unwrap();
+        let term = s.add_agent(&ws, Some("box"), AgentKind::Shell).unwrap();
+        (ws, boss, term)
+    }
+
+    fn opened_by(agent: &AgentId) -> Option<TermLink> {
+        Some(TermLink {
+            agent_id: agent.clone(),
+            opened: true,
+            guide: false,
+            waiting: false,
+        })
+    }
+
+    #[test]
+    fn a_link_survives_a_restart_in_guide() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (_, boss, term) = boss_and_term(&mut s, d.path());
+        s.link_terminal(&term, &boss).unwrap();
+        s.save().unwrap();
+        let link = store_in(&d).agent(&term).unwrap().link.clone().unwrap();
+        assert_eq!(
+            (link.agent_id, link.guide, link.opened),
+            (boss, true, false)
+        );
+    }
+
+    #[test]
+    fn a_terminal_an_agent_opened_stays_in_drive() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (_, boss, term) = boss_and_term(&mut s, d.path());
+        s.agent_mut(&term).unwrap().link = opened_by(&boss);
+        s.save().unwrap();
+        assert_eq!(store_in(&d).agent(&term).unwrap().link, opened_by(&boss));
+    }
+
+    #[test]
+    fn linking_starts_in_drive_and_replaces_the_opener() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, boss, term) = boss_and_term(&mut s, d.path());
+        let other = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        let t = s.agent_mut(&term).unwrap();
+        (t.link, t.created_by) = (opened_by(&boss), Some("boss".into()));
+        s.link_terminal(&term, &other).unwrap();
+        let t = s.agent(&term).unwrap();
+        let link = t.link.clone().unwrap();
+        assert_eq!(
+            (link.agent_id, link.opened, link.guide),
+            (other, false, false)
+        );
+        assert_eq!(t.created_by, None);
+    }
+
+    #[test]
+    fn unlinking_clears_created_by() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (_, boss, term) = boss_and_term(&mut s, d.path());
+        let t = s.agent_mut(&term).unwrap();
+        (t.link, t.created_by) = (opened_by(&boss), Some("boss".into()));
+        assert!(s.unlink_terminal(&term));
+        assert!(!s.unlink_terminal(&term), "nothing left to unlink");
+        s.save().unwrap();
+        let s = store_in(&d);
+        let t = s.agent(&term).unwrap();
+        assert_eq!((&t.link, &t.created_by), (&None, &None));
+    }
+
+    #[test]
+    fn an_old_created_by_becomes_a_link_when_the_name_is_unique() {
+        for twice in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let mut s = store_in(&d);
+            let (ws, boss, term) = boss_and_term(&mut s, d.path());
+            if twice {
+                s.add_agent(&ws, Some("boss"), AgentKind::Claude).unwrap();
+            }
+            s.agent_mut(&term).unwrap().created_by = Some("boss".into());
+            s.save().unwrap();
+            let want = if twice { None } else { opened_by(&boss) };
+            assert_eq!(store_in(&d).agent(&term).unwrap().link, want);
+        }
+    }
+
+    #[test]
+    fn only_plain_terminals_can_be_linked() {
+        let d = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, boss, term) = boss_and_term(&mut s, d.path());
+        let chat = s.add_acp_agent(&ws, None, "claude").unwrap();
+        let with_claude = s.add_agent(&ws, None, AgentKind::Shell).unwrap();
+        s.agent_mut(&with_claude).unwrap().claude_active = true;
+        let far = s.add_workspace("far", elsewhere.path()).unwrap().0;
+        let stranger = s.add_agent(&far, None, AgentKind::Claude).unwrap();
+        let shell = s.add_agent(&ws, None, AgentKind::Shell).unwrap();
+        for (t, to) in [
+            (&chat, &boss),
+            (&boss, &chat),
+            (&with_claude, &boss),
+            (&term, &stranger),
+            (&term, &term),
+            (&term, &shell),
+            (&term, &AgentId("nope".into())),
+        ] {
+            assert!(s.link_terminal(t, to).is_err(), "{t} to {to}");
+        }
+        assert_eq!(s.agent(&term).unwrap().link, None);
+        s.link_terminal(&term, &chat).unwrap();
+    }
+
+    #[test]
+    fn closing_the_agent_ends_the_link() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, boss, term) = boss_and_term(&mut s, d.path());
+        let t = s.agent_mut(&term).unwrap();
+        (t.link, t.created_by) = (opened_by(&boss), Some("boss".into()));
+        s.remove_agent(&boss).unwrap();
+        assert_eq!(s.agent(&term).unwrap().link, None);
+        // A new agent of that name has no claim to it.
+        s.add_agent(&ws, Some("boss"), AgentKind::Claude).unwrap();
+        s.save().unwrap();
+        assert_eq!(store_in(&d).agent(&term).unwrap().link, None);
+    }
+
+    #[test]
+    fn moving_beside_splits_evenly_and_leaves_a_full_split_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, boss, term) = boss_and_term(&mut s, d.path());
+        assert!(s.move_terminal_beside(&ws, &term, &boss));
+        let tree = &s.workspaces[0].groups[0].tree;
+        assert_eq!(tree.leaves(), [&boss, &term]);
+        assert!(
+            matches!(tree, LayoutNode::Split { ratio, dir: SplitDir::Row, .. } if *ratio == 0.5)
+        );
+        for _ in 0..2 {
+            let more = s.add_agent(&ws, None, AgentKind::Shell).unwrap();
+            assert!(s.move_terminal_beside(&ws, &more, &boss));
+        }
+        let before = s.workspaces[0].groups.clone();
+        let fifth = s.add_agent(&ws, None, AgentKind::Shell).unwrap();
+        assert!(!s.move_terminal_beside(&ws, &fifth, &boss));
+        assert_eq!(s.workspaces[0].groups, before);
+    }
+
+    #[test]
+    fn data_with_links_has_only_optional_fields() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (_, boss, term) = boss_and_term(&mut s, d.path());
+        let v = serde_json::to_value(s.agent(&term).unwrap()).unwrap();
+        assert!(v.get("link").is_none());
+        let old: TermLink = serde_json::from_value(serde_json::json!({ "agentId": boss })).unwrap();
+        assert_eq!(old.agent_id, boss);
     }
 
     #[test]

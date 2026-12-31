@@ -1,6 +1,6 @@
 # Linked terminal: design
 
-Status: approved by the owner 2026-12-30 (approach 1).
+Status: approved by the owner 2026-12-30 (approach 1). Stage 1 built 2026-12-31, with option A of the mock; checks in the real app are open (`docs/qa/2026-12-30-linked-terminal.md`).
 
 ## Intent
 
@@ -62,6 +62,7 @@ From the code, 2026-12-30:
 
 - One terminal is linked to one agent. An agent can have several linked terminals.
 - **The owner links** from the terminal's ⋯ menu: "Link to agent…", then the workspace's agents, the one in the same split first. Linking puts the terminal in a split beside the agent if there is room, as `sim_open` does; otherwise it stays where it is.
+- **Dragging links too** (owner, 2026-12-31): a terminal dropped into a split with an agent, or an agent dropped on a terminal, is linked in Drive. With several agents in the split it is the one dropped on; else none. A terminal that is linked keeps its agent, and moving tabs inside one split links nothing, so an unlinked terminal stays unlinked.
 - **The agent can open one** with `term_open`. It appears beside the agent's tab, linked to it, without taking focus. An agent can't link a terminal the owner opened; it asks the owner to.
 - Linking starts in **Drive**: linking is the owner's OK. The owner switches between Drive and Guide in the pane's status line at any time. An agent can't switch it.
 - The link ends when the owner unlinks it, or when either tab closes. Closing the agent leaves the terminal open.
