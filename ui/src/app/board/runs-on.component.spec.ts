@@ -37,6 +37,7 @@ async function setup(o: Opts = {}) {
     keep: vi.fn(async () => {}),
   };
   const made = { id: null as number | null };
+  const workspaces = signal([{ id: 'w1', link: o.linked === false ? undefined : link, agents: [] } as Record<string, unknown>]);
   const editor = {
     session: vi.fn(() => ({ flush: async () => made.id, id: () => made.id, state: () => 'saved', error: () => '' })),
     carryBlank: vi.fn(async () => {}),
@@ -46,7 +47,7 @@ async function setup(o: Opts = {}) {
   TestBed.configureTestingModule({
     providers: [
       { provide: HmuxApi, useValue: { gitStatus: vi.fn(async () => ({ files: Array.from({ length: o.files ?? 0 }) })) } },
-      { provide: WorkspaceStore, useValue: { workspaces: signal([{ id: 'w1', link: o.linked === false ? undefined : link, agents: [] }]) } },
+      { provide: WorkspaceStore, useValue: { workspaces } },
       { provide: LinkedService, useValue: { homeOf: (id: string) => (id === 'r1' && o.linked !== false ? 'w1' : id) } },
       { provide: TicketMoveService, useValue: moves },
       { provide: TicketEditorService, useValue: editor },
@@ -72,7 +73,7 @@ async function setup(o: Opts = {}) {
     seg()[i].click();
     await settle();
   };
-  return { f, el, seg, text, press, moves, editor, settle };
+  return { f, el, seg, text, press, moves, editor, settle, workspaces };
 }
 
 describe('RunsOnComponent', () => {
@@ -168,6 +169,39 @@ describe('RunsOnComponent', () => {
     const coming = await setup({ ticket: ticket(4, { moving: { machine: 'devbox', out: false } }) });
     expect(coming.text('.note')).toBe('Arriving from devbox.');
   });
+
+  it('says an unlink stopped the move, after the link has gone', async () => {
+    const { el, seg, text, moves, settle, workspaces } = await setup();
+    let fail!: (e: Error) => void;
+    moves.move.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    seg()[1].click();
+    await settle();
+    workspaces.set([{ id: 'w1', agents: [] }]);
+    await settle();
+    fail(new Error('Unlinked while moving. The ticket stays on this Mac.'));
+    await settle();
+    expect(text('[role="alert"]')).toBe('Unlinked while moving. The ticket stays on this Mac.');
+    expect(el.hidden).toBe(false);
+    expect(seg().length).toBe(0);
+    expect(el.textContent).not.toContain('Runs on');
+  });
+
+  for (const change of ['ticket', 'workspace'] as const) {
+    it(`a failure shown after an unlink clears when the ${change} changes`, async () => {
+      const { f, el, text, press, workspaces, settle } = await setup({ fail: 'Unlinked while moving. The ticket stays on this Mac.' });
+      await press(1);
+      workspaces.set([{ id: 'w1', agents: [] }]);
+      await settle();
+      expect(text('[role="alert"]')).toBe('Unlinked while moving. The ticket stays on this Mac.');
+      if (change === 'ticket') {
+        f.componentRef.setInput('ticketId', 9);
+        f.componentRef.setInput('ticket', ticket(9));
+      } else f.componentRef.setInput('workspaceId', 'w2');
+      await settle();
+      expect(el.querySelector('[role="alert"]')).toBeNull();
+      expect(el.hidden).toBe(true);
+    });
+  }
 
   it('with no ticket yet, takes the blank page across', async () => {
     const { press, moves, editor } = await setup({ ticket: null });

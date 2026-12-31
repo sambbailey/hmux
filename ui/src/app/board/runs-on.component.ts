@@ -15,13 +15,15 @@ const listed = (names: string[]): string => (names.length < 2 ? names.join('') :
 
 /**
  * Which machine of a linked workspace a ticket runs on, and moving it to the
- * other while it has not started. Nothing at all for an unlinked workspace.
+ * other while it has not started. Nothing at all for an unlinked workspace,
+ * except why a move failed: an unlink during a move takes the link away
+ * before the move says so.
  */
 @Component({
   selector: 'hmx-runs-on',
   imports: [ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '[hidden]': '!pair()' },
+  host: { '[hidden]': '!pair() && !error()' },
   template: `
     @if (pair(); as p) {
       <div class="line">
@@ -37,11 +39,11 @@ const listed = (names: string[]): string => (names.length < 2 ? names.join('') :
       </div>
       @if (note(); as n) { <p class="note">{{ n }}</p> }
       @if (canKeep()) { <button type="button" class="hmx-gbtn" (click)="keep()">Keep it here</button> }
-      @if (error()) { <p class="note err" role="alert">{{ error() }}</p> }
       @if (asking(); as a) {
         <hmx-confirm-dialog [title]="a.title" [body]="a.body" confirmLabel="Move" (confirmed)="confirmed()" (cancelled)="asking.set(null)" />
       }
     }
+    @if (error()) { <p class="note err" role="alert">{{ error() }}</p> }
   `,
   styles: `
     :host { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: calc(12px * var(--text-scale, 1)); }
@@ -112,6 +114,12 @@ export class RunsOnComponent {
   protected readonly canKeep = computed(() => !!this.ticket()?.moving && this.blocked() === 'offline');
 
   constructor() {
+    // An error belongs to the ticket it was shown for.
+    effect(() => {
+      this.workspaceId();
+      this.ticketId();
+      untracked(() => this.error.set(''));
+    });
     effect(() => {
       const p = this.pair();
       if (!p || !this.far()) return;

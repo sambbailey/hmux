@@ -392,12 +392,15 @@ pub fn moves(eng: &TicketEngine, project: &str) -> Result<Vec<MoveRow>> {
 /// End this side of a move. A row already past `end` is returned as it is, so
 /// every call can be repeated.
 pub fn move_end(eng: &TicketEngine, project: &str, key: &str, end: MoveEnd) -> Result<MoveRow> {
+    // One end at a time, so the status returned is what this board now holds.
+    let ends = super::engine::lock(&eng.inner.move_ends);
     if end == MoveEnd::Refuse {
         // One lock for the look and the write: an arrival still running can't slip between.
         let now = eng.host().now_ms();
         let row = eng.with_db(|db| db.refuse_move(project, key, now))?;
         if row.status == "refused" {
             let _ = std::fs::remove_dir_all(incoming(eng, key));
+            drop(ends);
             eng.after(project);
         }
         return Ok(row);
@@ -446,6 +449,7 @@ pub fn move_end(eng: &TicketEngine, project: &str, key: &str, end: MoveEnd) -> R
     if row.status == "refused" {
         let _ = std::fs::remove_dir_all(incoming(eng, key));
     }
+    drop(ends);
     eng.after(project);
     Ok(row)
 }
