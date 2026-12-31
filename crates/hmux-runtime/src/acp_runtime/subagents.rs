@@ -588,8 +588,11 @@ impl AcpRuntime {
             if self.0.core.learns_rules() && !read_only {
                 f.push("rules");
             }
-            if self.0.core.agents_get_simulators() && self.may_use_simulators(agent_id) {
+            if self.0.core.agents_get_simulators() && self.may_use_panes(agent_id) {
                 f.push("sims");
+            }
+            if self.0.core.settings().agent_terminals && self.may_use_panes(agent_id) {
+                f.push("terms");
             }
             ("lead", f.join(","))
         } else if self.is_teammate(agent_id) {
@@ -625,8 +628,9 @@ impl AcpRuntime {
         }
     }
 
-    /// A Claude chat that leads its tab, and is no ticket's planner or reviewer.
-    pub(crate) fn may_use_simulators(&self, agent_id: &str) -> bool {
+    /// May use simulators and linked terminals: a Claude chat that leads its
+    /// tab, and is no ticket's planner or reviewer.
+    pub(crate) fn may_use_panes(&self, agent_id: &str) -> bool {
         self.is_claude(agent_id)
             && self.caller_role(agent_id) == Some(CallerRole::Lead)
             && !self.ticket_tools().is_some_and(|t| {

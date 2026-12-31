@@ -14,6 +14,7 @@ use crate::sim_control::{self, testing::FakeDriver, Caller, Denied, SimStep};
 use crate::tickets::engine::TicketEngine;
 
 mod terminal_control;
+mod terminal_tools;
 
 struct NoNotify;
 impl Notifier for NoNotify {

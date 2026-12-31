@@ -66,6 +66,16 @@ fn open_line(s: &TermScreen) -> Option<&str> {
         .then_some(line)
 }
 
+/// The cursor stands after what ends most shells' prompts. Not after `50%`.
+pub fn like_a_prompt(s: &TermScreen) -> bool {
+    let line = if s.alternate { None } else { open_line(s) };
+    line.is_some_and(|l| {
+        let percent = l.strip_suffix('%');
+        l.ends_with(['$', '#', '❯', '>'])
+            || percent.is_some_and(|l| !l.ends_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
 /// It asks for a password, a passphrase or a code.
 pub fn asks_secret(s: &TermScreen) -> bool {
     static ASKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(SECRET).expect("a valid pattern"));
@@ -337,6 +347,19 @@ mod tests {
             assert!(typed_by_person(d.as_bytes()), "{d:?}");
         }
         assert!(typed_by_person(b"\x1b[M\x20\x21\x21"), "old mouse click");
+    }
+
+    #[test]
+    fn what_ends_like_a_prompt() {
+        for t in ["$ ", "root@vm:~# ", "sam@mac ~ % ", "~ ❯ ", "mysql> "] {
+            assert!(like_a_prompt(&after(t)), "{t}");
+        }
+        for t in ["", "Done.", " 50%", "Continue? [y/N] ", "$ echo hi"] {
+            assert!(!like_a_prompt(&after(t)), "{t}");
+        }
+        let mut s = after("$ ");
+        s.alternate = true;
+        assert!(!like_a_prompt(&s));
     }
 
     #[test]

@@ -199,7 +199,7 @@ fn look_first_then_type() {
     // Nobody watches it: no pane is attached.
     r.text("echo a$((1+1))").unwrap();
     assert_eq!(r.told().0, AGENT);
-    let s = control::settled(&r.h, &r.boss.0, &r.term).unwrap();
+    let (s, _) = control::settled(&r.h, &r.boss.0, &r.term).unwrap();
     assert!(s.lines.iter().any(|l| l == "a2"), "{:?}", s.lines);
     // The next turn starts with a look again.
     control::agent_status(&r.h, &r.boss.0, Status::Idle);

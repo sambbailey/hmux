@@ -60,6 +60,7 @@ pub mod teams_runtime;
 pub mod term_control;
 pub mod term_ops;
 mod term_screen;
+pub mod term_tools;
 #[cfg(test)]
 mod test_tmux;
 pub mod tickets;

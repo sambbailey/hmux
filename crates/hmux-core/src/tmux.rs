@@ -273,6 +273,8 @@ pub struct TermScreen {
     pub rows: u32,
     /// A full-screen program is running.
     pub alternate: bool,
+    /// Its program has ended; tmux still shows what it left.
+    pub ended: bool,
     /// The terminal device (`/dev/ttys004`).
     pub tty: String,
 }
@@ -762,7 +764,7 @@ impl Tmux {
     /// What the session's pane shows now, with up to `history` earlier lines.
     pub fn screen(&self, session: &str, history: usize) -> anyhow::Result<TermScreen> {
         const META: &str = "#{cursor_x} #{cursor_y} #{pane_width} #{pane_height} \
-#{alternate_on} #{history_size} #{pane_tty}";
+#{alternate_on} #{pane_dead} #{history_size} #{pane_tty}";
         let target = format!("={session}:");
         let start = format!("-{history}");
         // One call, so nothing is shown between its parts. No `-J`: joined
@@ -778,9 +780,12 @@ impl Tmux {
         let (meta, shown) = text.split_once('\n').unwrap_or((&text, ""));
         let mut words = meta.split(' ');
         let mut n = || words.next().and_then(|w| w.parse::<u32>().ok());
-        let (Some(cursor_x), Some(cursor_y), Some(cols), Some(rows), Some(alt), Some(held)) =
-            (n(), n(), n(), n(), n(), n())
-        else {
+        let (Some(cursor_x), Some(cursor_y), Some(cols), Some(rows)) = (n(), n(), n(), n()) else {
+            // tmux answers an unknown target with empty fields.
+            bail!("no session {session}");
+        };
+        // `pane_dead` is empty for a live pane in some versions.
+        let (Some(alt), dead, Some(held)) = (n(), n(), n()) else {
             // tmux answers an unknown target with empty fields.
             bail!("no session {session}");
         };
@@ -797,6 +802,7 @@ impl Tmux {
             cols,
             rows,
             alternate: alt == 1,
+            ended: dead == Some(1),
             tty,
         })
     }

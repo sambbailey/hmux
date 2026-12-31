@@ -23,7 +23,9 @@ use crate::app_state::lock;
 use crate::eventlog;
 use crate::host::Host;
 use crate::simulators::SimUserBy;
-use crate::term_screen::{asks_secret, prompt_of, rest, typed_by_person, typing_hidden, Rest};
+use crate::term_screen::{
+    asks_secret, like_a_prompt, prompt_of, rest, typed_by_person, typing_hidden, Rest,
+};
 
 /// How long an agent keeps a terminal that it no longer calls.
 const QUIET: Duration = Duration::from_secs(60);
@@ -315,7 +317,7 @@ pub fn look<H: Host>(
             h.last = now;
         }
         // The owner types here: the prompt they type the next command at.
-        if (link.guide || u.owner_holds()) && prompt_of(s).ends_with(['$', '#', '%', '❯', '>']) {
+        if (link.guide || u.owner_holds()) && like_a_prompt(s) {
             u.note_prompt(s);
         }
     }
@@ -431,9 +433,13 @@ fn expire(u: &mut Use, term: &str, now: Instant) {
     }
 }
 
-/// The screen once an input has been worked off, or after 3 s. The agent has
-/// then seen it.
-pub fn settled<H: Host>(host: &H, agent: &str, term: &AgentId) -> anyhow::Result<TermScreen> {
+/// The screen once an input has been worked off, or after 3 s, and how long it
+/// has not changed. The agent has then seen it.
+pub fn settled<H: Host>(
+    host: &H,
+    agent: &str,
+    term: &AgentId,
+) -> anyhow::Result<(TermScreen, Duration)> {
     let slot = host.state().term_control.slot(term, agent);
     let entered = lock(&slot.state).entered.map(|(h, _)| h);
     let begun = Instant::now();
@@ -457,7 +463,7 @@ pub fn settled<H: Host>(host: &H, agent: &str, term: &AgentId) -> anyhow::Result
     drop(u);
     watch(host, term, &slot);
     tell(host);
-    Ok(screen)
+    Ok((screen, changed.elapsed()))
 }
 
 /// Whether the last command in `term` is over, going by `screen`, which has
@@ -478,6 +484,40 @@ pub(crate) fn rest_of<H: Host>(
         true => Rest::Running,
         false => rest(screen, u.prompt.as_deref(), still),
     }
+}
+
+/// [`rest_of`], for the agent to read: a prompt that it can see is not called
+/// running only because it is another one than before, or has text typed at it.
+pub(crate) fn rest_shown<H: Host>(
+    host: &H,
+    agent: &str,
+    term: &AgentId,
+    screen: &TermScreen,
+    still: Duration,
+) -> Rest {
+    let now = rest_of(host, agent, term, screen, still);
+    if now != Rest::Running || still < SETTLED || screen.alternate {
+        return now;
+    }
+    let slot = host.state().term_control.slot(term, agent);
+    let u = lock(&slot.state);
+    let at = |p: &String| u.started && prompt_of(screen).starts_with(p.as_str());
+    if u.prompt.as_ref().is_some_and(at) {
+        return Rest::Finished;
+    }
+    let unchanged = u
+        .entered
+        .is_some_and(|(before, _)| before == hash_of(screen));
+    match like_a_prompt(screen) && !unchanged {
+        true => Rest::Maybe,
+        false => Rest::Running,
+    }
+}
+
+/// Whether `term` asked for a password when it was last looked at.
+pub(crate) fn asks_now<H: Host>(host: &H, term: &AgentId) -> bool {
+    let slot = host.state().term_control.get(&term.0);
+    slot.is_some_and(|s| lock(&s.state).secret)
 }
 
 /// The owner's input from a pane; it goes through whatever this does. Typing
