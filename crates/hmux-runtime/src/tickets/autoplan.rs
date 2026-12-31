@@ -28,6 +28,8 @@ pub(super) const ANSWER_EVENT: &str = "plan_answer";
 
 pub(super) const NEEDS_DESCRIPTION: &str = "Put what you and the user settled, or the path to the plan file, in the description: the agent builds from it.";
 const CARRY_ON: &str = "Carry on planning this ticket.";
+const FINISH_PLANNING: &str =
+    "Finish planning this ticket, or call plan_ask if the owner must decide.";
 const SETTLED: &str =
     "These were settled without the owner. Revise the design and steps to match, then end your turn:";
 const OWNER_JOINED: &str =
@@ -827,10 +829,15 @@ impl TicketEngine {
             AgentEvent::PermissionOpened if at_work(phase) || phase == Phase::Asking => {
                 self.host().deny_permission(agent_id, DENIED);
             }
-            AgentEvent::TurnEnded | AgentEvent::Exited { .. }
+            AgentEvent::TurnEnded | AgentEvent::Exited { .. } | AgentEvent::WorkLost
                 if running && self.held_by_limit() =>
             {
                 self.requeue_planner(&project, id)
+            }
+            AgentEvent::WorkLost if running => {
+                if let Err(e) = self.try_tell_lost(agent_id, FINISH_PLANNING) {
+                    self.planner_failed(&project, id, &format!("{e:#}"));
+                }
             }
             AgentEvent::TurnEnded if running => self.plan_turn_ended(&project, id),
             AgentEvent::Exited { error } if running => {

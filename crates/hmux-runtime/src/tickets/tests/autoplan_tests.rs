@@ -138,6 +138,24 @@ impl Env {
         self.event(&agent, AgentEvent::TurnEnded);
     }
 
+    /// A restart cut off `agent`'s work.
+    pub(crate) fn lose(&self, agent: &str) {
+        self.host
+            .lost
+            .lock()
+            .unwrap()
+            .insert(agent.to_string(), "LOST `make`".to_string());
+        self.event(agent, AgentEvent::WorkLost);
+    }
+
+    /// How often `agent` was told what it lost.
+    pub(crate) fn told(&self, agent: &str) -> usize {
+        self.prompts(agent)
+            .iter()
+            .filter(|p| p.contains("LOST `make`"))
+            .count()
+    }
+
     /// The plan check finds nothing.
     pub(crate) fn pass_check(&self, id: u32) {
         use crate::acp_runtime::TicketTools;
@@ -1585,4 +1603,112 @@ fn autoplan_ready_says_why_it_waits() {
         .unwrap();
     e.eng.idle();
     assert_eq!((e.phase(t), whys(&e, t)), (Phase::Asking, None));
+}
+
+/// A chat ticket whose planner is at work.
+fn planning() -> (Env, u32, String) {
+    let e = env(json!({}));
+    let t = e.chat();
+    let planner = e.planner(t).expect("no planner");
+    (e, t, planner)
+}
+
+#[test]
+fn autoplan_lost_work_is_told_once_per_restart() {
+    let (e, t, planner) = planning();
+    e.lose(&planner);
+    assert_eq!(e.told(&planner), 1);
+    assert_eq!((e.phase(t), e.plan(t).attempts), (Phase::Running, 0));
+    assert!(e.planning_alerts().is_empty());
+    assert_eq!(e.planners_opened(), 1);
+    e.lose(&planner);
+    assert_eq!(e.told(&planner), 2);
+    let last = e.prompts(&planner).pop().unwrap();
+    assert!(
+        last.ends_with("Finish planning this ticket, or call plan_ask if the owner must decide."),
+        "{last}"
+    );
+}
+
+#[test]
+fn autoplan_lost_work_does_not_wake_for_ever() {
+    let (e, t, planner) = planning();
+    for _ in 0..3 {
+        e.lose(&planner);
+    }
+    assert_eq!((e.told(&planner), e.plan(t).attempts), (3, 0));
+    e.lose(&planner);
+    assert_eq!((e.told(&planner), e.plan(t).attempts), (3, 1));
+    assert_eq!(e.phase(t), Phase::Running);
+    e.lose(&planner);
+    assert_eq!(e.phase(t), Phase::Failed);
+    assert_eq!(e.planning_alerts().len(), 1);
+}
+
+#[test]
+fn autoplan_lost_work_counts_anew_after_a_turn_ends() {
+    let (e, t, planner) = planning();
+    for _ in 0..3 {
+        e.lose(&planner);
+    }
+    e.end_turn(t);
+    assert_eq!(e.plan(t).attempts, 1);
+    e.lose(&planner);
+    assert_eq!((e.told(&planner), e.plan(t).attempts), (4, 1));
+    assert_eq!(e.phase(t), Phase::Running);
+}
+
+#[test]
+fn autoplan_lost_work_leaves_a_stopped_planner_alone() {
+    for how in ["stop", "cancel"] {
+        let (e, t, planner) = planning();
+        if how == "stop" {
+            e.event(&planner, AgentEvent::OwnerStopped);
+        } else {
+            e.eng.on_planner_cancelled(&planner);
+            e.eng.idle();
+        }
+        let before = e.prompts(&planner).len();
+        e.lose(&planner);
+        assert_eq!(e.prompts(&planner).len(), before, "{how}");
+        assert_eq!(e.phase(t), Phase::Manual, "{how}");
+    }
+}
+
+#[test]
+fn autoplan_lost_work_is_ignored_when_the_planner_owes_nothing() {
+    for p in [Phase::Checking, Phase::Asking, Phase::Ready, Phase::Done] {
+        let (e, t, planner) = planning();
+        e.set_phase(t, p);
+        let before = e.prompts(&planner).len();
+        e.lose(&planner);
+        assert_eq!(e.prompts(&planner).len(), before, "{p:?}");
+        assert_eq!(e.phase(t), p);
+    }
+}
+
+#[test]
+fn autoplan_lost_work_under_the_usage_limit_waits_its_turn() {
+    let (e, t, planner) = planning();
+    *e.host.limited_until.lock().unwrap() = Some(u64::MAX);
+    e.lose(&planner);
+    assert_eq!((e.phase(t), e.plan(t).attempts), (Phase::Queued, 0));
+    assert_eq!(e.told(&planner), 0);
+    *e.host.limited_until.lock().unwrap() = None;
+    e.eng.after(P);
+    e.eng.idle();
+    assert_eq!(e.phase(t), Phase::Running);
+    assert_eq!(
+        e.prompts(&planner).pop().unwrap(),
+        "Carry on planning this ticket."
+    );
+}
+
+#[test]
+fn autoplan_lost_work_that_cannot_be_told_fails() {
+    let (e, t, planner) = planning();
+    e.host.fail_prompts.store(true, Ordering::SeqCst);
+    e.lose(&planner);
+    assert_eq!(e.phase(t), Phase::Failed);
+    assert_eq!(e.planning_alerts().len(), 1);
 }
