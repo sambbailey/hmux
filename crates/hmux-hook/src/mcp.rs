@@ -1613,7 +1613,11 @@ mod tests {
         );
         assert_eq!(ask["inputSchema"]["properties"]["choices"], choices_prop());
         let check = &listed("lead", "plan_check")[0]["inputSchema"]["properties"]["missed"];
-        assert_eq!(check["items"]["properties"]["choices"], choices_prop());
+        // The checker's differ only in what to recommend.
+        let mut found = check["items"]["properties"]["choices"].clone();
+        assert_ne!(found["description"], choices_prop()["description"]);
+        found["description"] = choices_prop()["description"].clone();
+        assert_eq!(found, choices_prop());
         let steps = t.iter().find(|t| t["name"] == "plan_save_steps").unwrap();
         assert_eq!(steps["inputSchema"]["required"], json!(["steps"]));
         let item = &steps["inputSchema"]["properties"]["steps"]["items"];
