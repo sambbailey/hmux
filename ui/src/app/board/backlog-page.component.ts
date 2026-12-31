@@ -225,11 +225,7 @@ export class BacklogPageComponent {
     if (this.id() === null) return 'New ticket';
     const t = this.ticket();
     if (t?.moving) return `${t.moving.out ? 'Moving to' : 'Arriving from'} ${t.moving.machine}`;
-    if (t?.autoPlan) {
-      // The open board may be another workspace's, with the same ids.
-      const tickets = this.board.loadedFor() === this.workspaceId() ? this.board.board()?.tickets : undefined;
-      return autoPlanWords(t, tickets?.find((x) => x.id === t.startsAfter));
-    }
+    if (t?.autoPlan) return autoPlanWords(t);
     return t && !t.proposed ? 'Queued' : 'Saved draft';
   });
   protected readonly canQueue = computed(() => !!this.ticket()?.proposed && !this.hasPlan() && !this.busy());

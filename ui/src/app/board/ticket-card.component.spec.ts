@@ -18,6 +18,9 @@ function render(over: Partial<TicketDto>, now = 100_000, agentSinceMs: number | 
   return f.nativeElement as HTMLElement;
 }
 
+/** One entry of `waitsFor`. */
+const wait = (label: string, done = false, problem: string | null = null) => ({ label, ticketId: null, status: '', done, problem });
+
 describe('ticketDot', () => {
   it('is not done for a sub-task waiting on its lead', () => {
     expect(ticketDot({ state: 'review', subStatus: 'ready to merge' })).toBe('idle');
@@ -146,12 +149,33 @@ describe('TicketCardComponent', () => {
     expect(render({ state: 'backlog', startsAfter: 3, waiting: false }).querySelector('.line')).toBeNull();
   });
 
-  it('names a waited-for sub-task by its epic label', () => {
-    const f = TestBed.createComponent(TicketCardComponent);
-    f.componentRef.setInput('ticket', { id: 3, title: 'x', state: 'backlog', startsAfter: 2, waiting: true, retries: 0 } as TicketDto);
-    f.componentRef.setInput('waitsFor', { id: 2, parentId: 1, subtaskIndex: 1 } as TicketDto);
-    f.detectChanges();
-    expect((f.nativeElement as HTMLElement).querySelector('.line')?.textContent).toBe('After T-1.1');
+  const after = (waitsFor: ReturnType<typeof wait>[]) =>
+    render({ state: 'backlog', waiting: true, waitsFor }).querySelector('.line')!;
+
+  it('names one, two and three waits on one line, with the whole text on hover', () => {
+    for (const [labels, words] of [
+      [['T-1.1'], 'After T-1.1'],
+      [['T-37', 'planning-page'], 'After T-37 and planning-page'],
+      [['T-37', 'T-38', 'side'], 'After T-37, T-38 and side'],
+    ] as const) {
+      const line = after(labels.map((l) => wait(l)));
+      expect(line.textContent).toBe(words);
+      expect(line.getAttribute('title')).toBe(words);
+      TestBed.resetTestingModule();
+    }
+  });
+
+  it('names what is finished after what is still open', () => {
+    expect(after([wait('T-37', true), wait('planning-page')]).textContent).toBe('After planning-page · T-37 finished');
+  });
+
+  it('turns amber with the reason when a waited-for branch is gone', () => {
+    const why = 'side was deleted without being merged into master.';
+    const el = render({ state: 'backlog', waiting: true, waitsFor: [wait('side', false, why)] });
+    expect(el.classList).toContain('blocked');
+    expect(el.querySelector('.ask')?.textContent).toBe(why);
+    expect(el.querySelector('.line[data-kind="needs"]')?.textContent).toBe('Needs you');
+    expect(el.querySelector('.dot')?.getAttribute('data-status')).toBe('needs_you');
   });
 
   it('shows no problem line for a clean behind-base ticket', () => {
@@ -458,12 +482,11 @@ describe('TicketCardComponent while hmux plans it', () => {
     expect(said(card('queued', { startsAfter: 3, waiting: false }))).toBe('Waiting to be planned · From chat');
   });
 
-  it('names a waited-for sub-task by its epic label while unplanned', () => {
+  it('names everything it waits for while unplanned', () => {
     const f = TestBed.createComponent(TicketCardComponent);
-    f.componentRef.setInput('ticket', { id: 3, title: 'x', state: 'backlog', autoPlan: 'queued', startsAfter: 2, waiting: true, retries: 0 } as TicketDto);
-    f.componentRef.setInput('waitsFor', { id: 2, parentId: 1, subtaskIndex: 1 } as TicketDto);
+    f.componentRef.setInput('ticket', { id: 3, title: 'x', state: 'backlog', autoPlan: 'queued', waiting: true, waitsFor: [wait('T-1.1'), wait('side')], retries: 0 } as TicketDto);
     f.detectChanges();
-    expect(said(f.nativeElement as HTMLElement)).toBe('Waiting for T-1.1');
+    expect(said(f.nativeElement as HTMLElement)).toBe('Waiting for T-1.1 and side');
   });
 
   const withInputs = (over: Partial<TicketDto>, inputs: Record<string, unknown>) => {
