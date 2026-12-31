@@ -250,6 +250,15 @@ fn asked_question(e: &EventRow) -> PlanQuestion {
     }
 }
 
+/// What a planner still waiting for the owner is told of the questions settled
+/// off its card.
+fn settled_note(decided: &[String], waiting: &str) -> String {
+    format!(
+        "{SETTLED} {}. Only these still wait for the owner: {waiting}",
+        decided.join("; ")
+    )
+}
+
 /// The questions put to the owner that have no answer.
 pub(super) fn unanswered(events: &[EventRow]) -> Vec<PlanQuestion> {
     open_asks(events).into_iter().map(asked_question).collect()
@@ -567,6 +576,7 @@ impl TicketEngine {
             let cfg = config::in_force(db, project)?;
             let mut changed = false;
             let mut freed = Vec::new();
+            let mut told = Vec::new();
             for (id, mut a) in db.auto_plans(project)? {
                 if a.phase != Phase::Asking
                     || !db
@@ -582,8 +592,11 @@ impl TicketEngine {
                 if settled.is_empty() {
                     continue;
                 }
+                let mut decided = Vec::new();
                 for e in settled {
                     let p = &e.payload;
+                    let text = |k: &str| p[k].as_str().unwrap_or_default();
+                    decided.push(format!("{} -> {}", text("question"), text("decision")));
                     let payload = json!({"question": p["question"], "detail": p["detail"],
                                          "decision": p["decision"], "effects": p["effects"],
                                          "level": p["level"], "settles": e.id});
@@ -598,14 +611,22 @@ impl TicketEngine {
                 } else {
                     let lines: Vec<&str> = a.asks.iter().map(|q| q.question.as_str()).collect();
                     a.question = Some(lines.join("\n"));
+                    // Not resumed yet, and the owner's answer brings only their
+                    // own words: tell the planner now.
+                    if let Some(planner) = db.plan_agent(project, id)? {
+                        told.push((planner, settled_note(&decided, &lines.join(" "))));
+                    }
                 }
                 db.set_auto_plan(project, id, &a)?;
                 changed = true;
             }
-            Ok::<_, anyhow::Error>((changed, freed))
+            Ok::<_, anyhow::Error>((changed, freed, told))
         });
         match done {
-            Ok((changed, freed)) => {
+            Ok((changed, freed, told)) => {
+                for (planner, note) in told {
+                    self.host().note_agent(&planner, &note);
+                }
                 freed
                     .iter()
                     .for_each(|a| self.host().set_needs_you(a, false));

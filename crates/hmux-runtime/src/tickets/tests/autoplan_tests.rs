@@ -952,6 +952,22 @@ mod plan_ask {
         assert_eq!(e.phase(t), Phase::Asking);
         assert_eq!(e.plan(t).question.as_deref(), Some("Quit it?"));
         assert_eq!(e.plan(t).asks.len(), 1);
+        // The planner hears what was settled: its owner's answer won't say.
+        let agent = e.planner(t).unwrap();
+        let note = e
+            .host
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|c| match c {
+                HostCall::Note { agent: a, text } if a == agent => Some(text),
+                _ => None,
+            })
+            .expect("no note");
+        let (settled, waiting) = note.split_once("still wait for the owner:").unwrap();
+        assert!(settled.contains("Layout? -> yes"), "{note}");
+        assert!(!settled.contains("Quit it?"), "{note}");
+        assert!(waiting.contains("Quit it?"), "{note}");
     }
 
     #[test]
