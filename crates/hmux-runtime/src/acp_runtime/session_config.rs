@@ -6,6 +6,28 @@ use hmux_core::{claude_window, trust};
 use super::*;
 use crate::app_state::Compaction;
 
+fn model_option(tab: &Tab) -> Option<&AcpConfigOption> {
+    tab.config
+        .iter()
+        .find(|o| o.category.as_deref() == Some("model"))
+}
+
+/// The model option's id and its value for `model` (an id or family alias).
+fn offered_model(tab: &Tab, model: &str) -> Result<(String, String), AcpError> {
+    let unavailable = || AcpError::ModelUnavailable(model.to_string());
+    let o = model_option(tab).ok_or_else(unavailable)?;
+    let offered = |v: &str| o.options.iter().any(|c| c.value == v);
+    let value = if offered(model) {
+        model.to_string()
+    } else {
+        hmux_core::models::alias_for(model)
+            .filter(|a| offered(a))
+            .map(String::from)
+            .ok_or_else(unavailable)?
+    };
+    Ok((o.id.clone(), value))
+}
+
 impl AcpRuntime {
     /// The mode, model and effort the tab's next session starts with (a ticket's
     /// config), in place of Settings' saved ones. Does not start the adapter.
@@ -14,6 +36,26 @@ impl AcpRuntime {
             .entry(agent_id.to_string())
             .or_default()
             .start_picks = Some(picks);
+    }
+
+    /// After a restart, fill the start picks the tab has lost. A pick already
+    /// made stays. Starts and sends nothing.
+    pub fn restore_start_picks(&self, agent_id: &str, picks: subagents::StartPicks) {
+        if !self.in_store(agent_id) {
+            return;
+        }
+        let mut tabs = self.tabs();
+        let tab = tabs.entry(agent_id.to_string()).or_default();
+        let kept = tab.start_picks.get_or_insert_with(Default::default);
+        kept.mode = kept.mode.take().or(picks.mode);
+        kept.model = kept.model.take().or(picks.model);
+        kept.effort = kept.effort.take().or(picks.effort);
+    }
+
+    fn in_store(&self, agent_id: &str) -> bool {
+        lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .is_some()
     }
 
     /// One start pick (`model`, `thought_level` or `mode`) made in a tab's
@@ -91,26 +133,25 @@ impl AcpRuntime {
     /// Switch the tab to `model` (an id or family alias, resolved against what
     /// the adapter offers like the start pick is) and make it the tab's start
     /// pick so a restart keeps it. Held until the turn ends if one is running.
+    /// A Claude tab with no adapter only stores the start pick, for its next
+    /// session; a model an earlier adapter didn't offer is still refused.
     pub fn set_model(&self, agent_id: &str, model: &str) -> Result<(), AcpError> {
+        // Both read the store, so before the tabs lock.
+        let can_wait = self.in_store(agent_id) && self.is_claude(agent_id);
         let (id, value) = {
-            let tabs = self.tabs();
+            let mut tabs = self.tabs();
+            let connected = tabs.get(agent_id).is_some_and(|t| t.conn.is_some());
+            if can_wait && !connected {
+                let tab = tabs.entry(agent_id.to_string()).or_default();
+                if model_option(tab).is_some() {
+                    offered_model(tab, model)?;
+                }
+                tab.start_picks.get_or_insert_with(Default::default).model =
+                    Some(model.to_string());
+                return Ok(());
+            }
             let tab = tabs.get(agent_id).ok_or(AcpError::UnknownAgent)?;
-            let unavailable = || AcpError::ModelUnavailable(model.to_string());
-            let o = tab
-                .config
-                .iter()
-                .find(|o| o.category.as_deref() == Some("model"))
-                .ok_or_else(unavailable)?;
-            let offered = |v: &str| o.options.iter().any(|c| c.value == v);
-            let value = if offered(model) {
-                model.to_string()
-            } else {
-                hmux_core::models::alias_for(model)
-                    .filter(|a| offered(a))
-                    .map(String::from)
-                    .ok_or_else(unavailable)?
-            };
-            (o.id.clone(), value)
+            offered_model(tab, model)?
         };
         self.set_config(agent_id, &id, &value, true)?;
         // Only a pick the adapter accepted becomes the start pick a restart reuses.

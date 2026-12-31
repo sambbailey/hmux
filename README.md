@@ -24,6 +24,16 @@ Tickets can wait for each other, split into sub-tasks or run on a schedule. Merg
 
 ![The ticket board, with tickets in Backlog, In Progress, Review and Done](docs/screenshots/board.png)
 
+### Your Mac and your servers in one window
+
+Run hmux on a [Linux or macOS server](docs/remote-daemon.md) and its workspaces, chats, terminals, files and git appear beside your local ones. The connection is an ssh tunnel with your own keys, and hmux opens no port to the network.
+
+- **Keep going with your Mac off.** Ticket agents and schedules run on the server, using the server's own logins.
+- **Or use your Mac's Claude.** Your login never goes to the server, while files and commands stay there. These chats stop when your Mac disconnects.
+- **Link the same project on both.** Tickets merged on the server come into your Mac's branch when you click **Bring in**, and you can undo that while it's safe.
+
+![One project on a Mac and a linked server, with five merged tickets ready to bring in](docs/screenshots/remote.png)
+
 ### One list of what needs you
 
 Every agent has a live status. When one asks a question or wants permission, it goes to the top of the list, and you can answer it there. You also get a macOS alert, and `⌘J` takes you to the agent.
@@ -33,8 +43,6 @@ Every agent has a live status. When one asks a question or wants permission, it 
 ### Agents that keep going
 
 Agents run in the background, apart from the app window. Quit hmux, update it or let it crash: they carry on, and your tabs and chats are there when you come back.
-
-To keep them working while your Mac is off, [run hmux on a Linux or macOS server](docs/remote-daemon.md) over ssh and use it from the same window.
 
 ### Agents that work together
 
@@ -78,6 +86,7 @@ hmux is one person's project and it changes quickly.
 
 - **Force Quit can stop your agents.** Using Force Quit in the Dock on an app that an agent opened, such as Chrome, can stop every agent. hmux notices and brings them back, but the step they were on may be cut off. Quit the app normally instead.
 - **The iPhone app isn't on the App Store.** It lists agents' questions so you can answer them away from your Mac, but you have to build and sign it with [your own Apple account](docs/remote-daemon.md#alerts-on-your-iphone).
+- **Images don't reach Claude chats on a server yet.** Text does. Images work in chats on your Mac.
 - **No pull requests yet.** The board merges into your local branch, and you push when you are ready.
 
 Found a bug or want something? [Open an issue](https://github.com/sambbailey/hmux/issues).
