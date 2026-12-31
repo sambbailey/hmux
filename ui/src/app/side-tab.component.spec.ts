@@ -2,7 +2,9 @@ import { ticketLookups } from './board/ticket-tab-icon.testing';
 import { TestBed } from '@angular/core/testing';
 import type { AgentDto } from './api.service';
 import { SideTabComponent, type TabHost } from './side-tab.component';
+import { STATES, fakeServers, server } from './servers/testing';
 import { tabHost } from './side-tab.testing';
+import { TERMINAL_ICON } from './terminal-icon';
 
 const agent = (over: Partial<AgentDto> = {}): AgentDto => ({ id: 'a', name: 'Fix login', status: 'running', kind: 'acp', ...over });
 
@@ -32,6 +34,23 @@ describe('SideTabComponent', () => {
       expect(el.querySelectorAll('hmx-burner-row .hmx-heat').length).toBe(1);
       expect(el.classList).toContain('with-burners');
     }
+  });
+
+  it('a shell on a saved server says ssh, and its dot is the connection’s', () => {
+    const { svc, provider } = fakeServers();
+    TestBed.configureTestingModule({ providers: [provider] });
+    const shell = agent({ kind: 'shell', status: 'idle', name: 'web-1', server: { id: 'web-1' } });
+    const { f, el } = render({ name: 'web-1', agent: shell });
+    const dot = () => el.querySelector('hmx-agent-icon .dot')!.getAttribute('data-dot');
+    expect(el.querySelector('.ssh.mono')!.textContent).toBe('ssh');
+    expect(el.querySelector('hmx-agent-icon path')!.getAttribute('d')).toBe(TERMINAL_ICON);
+    const dots = STATES.map((state) => {
+      svc.servers.set([server({ state })]);
+      f.detectChanges();
+      return dot();
+    });
+    expect(dots).toEqual(['done', 'connecting', 'ask', 'stopped', 'stopped', 'idle']);
+    expect(render({ agent: agent({ kind: 'shell' }) }).el.querySelector('.ssh')).toBeNull();
   });
 
   it('collapsed, an agent wears its reviewer’s dot; expanded, the reviewer has its own row', () => {

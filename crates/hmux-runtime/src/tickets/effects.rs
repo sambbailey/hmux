@@ -85,7 +85,7 @@ pub(super) fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
 }
 
 /// Decrements the worker count (and wakes `idle()`) when dropped.
-struct WorkerGuard(TicketEngine);
+pub(super) struct WorkerGuard(pub(super) TicketEngine);
 
 impl Drop for WorkerGuard {
     fn drop(&mut self) {

@@ -63,6 +63,8 @@ How the connection is kept (my call):
 - The connections outlive hmux's window and an hmux restart or update, as terminals do. hmux finds them again when it starts.
 - The held connection never prompts (`BatchMode`) and uses the Keychain options that remotes use. It clears port forwards from the SSH config, which would otherwise stay taken all day.
 - Control sockets are in a folder only the owner can read (0700). The path must stay under macOS's limit of 104 bytes, including the suffix ssh adds while creating it.
+- A socket is named after the server's id and address, so a connection to an earlier address is never reused. Connections no saved server has are ended when hmux starts.
+- A sign-in that has not finished after 20 seconds, such as a key waiting for approval, counts as sign-in needed and is not retried by itself.
 - `always` connects when hmux starts. `afterFirstUse` connects when the first shell is opened. Both then stay connected until Stop all or until the server is removed.
 - States: connecting, connected, sign-in needed, offline.
 - After a network failure: retry with growing waits, 5 s up to 5 min, and at once after the Mac wakes or on Try again.

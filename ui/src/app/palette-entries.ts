@@ -1,8 +1,9 @@
 import { AGENT_IDS, REMOTE_AGENTS, agentOfKind } from './agent-setup.service';
-import { AgentDto, AgentId, CommandsDto, NewAgentKind, SimDeviceDto, WorkspaceDto } from './api.service';
+import { AgentDto, AgentId, CommandsDto, NewAgentKind, ServerDto, SimDeviceDto, WorkspaceDto } from './api.service';
 import { PaletteEntry } from './command-palette.component';
 import { tildePath } from './paths';
 import { isBusy, isRunning } from './rail';
+import { serverAddress, serverState } from './servers/server-state.component';
 
 /** What the palette lists, as the window has it now. */
 export interface PaletteState {
@@ -33,6 +34,8 @@ export interface PaletteState {
   commands: CommandsDto | null;
   /** This Mac's simulators; none where they cannot be opened. */
   simulators?: SimDeviceDto[] | null;
+  /** This Mac's saved servers. */
+  servers?: ServerDto[];
 }
 
 /** What a palette row does when run. */
@@ -56,6 +59,8 @@ export interface PaletteActions {
   addCommand(): void;
   /** No `udid`: the one this workspace opens first. */
   openSimulator(udid?: string): void;
+  /** A new shell on a saved server. */
+  openServer(id: string): void;
 }
 
 /** Active tabs, most urgent first: needs you, then just finished, then running. */
@@ -115,6 +120,19 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
         ...(s.commands?.errors ?? []).map((e, i) => ({ id: `cmderr:${i}`, group: 'Commands' as const, label: e, run: () => {} })),
       ]
     : [];
+  // The connections are this Mac's: not for a remote workspace.
+  const servers: PaletteEntry[] =
+    cur && !cur.connectionId
+      ? (s.servers ?? []).map((v) => ({
+          id: `server:${v.id}`,
+          group: 'Servers' as const,
+          label: v.name,
+          detail: serverAddress(v),
+          hint: v.state.kind === 'connected' ? undefined : serverState(v.state).label,
+          icon: 'terminal' as const,
+          run: () => run.openServer(v.id),
+        }))
+      : [];
   const simulators: PaletteEntry[] =
     cur && s.simulators
       ? [
@@ -164,7 +182,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
         ]
       : []),
   ];
-  return [...active, ...commands, ...agents, ...projects, ...actions];
+  return [...active, ...commands, ...servers, ...agents, ...projects, ...actions];
 }
 
 /** ⌘K's rows for a ticket out of the typed text. */

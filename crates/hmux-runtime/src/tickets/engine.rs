@@ -118,6 +118,8 @@ pub(super) struct Inner {
     pub(super) rsched: Mutex<()>,
     /// Chat tabs' asking board tools waiting for the owner (see `board_tools`).
     pub(super) confirms: Confirms,
+    /// Projects whose Review diffs are being measured → measure once more after.
+    pub(super) measuring: Mutex<HashMap<String, bool>>,
     /// Test hook: replaces the confirm wait bound (the config still names it).
     #[cfg(test)]
     pub(super) confirm_wait: Mutex<Option<Duration>>,
@@ -264,6 +266,7 @@ impl TicketEngine {
                 trigger_zone: Mutex::new(None),
                 plan_open: Mutex::new(()),
                 live_checks: Default::default(),
+                measuring: Mutex::default(),
                 plan_seen: Mutex::new(HashMap::new()),
                 check_turns: Mutex::default(),
                 resetting: Mutex::new(HashSet::new()),
@@ -1086,6 +1089,7 @@ impl TicketEngine {
         self.schedule_inner(project);
         self.autoplan_next(project);
         self.host().board_changed(project);
+        self.refresh_diffs(project);
     }
 
     /// Start Backlog tickets (top first, never `proposed` (see below), never one still

@@ -33,6 +33,9 @@ import { SimSettingsComponent } from './sim/sim-settings.component';
 import { RemotesPanelComponent } from './remotes-panel.component';
 import { RemotePageComponent } from './remote-page.component';
 import { SERVER_ICON } from './server-icon.component';
+import { ServerPageComponent } from './servers/server-page.component';
+import { ServersPanelComponent } from './servers/servers-panel.component';
+import { TERMINAL_ICON } from './terminal-icon';
 import { Toasts } from './toasts.service';
 import { AboutYouSettingsComponent } from './about-you-settings.component';
 import { AgentPageComponent, AgentsSettingsComponent } from './agents-settings.component';
@@ -60,6 +63,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'board', label: 'Board' },
   { id: 'simulators', label: 'Simulators' },
   { id: 'remotes', label: 'Remotes' },
+  { id: 'servers', label: 'Servers' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'about', label: 'About' },
@@ -74,7 +78,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
  */
 @Component({
   selector: 'hmx-settings-panel',
-  imports: [PhoneAlertsGroupComponent, NgTemplateOutlet, SelectComponent, BoardSettingsComponent, SimSettingsComponent, RemotesPanelComponent, RemotePageComponent, ThemePickerComponent, AboutYouSettingsComponent, AgentPageComponent, AgentsSettingsComponent],
+  imports: [PhoneAlertsGroupComponent, NgTemplateOutlet, SelectComponent, BoardSettingsComponent, SimSettingsComponent, RemotesPanelComponent, RemotePageComponent, ServersPanelComponent, ServerPageComponent, ThemePickerComponent, AboutYouSettingsComponent, AgentPageComponent, AgentsSettingsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -139,6 +143,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 @case ('board') { <rect x="2" y="2.75" width="3.5" height="10.5" rx="1"/><rect x="6.25" y="2.75" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.75" width="3.5" height="9" rx="1"/> }
                 @case ('simulators') { <rect x="4" y="1.75" width="8" height="12.5" rx="1.75"/><path d="M7.2 12h1.6"/> }
                 @case ('remotes') { <path [attr.d]="serverIcon"/> }
+                @case ('servers') { <path [attr.d]="terminalIcon" fill="currentColor" stroke="none" fill-rule="evenodd"/> }
                 @case ('notifications') { <path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 14h3"/> }
                 @case ('appearance') { <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3"/> }
                 @case ('about') { <circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.9v.1"/> }
@@ -522,6 +527,16 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
           }
           </section>
           }
+          @case ('servers') {
+          <section>
+          @if (!server()) {
+            <h2>Servers</h2>
+            <hmx-servers-panel (open)="openServerPage($event)" (signIn)="openServer.emit($event)" />
+          } @else {
+            <hmx-server-page [id]="server()!" (back)="backToServers()" (signIn)="openServer.emit($event)" />
+          }
+          </section>
+          }
           @case ('about') {
           <section>
             <h2>About</h2>
@@ -702,6 +717,8 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   readonly themePreview = output<ThemeId | null>();
   /** Log in to an agent, in a Terminal tab. */
   readonly signIn = output<AgentId>();
+  /** Servers: open a terminal on this one, to sign in there. */
+  readonly openServer = output<string>();
   /** The section to open on (default General). */
   readonly initialSection = input<SettingsSection | undefined>(undefined);
   /** With the section `agents`: the agent whose page to open on. */
@@ -798,12 +815,15 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   private readonly toasts = inject(Toasts);
   protected readonly sections = SETTINGS_SECTIONS;
   protected readonly serverIcon = SERVER_ICON;
+  protected readonly terminalIcon = TERMINAL_ICON;
   /** The section shown on the right. */
   readonly section = signal<SettingsSection>('general');
   /** Agents: whose page shows; null is the list. */
   protected readonly agent = signal<AgentId | null>(null);
   /** Remotes: whose page shows; null is the list. */
   protected readonly remote = signal<string | null>(null);
+  /** Servers: whose page shows; null is the list. */
+  protected readonly server = signal<string | null>(null);
   protected readonly added = computed(() => addedAgents(this.settings()));
   /** Board section scope: '' is the global defaults, else a workspace id. */
   protected readonly boardScope = signal('');
@@ -887,6 +907,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     if (boardWorkspace) this.boardScope.set(boardWorkspace);
     this.section.set(id);
     this.remote.set(null);
+    this.server.set(null);
     this.showAgent(agent);
   }
 
@@ -918,6 +939,18 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     const id = this.remote();
     this.remote.set(null);
     this.focusNext(`[data-remote="${id}"] button`);
+  }
+
+  protected openServerPage(id: string): void {
+    this.server.set(id);
+    this.focusNext('hmx-server-page .hmx-back');
+  }
+
+  /** From a server's page to the list, on its row. */
+  protected backToServers(): void {
+    const id = this.server();
+    this.server.set(null);
+    this.focusNext(`[data-server="${id}"] button`);
   }
 
   /** A remote's page was left while it saved: say it failed in the header, or in a toast once Settings is closed. */
