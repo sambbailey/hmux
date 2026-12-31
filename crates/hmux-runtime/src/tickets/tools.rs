@@ -32,6 +32,7 @@ const SUBMIT_BOTH_TEXT: &str = "Submitted. The checks and the review are running
 const SUBMIT_WAIT_SLACK: Duration = Duration::from_secs(60);
 const SUBMIT_PENDING_TEXT: &str = "Still running checks; you'll be told the result.";
 const MERGE_PENDING_TEXT: &str = "Still merging; you'll be told the result.";
+const MERGE_CHECKING_TEXT: &str = "Its checks are running first, because none passed on its commit. If they pass, it merges. If they fail, it goes back to its agent, and you'll be told when it is ready again.";
 const NO_PLAN_TEXT: &str = "This ticket has no approved plan.";
 const WAITING_TEXT: &str =
     "You are waiting on the owner. End your turn; the answer arrives as a message.";
@@ -443,7 +444,13 @@ impl TicketEngine {
             .map_or(0, |e| e.id);
         self.input(project, n, Input::LeadMerge)
             .map_err(|e| e.to_string())?;
-        let deadline = Instant::now() + SUBMIT_WAIT_SLACK;
+        #[allow(unused_mut)]
+        let mut wait = SUBMIT_WAIT_SLACK;
+        #[cfg(test)]
+        if let Some(w) = *lock(&self.inner.submit_wait) {
+            wait = w;
+        }
+        let deadline = Instant::now() + wait;
         let (m, cv) = &self.inner.signal;
         let mut g = lock(m);
         let t = loop {
@@ -459,7 +466,12 @@ impl TicketEngine {
             }
             let now = Instant::now();
             if now >= deadline {
-                return Ok(MERGE_PENDING_TEXT.into());
+                let checking = !self.check_entries(Some((project, n))).is_empty();
+                return Ok(if checking {
+                    MERGE_CHECKING_TEXT.into()
+                } else {
+                    MERGE_PENDING_TEXT.into()
+                });
             }
             // Bounded so a missed wake-up cannot stall past the next look.
             g = cv
@@ -481,6 +493,14 @@ impl TicketEngine {
                 .unwrap_or_default()
                 .to_string()
         };
+        let checks_failed = events
+            .iter()
+            .any(|e| e.id > before && e.kind == "checks_failed");
+        if t.state != TicketState::Done && checks_failed {
+            return Ok(format!(
+                "Not merged: {lbl}'s checks failed, so it went back to its agent. You'll be told when it is ready again."
+            ));
+        }
         Ok(match (t.state, t.sub_status.as_deref()) {
             (TicketState::Done, _) => format!("Merged {lbl}."),
             (TicketState::Review, Some(SUB_CONFLICT)) => format!(

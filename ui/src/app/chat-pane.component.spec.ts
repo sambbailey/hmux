@@ -2886,7 +2886,7 @@ describe('ChatPaneComponent @ list', () => {
       { ...agent('needs_you'), id: 'rel', name: 'Release' },
     ];
     const withTeam = async (value: string, over: Record<string, unknown> = {}) => {
-      const t = await open('', { chatCopy: vi.fn().mockResolvedValue('/data/chats/1/Fix board'), ...over });
+      const t = await open('', { chatCopy: vi.fn().mockResolvedValue('/data/chats/1760000000000000000/Fix board'), ...over });
       TestBed.inject(WorkspaceStore).workspaces.set([{ id: 'w', name: 'hmux', path: '/p', agents: team() } as WorkspaceDto]);
       type(t.el, value);
       await pause(t.f);
@@ -2912,7 +2912,7 @@ describe('ChatPaneComponent @ list', () => {
     });
 
     const picked = '[@Fix board](agent:fix/Fix%20board)';
-    const copied = '[@Fix board](file:///data/chats/1/Fix%20board)';
+    const copied = '[@Fix board](file:///data/chats/1760000000000000000/Fix%20board)';
 
     it('go out as a copy of the chat, linked where they were mentioned', async () => {
       const t = await withTeam('');
@@ -2983,7 +2983,11 @@ describe('ChatPaneComponent @ list', () => {
       t.pushQueue([{ id: 1, text: `do as ${copied}`, files: [] }]);
       await flush(t.f);
       expect(q(t.el, '.pending')).toBeNull();
-      expect(q(t.el, '.q-text')!.textContent).toBe('do as @Fix board');
+      const queued = q(t.el, '.q-text')!;
+      expect(queued.textContent).toBe('do as Fix board');
+      expect(queued.getAttribute('title')).toBe('do as @Fix board');
+      expect(q(queued, 'hmx-mention .n')!.textContent).toBe('Fix board');
+      expect(q(queued, 'hmx-mention hmx-agent-icon')).not.toBeNull();
     });
 
     it('are copied once each, and a file keeps its place', async () => {

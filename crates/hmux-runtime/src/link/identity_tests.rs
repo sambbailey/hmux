@@ -1,9 +1,7 @@
 //! Linking copies the Mac's git name and email to a remote that has none. Real
 //! repos: the Mac's and the devbox's clones of one project.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
 
 use super::identity::{Filled, Has, Identity};
 use super::tests::{commit, git, host_for, linked, twin, TestHost, Twin};
@@ -11,67 +9,53 @@ use crate::api;
 use crate::tickets::config::MergeStyle;
 use crate::tickets::git as tgit;
 
-/// Environment for git that is the same on every machine: no system or global
-/// config but the one a test writes, no identity from the environment, and no
-/// guessing of one from the user and host name. Holds a lock, because the
-/// environment is the process's: only tests that need it take it.
-struct Gitenv {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<OsString>)>,
-    _dir: tempfile::TempDir,
-}
+/// Set in the child process that `ran_alone` starts.
+const ALONE: &str = "HMUX_TEST_GIT_ENV";
 
-static ENV: Mutex<()> = Mutex::new(());
-
-impl Gitenv {
-    /// `global` is the text of the user's `~/.gitconfig`.
-    fn new(global: &str) -> Self {
-        let lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("gitconfig");
-        std::fs::write(&file, global).unwrap();
-        let set = [
-            ("GIT_CONFIG_GLOBAL", Some(file.into_os_string())),
-            ("GIT_CONFIG_NOSYSTEM", Some("1".into())),
-            ("GIT_CONFIG_COUNT", Some("1".into())),
-            ("GIT_CONFIG_KEY_0", Some("user.useConfigOnly".into())),
-            ("GIT_CONFIG_VALUE_0", Some("true".into())),
-            ("GIT_AUTHOR_NAME", None),
-            ("GIT_AUTHOR_EMAIL", None),
-            ("GIT_COMMITTER_NAME", None),
-            ("GIT_COMMITTER_EMAIL", None),
-            ("EMAIL", None),
-        ];
-        let mut saved = Vec::new();
-        for (k, v) in set {
-            saved.push((k, std::env::var_os(k)));
-            match v {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
-        Self {
-            _lock: lock,
-            saved,
-            _dir: dir,
-        }
+/// Runs the calling test, `name`, in a process of its own, whose environment
+/// for git is the same on every machine: no system or global config but
+/// `global` (the text of the user's `~/.gitconfig`), no identity from the
+/// environment, and no guessing of one from the user and host name. False in
+/// that process, which goes on with the test; true in the caller, which is done.
+///
+/// Never set these variables in the shared test process: git run by the tests
+/// beside it would read them too, and fail when the config file goes away.
+fn ran_alone(name: &str, global: &str) -> bool {
+    if std::env::var_os(ALONE).is_some() {
+        return false;
     }
-
-    /// No global identity: the usual machine of a new devbox.
-    fn bare() -> Self {
-        Self::new("")
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gitconfig");
+    std::fs::write(&file, global).unwrap();
+    // The path without the crate's name, as the test program lists it.
+    let module = module_path!().split_once("::").unwrap().1;
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([&format!("{module}::{name}"), "--exact", "--nocapture"])
+        .env(ALONE, "1")
+        .env("GIT_CONFIG_GLOBAL", &file)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "user.useConfigOnly")
+        .env("GIT_CONFIG_VALUE_0", "true");
+    for key in [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "EMAIL",
+    ] {
+        child.env_remove(key);
     }
-}
-
-impl Drop for Gitenv {
-    fn drop(&mut self) {
-        for (k, v) in self.saved.drain(..) {
-            match v {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
-    }
+    let o = child.output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    // Exit code 0 also when no test has that name.
+    assert!(
+        o.status.success() && out.contains("1 passed"),
+        "{name} failed in its own process:\n{out}{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    true
 }
 
 /// `twin` gives both clones an identity; these take it away or change it.
@@ -140,7 +124,9 @@ fn filled(name: Has, email: Has) -> Filled {
 
 #[test]
 fn a_remote_with_neither_gets_both_from_the_mac() {
-    let _env = Gitenv::bare();
+    if ran_alone("a_remote_with_neither_gets_both_from_the_mac", "") {
+        return;
+    }
     let t = twin();
     mac_has(&t, Some("Mac Person"), Some("mac@example.com"));
     assert_eq!(copy(&t), filled(Has::Copied, Has::Copied));
@@ -155,7 +141,9 @@ fn a_remote_with_neither_gets_both_from_the_mac() {
 
 #[test]
 fn a_remote_with_only_a_name_gets_the_email() {
-    let _env = Gitenv::bare();
+    if ran_alone("a_remote_with_only_a_name_gets_the_email", "") {
+        return;
+    }
     let t = twin();
     mac_has(&t, Some("Mac Person"), Some("mac@example.com"));
     git(&t.boxed, &["config", "user.name", "Box Person"]);
@@ -169,7 +157,9 @@ fn a_remote_with_only_a_name_gets_the_email() {
 
 #[test]
 fn a_remote_with_only_an_email_gets_the_name() {
-    let _env = Gitenv::bare();
+    if ran_alone("a_remote_with_only_an_email_gets_the_name", "") {
+        return;
+    }
     let t = twin();
     mac_has(&t, Some("Mac Person"), Some("mac@example.com"));
     git(&t.boxed, &["config", "user.email", "box@example.com"]);
@@ -183,7 +173,9 @@ fn a_remote_with_only_an_email_gets_the_name() {
 
 #[test]
 fn values_already_set_are_left_alone() {
-    let _env = Gitenv::bare();
+    if ran_alone("values_already_set_are_left_alone", "") {
+        return;
+    }
     let t = twin();
     mac_has(&t, Some("Mac Person"), Some("mac@example.com"));
     git(&t.boxed, &["config", "user.name", "Box Person"]);
@@ -195,7 +187,12 @@ fn values_already_set_are_left_alone() {
 
 #[test]
 fn a_value_from_the_global_config_counts_as_set() {
-    let _env = Gitenv::new("[user]\n\tname = Global Person\n\temail = global@example.com\n");
+    if ran_alone(
+        "a_value_from_the_global_config_counts_as_set",
+        "[user]\n\tname = Global Person\n\temail = global@example.com\n",
+    ) {
+        return;
+    }
     let t = twin();
     mac_has(&t, Some("Mac Person"), Some("mac@example.com"));
     let before = config_file(&t.boxed);
@@ -206,7 +203,12 @@ fn a_value_from_the_global_config_counts_as_set() {
 
 #[test]
 fn only_what_the_global_config_lacks_is_copied_and_never_into_it() {
-    let _env = Gitenv::new("[user]\n\tname = Global Person\n");
+    if ran_alone(
+        "only_what_the_global_config_lacks_is_copied_and_never_into_it",
+        "[user]\n\tname = Global Person\n",
+    ) {
+        return;
+    }
     let global = std::env::var_os("GIT_CONFIG_GLOBAL")
         .map(PathBuf::from)
         .unwrap();
@@ -227,7 +229,12 @@ fn only_what_the_global_config_lacks_is_copied_and_never_into_it() {
 #[test]
 fn the_mac_global_identity_is_what_gets_copied() {
     // The Mac usually has its identity in `~/.gitconfig`, not in the repo.
-    let _env = Gitenv::new("[user]\n\tname = Global Person\n\temail = global@example.com\n");
+    if ran_alone(
+        "the_mac_global_identity_is_what_gets_copied",
+        "[user]\n\tname = Global Person\n\temail = global@example.com\n",
+    ) {
+        return;
+    }
     let t = twin();
     mac_has(&t, None, None);
     let mac = host_for(&t.mac, true);
@@ -238,7 +245,9 @@ fn the_mac_global_identity_is_what_gets_copied() {
 
 #[test]
 fn a_blank_value_counts_as_not_set() {
-    let _env = Gitenv::bare();
+    if ran_alone("a_blank_value_counts_as_not_set", "") {
+        return;
+    }
     let t = twin();
     mac_has(&t, Some("Mac Person"), Some("mac@example.com"));
     git(&t.boxed, &["config", "user.name", ""]);
@@ -248,7 +257,9 @@ fn a_blank_value_counts_as_not_set() {
 
 #[test]
 fn a_mac_with_one_value_copies_it_and_reports_the_other() {
-    let _env = Gitenv::bare();
+    if ran_alone("a_mac_with_one_value_copies_it_and_reports_the_other", "") {
+        return;
+    }
     let t = twin();
     mac_has(&t, Some("Mac Person"), None);
     assert_eq!(copy(&t), filled(Has::Copied, Has::Missing));
@@ -258,7 +269,12 @@ fn a_mac_with_one_value_copies_it_and_reports_the_other() {
 
 #[test]
 fn a_mac_with_none_still_links_and_the_remote_says_what_is_missing() {
-    let _env = Gitenv::bare();
+    if ran_alone(
+        "a_mac_with_none_still_links_and_the_remote_says_what_is_missing",
+        "",
+    ) {
+        return;
+    }
     let t = twin();
     mac_has(&t, None, None);
     // The link works as it always did.
@@ -274,7 +290,9 @@ fn a_mac_with_none_still_links_and_the_remote_says_what_is_missing() {
 
 #[test]
 fn a_value_that_cannot_be_written_is_not_copied() {
-    let _env = Gitenv::bare();
+    if ran_alone("a_value_that_cannot_be_written_is_not_copied", "") {
+        return;
+    }
     let t = twin();
     forget(&t.boxed);
     let box_ = host_for(&t.boxed, true);
@@ -300,7 +318,12 @@ fn a_value_that_cannot_be_written_is_not_copied() {
 
 #[test]
 fn nothing_is_read_or_written_before_the_folder_is_trusted() {
-    let _env = Gitenv::bare();
+    if ran_alone(
+        "nothing_is_read_or_written_before_the_folder_is_trusted",
+        "",
+    ) {
+        return;
+    }
     let t = twin();
     mac_has(&t, Some("Mac Person"), Some("mac@example.com"));
     let box_ = host_for(&t.boxed, false);
@@ -338,7 +361,12 @@ fn diverged(dir: &Path) -> String {
 
 #[test]
 fn a_ticket_merge_works_in_a_newly_linked_repo_that_had_no_identity() {
-    let _env = Gitenv::bare();
+    if ran_alone(
+        "a_ticket_merge_works_in_a_newly_linked_repo_that_had_no_identity",
+        "",
+    ) {
+        return;
+    }
     let t = twin();
     mac_has(&t, Some("Mac Person"), Some("mac@example.com"));
     let tip = diverged(&t.boxed);
