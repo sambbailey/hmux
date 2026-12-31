@@ -8,23 +8,26 @@ use anyhow::{anyhow, Result};
 use hmux_core::must_ask::{self, MustAsk, LEVEL_SCALE};
 use serde_json::{json, Value};
 
-use super::board_tools::{Order, TicketRef};
+use super::board_tools::{parse_ref, Order, TicketRef};
 use super::commands::{open_ask, ticket_file_path, AskOption};
 use super::config::{self, AgentTicketMode};
 use super::engine::{lock, snapshot, AskSlot, TicketEngine};
 use super::git;
 use super::machine::{
-    self, block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_CONFLICT, SUB_MERGE_WAIT,
-    SUB_MERGING, SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
+    self, block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_CHECKING_AND_REVIEWING, SUB_CONFLICT,
+    SUB_MERGE_WAIT, SUB_MERGING, SUB_READY, SUB_RUNNING_CHECKS,
 };
 use super::plan::{ground_steps, StepInput};
 use super::stops::{EndedBy, StopKind};
 use super::{
-    CreatedBy, NewTicket, PlanChange, PlanStep, Run, StepStatus, Ticket, TicketKind, TicketState,
+    CreatedBy, ModelPick, ModelTier, NewTicket, PickedBy, PlanChange, PlanStep, Run, StepStatus,
+    Ticket, TicketKind, TicketState,
 };
 use crate::acp_runtime::TicketTools;
 use crate::api::misc::preview_data_url;
 use crate::eventlog;
+
+const SUBMIT_BOTH_TEXT: &str = "Submitted. The checks and the review are running at the same time. End your turn: you get one message if something must change.";
 
 const SUBMIT_WAIT_SLACK: Duration = Duration::from_secs(60);
 const SUBMIT_PENDING_TEXT: &str = "Still running checks; you'll be told the result.";
@@ -605,9 +608,7 @@ impl TicketEngine {
             .with_db(|db| db.ticket(&run.project_id, run.ticket_id))
             .ok()
             .flatten()
-            .is_some_and(|t| {
-                t.state == TicketState::Review && t.sub_status.as_deref() == Some(SUB_REVIEWING)
-            });
+            .is_some_and(|t| machine::under_review(&t));
         if live {
             Ok(run)
         } else {
@@ -624,14 +625,18 @@ impl TicketEngine {
                 if summary.is_empty() {
                     return Err("review_pass needs a summary".into());
                 }
-                self.input(
-                    project,
-                    id,
-                    Input::ReviewPass {
-                        summary: summary.to_string(),
-                    },
-                )
-                .map_err(|e| e.to_string())?;
+                let passed = self
+                    .input(
+                        project,
+                        id,
+                        Input::ReviewPass {
+                            summary: summary.to_string(),
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                if machine::checks_pending(&passed) {
+                    return Ok("Verdict recorded: pass. The checks are still running; the ticket goes on when they pass. You are done.".into());
+                }
                 Ok(if cfg.reviewer_auto_merge {
                     "Verdict recorded: pass. The ticket is being merged. You are done."
                 } else {
@@ -1337,16 +1342,22 @@ impl TicketEngine {
             .map_err(|e| e.to_string())?
             .last()
             .map_or(0, |e| e.id);
-        self.input(
-            project,
-            id,
-            Input::Submit {
-                summary: summary.to_string(),
-                has_commits,
-                dirty,
-            },
-        )
-        .map_err(|e| e.to_string())?;
+        let submitted = self
+            .input(
+                project,
+                id,
+                Input::Submit {
+                    summary: summary.to_string(),
+                    has_commits,
+                    dirty,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        // Either side may answer now, so its one message comes as a prompt. The
+        // returned ticket, not a fresh read: a fast failure is told only once.
+        if submitted.sub_status.as_deref() == Some(SUB_CHECKING_AND_REVIEWING) {
+            return Ok(SUBMIT_BOTH_TEXT.into());
+        }
 
         // Wait for the checks worker (if any) to report back, but not forever:
         // the checks have their own timeout, plus slack for the merge-free tail.
@@ -1495,9 +1506,9 @@ impl TicketTools for TicketEngine {
 
     fn plan_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
         use super::plan::{
-            plan_add_step, plan_add_subtask, plan_remove_step, plan_save_design, plan_save_mock,
-            plan_save_steps, plan_ticket_edit, plan_update_step, StepInput, StepPatch, TicketText,
-            Unread,
+            plan_add_step, plan_add_subtask, plan_pick_model, plan_remove_step, plan_save_design,
+            plan_save_mock, plan_save_steps, plan_ticket_edit, plan_update_step, StepInput,
+            StepPatch, TicketText, Unread,
         };
         // The ticket always comes from the store: any id in `args` is ignored.
         let (project, id) = match self.with_db(|db| db.plan_by_agent(agent_id)) {
@@ -1540,8 +1551,20 @@ impl TicketTools for TicketEngine {
                 }
                 if !kids.is_empty() {
                     out.push_str("\nSub-tasks:\n");
-                    for k in kids {
+                    for k in &kids {
                         out.push_str(&format!("- {} {}\n", k.label(), k.title));
+                    }
+                }
+                if let Some(p) = &t.model_pick {
+                    out.push_str(&format!("\nModel pick: {}\n", pick_line(p)));
+                }
+                for k in &kids {
+                    if let Some(p) = &k.model_pick {
+                        out.push_str(&format!(
+                            "\nModel pick for {}: {}\n",
+                            k.label(),
+                            pick_line(p)
+                        ));
                     }
                 }
                 if !t.design.is_empty() {
@@ -1664,9 +1687,42 @@ impl TicketTools for TicketEngine {
                             format!("steps must be a list of {{title, files, change, check}}: {e}")
                         })?;
                 let n = steps.len();
-                plan_save_steps(self, &project, id, steps)
-                    .map(|ev| format!("Saved {n} plan steps for T-{id}.{}", undo(ev)))
-                    .map_err(|e| e.to_string())
+                let subs: Vec<u32> = steps.iter().filter_map(|s| s.sub).collect();
+                let ev = plan_save_steps(self, &project, id, steps).map_err(|e| e.to_string())?;
+                let remind = self.pick_reminder(&project, id, &subs);
+                Ok(format!(
+                    "Saved {n} plan steps for T-{id}.{}{remind}",
+                    undo(ev)
+                ))
+            }
+            "plan_pick_model" => {
+                let tier = match s("tier").as_deref() {
+                    Some("base") => ModelTier::Base,
+                    Some("stronger") => ModelTier::Stronger,
+                    _ => return Err("plan_pick_model needs tier: base or stronger".into()),
+                };
+                let sub = match args.get("sub").filter(|v| !v.is_null()) {
+                    Some(v) => {
+                        Some(v.as_u64().ok_or("plan_pick_model needs sub as a number")? as u32)
+                    }
+                    None => None,
+                };
+                let reason = s("reason").unwrap_or_default();
+                let saved = plan_pick_model(self, &project, id, tier, &reason, sub)
+                    .map_err(|e| e.to_string())?;
+                if !saved {
+                    return Ok("The owner picked this ticket's model; it stays.".into());
+                }
+                let target = sub.unwrap_or(id);
+                let label = self
+                    .with_db(|db| db.ticket(&project, target))
+                    .map_err(|e| e.to_string())?
+                    .map_or_else(|| format!("T-{target}"), |t| t.label());
+                let model = match tier {
+                    ModelTier::Base => "base",
+                    ModelTier::Stronger => "stronger",
+                };
+                Ok(format!("Saved: {label} starts on the {model} model."))
             }
             "plan_add_step" => {
                 let after = args
@@ -1811,6 +1867,37 @@ impl TicketTools for TicketEngine {
         }
     }
 
+    fn chats_message_ticket_agents(&self, project: &str) -> bool {
+        self.with_db(|db| config::load(db, project))
+            .is_ok_and(|c| c.chats_message_ticket_agents)
+    }
+
+    fn agent_of_ticket(&self, project: &str, ticket: &str) -> Option<Result<String, String>> {
+        let ticket = ticket.trim();
+        if !(ticket.starts_with("T-") || ticket.starts_with("t-")) {
+            return None;
+        }
+        let r = parse_ref(Some(&Value::from(ticket))).ok()?;
+        Some(self.resolve_ref(project, r).and_then(|id| {
+            let found = self
+                .with_db(|db| db.ticket(project, id))
+                .map_err(|e| e.to_string())?;
+            if found.is_none() {
+                return Err(format!("There is no T-{id} on this board."));
+            }
+            match self
+                .with_db(|db| db.active_run(project, id))
+                .map_err(|e| e.to_string())?
+            {
+                Some(run) => Ok(run.agent_id),
+                None => Err(format!(
+                    "{} has no running agent, so nothing was sent. Tell the user.",
+                    self.label_of(project, id)
+                )),
+            }
+        }))
+    }
+
     fn is_merger_agent(&self, agent_id: &str) -> bool {
         matches!(self.with_db(|db| db.merge_of_agent(agent_id)), Ok(Some(_)))
     }
@@ -1912,6 +1999,51 @@ impl TicketEngine {
             .map_err(|e| e.to_string())?
             .map(|t| t.plan.len() as u32)
             .ok_or_else(|| format!("T-{id} no longer exists."))
+    }
+
+    /// What `plan_save_steps` adds while a model pick the board asks for is
+    /// missing. Empty when there is nothing to remind of.
+    fn pick_reminder(&self, project: &str, id: u32, subs: &[u32]) -> String {
+        let missing = self.with_db(|db| {
+            let cfg = config::load(db, project)?;
+            if !(cfg.advisor_enabled && cfg.advisor_planner_picks) {
+                return Ok(Vec::new());
+            }
+            let epic = db
+                .ticket(project, id)?
+                .is_some_and(|t| t.kind == TicketKind::Epic);
+            let mut targets = if epic { subs.to_vec() } else { vec![id] };
+            targets.sort_unstable();
+            targets.dedup();
+            let mut missing = Vec::new();
+            for target in targets {
+                if let Some(t) = db.ticket(project, target)? {
+                    if t.model_pick.is_none() {
+                        missing.push(t.label());
+                    }
+                }
+            }
+            anyhow::Ok(missing)
+        });
+        match missing {
+            Ok(m) if !m.is_empty() => format!(
+                " No model picked yet for {}: call plan_pick_model{}.",
+                m.join(", "),
+                if subs.is_empty() { "" } else { " with sub" }
+            ),
+            _ => String::new(),
+        }
+    }
+}
+
+fn pick_line(p: &ModelPick) -> String {
+    let tier = match p.tier {
+        ModelTier::Base => "base",
+        ModelTier::Stronger => "stronger",
+    };
+    match p.by {
+        PickedBy::Owner => format!("{tier} (the owner's pick; it stays)"),
+        PickedBy::Planner => format!("{tier}: {}", p.reason),
     }
 }
 

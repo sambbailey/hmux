@@ -1,6 +1,6 @@
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { PlanChangeDto, PlanStepDto, TicketDto } from '../api.service';
+import { HmuxApi, PlanChangeDto, PlanStepDto, TicketDto } from '../api.service';
 import { PlanStepsComponent } from './plan-steps.component';
 
 const step = (n: number, over: Partial<PlanStepDto> = {}): PlanStepDto => ({
@@ -9,7 +9,7 @@ const step = (n: number, over: Partial<PlanStepDto> = {}): PlanStepDto => ({
 
 @Component({
   imports: [PlanStepsComponent],
-  template: `<hmx-plan-steps [steps]="steps()" [subtasks]="subs()" [change]="change()" [mode]="mode()" (approveChange)="approved = approved + 1" (reply)="replied = replied + 1" />`,
+  template: `<hmx-plan-steps [workspaceId]="'w1'" [steps]="steps()" [subtasks]="subs()" [change]="change()" [mode]="mode()" (approveChange)="approved = approved + 1" (reply)="replied = replied + 1" />`,
 })
 class Host {
   steps = signal<PlanStepDto[]>([]);
@@ -28,6 +28,8 @@ function setup(init: (h: Host) => void) {
 }
 
 describe('PlanStepsComponent', () => {
+  beforeEach(() => TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: {} }] }));
+
   it('groups_steps_by_subtask', () => {
     const { el } = setup((h) => {
       h.subs.set([{ id: 85, title: 'Runner' }, { id: 86, title: 'Palette' }] as TicketDto[]);
@@ -93,5 +95,22 @@ describe('PlanStepsComponent', () => {
     }
     expect(t).not.toContain('files:');
     expect(el.querySelectorAll('.hmx-plan-diff .del').length).toBe(3);
+  });
+
+  it('puts each sub-task\u2019s model line under its heading, only while reviewing', () => {
+    const modelPick = (reason: string) => ({ tier: 'base', by: 'planner', reason, base: 'claude-sonnet-5-5', stronger: 'claude-opus-5-5' });
+    const init = (h: Host) => {
+      h.steps.set([step(1, { sub: 71 }), step(2, { sub: 72 })]);
+      h.subs.set([
+        { id: 71, title: 'One', modelPick: modelPick('First.') },
+        { id: 72, title: 'Two', modelPick: modelPick('Second.') },
+      ] as unknown as TicketDto[]);
+    };
+    const { f, el } = setup(init);
+    const order = [...el.querySelectorAll('.hmx-plan-sub, hmx-model-pick, ol')].map((n) => (n.tagName === 'HMX-MODEL-PICK' ? n.querySelector('.why')!.textContent!.trim() : n.tagName));
+    expect(order).toEqual(['DIV', 'First.', 'OL', 'DIV', 'Second.', 'OL']);
+    f.componentInstance.mode.set('building');
+    f.detectChanges();
+    expect(el.querySelector('hmx-model-pick')).toBeNull();
   });
 });

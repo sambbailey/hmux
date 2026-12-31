@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use super::db::Db;
 use super::prompt;
-use super::TicketState;
+use super::{ModelPick, ModelTier, PickedBy, TicketKind, TicketState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,6 +118,10 @@ pub struct BoardConfig {
     pub advisor_escalate_after_check_failures: u32,
     /// Escalate when the agent asks the owner a question (`ticket_ask`).
     pub advisor_escalate_on_ask: bool,
+    /// The planner picks the base or escalation model for each ticket.
+    pub advisor_planner_picks: bool,
+    /// Escalate when the reviewer sends a ticket back.
+    pub advisor_escalate_on_send_back: bool,
     pub permission_mode: PermissionMode,
     pub blocked_after_secs: u64,
     pub allow_subagents: bool,
@@ -131,6 +135,8 @@ pub struct BoardConfig {
     pub ask_timeout_secs: u64,
     /// Seconds a chat tab's asking board tool waits for the owner's Allow.
     pub confirm_timeout_secs: u64,
+    /// A chat may message a ticket's building agent without an @. Read live.
+    pub chats_message_ticket_agents: bool,
     pub branch_template: String,
     /// `None` = existing agent-folder root, resolved at use.
     pub worktree_root: Option<PathBuf>,
@@ -245,7 +251,9 @@ impl Default for BoardConfig {
             advisor_base_model: DEFAULT_ADVISOR_BASE_MODEL.to_string(),
             advisor_model: DEFAULT_ADVISOR_MODEL.to_string(),
             advisor_escalate_after_check_failures: 2,
-            advisor_escalate_on_ask: true,
+            advisor_escalate_on_ask: false,
+            advisor_planner_picks: true,
+            advisor_escalate_on_send_back: true,
             // Bypass lets an agent run any command as the owner, so the owner
             // has to choose it; it is never the default.
             permission_mode: PermissionMode::AcceptEdits,
@@ -258,6 +266,7 @@ impl Default for BoardConfig {
             agents_decide_up_to: 6,
             ask_timeout_secs: 600,
             confirm_timeout_secs: 600,
+            chats_message_ticket_agents: false,
             branch_template: "hmux/t-{{id}}-{{slug}}".to_string(),
             worktree_root: None,
             merge_style: MergeStyle::NoFf,
@@ -323,7 +332,47 @@ impl Default for BoardConfig {
     }
 }
 
+/// The model a ticket's agent is started on, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartModel {
+    /// `None` = hmux's Claude-tab default.
+    pub model: Option<String>,
+    /// `None` when the settings alone decided.
+    pub tier: Option<ModelTier>,
+    /// `planner`, `owner`, `default` (no pick) or `settings`.
+    pub by: &'static str,
+    pub reason: String,
+}
+
 impl BoardConfig {
+    /// What a ticket starts on, on a config whose `model` a run has already
+    /// cleared for the advisor. An epic's lead keeps the board's own setting.
+    pub fn start_model(&self, kind: TicketKind, pick: Option<&ModelPick>) -> StartModel {
+        let settings =
+            !(self.advisor_enabled && self.advisor_planner_picks) || kind == TicketKind::Epic;
+        let (tier, by, reason) = match pick {
+            _ if settings => (None, "settings", String::new()),
+            None => (Some(ModelTier::Base), "default", String::new()),
+            Some(p) => {
+                let by = match p.by {
+                    PickedBy::Planner => "planner",
+                    PickedBy::Owner => "owner",
+                };
+                (Some(p.tier), by, p.reason.clone())
+            }
+        };
+        let model = match tier {
+            Some(ModelTier::Stronger) => Some(self.advisor_model.clone()),
+            _ => self.agent_model(),
+        };
+        StartModel {
+            model,
+            tier,
+            by,
+            reason,
+        }
+    }
+
     /// The model a ticket's agent starts on: `model`, or in advisor mode
     /// `advisor_base_model` when none is set. (A run clears `model` when the
     /// advisor is on, so there it is the model the run escalated to.)
@@ -955,6 +1004,27 @@ mod tests {
     }
 
     #[test]
+    fn advisor_trigger_defaults() {
+        let c = BoardConfig::default();
+        assert!(c.advisor_planner_picks);
+        assert!(c.advisor_escalate_on_send_back);
+        assert!(!c.advisor_escalate_on_ask);
+    }
+
+    #[test]
+    fn a_board_that_set_escalate_on_ask_keeps_it() {
+        let mut db = Db::open_in_memory().unwrap();
+        save_override(
+            &mut db,
+            Some("A"),
+            &json!({"advisor_escalate_on_ask": true}),
+        )
+        .unwrap();
+        assert!(load(&db, "A").unwrap().advisor_escalate_on_ask);
+        assert!(!load(&db, "B").unwrap().advisor_escalate_on_ask);
+    }
+
+    #[test]
     fn advisor_switch_persists_and_resets() {
         let mut db = Db::open_in_memory().unwrap();
         assert!(!load(&db, "A").unwrap().advisor_enabled);
@@ -1024,6 +1094,20 @@ mod tests {
         }
         let errs = validate(&at(11)).unwrap_err();
         assert_eq!(errs[0].0, "agents_decide_up_to");
+    }
+
+    #[test]
+    fn chats_message_ticket_agents_is_off_and_a_project_overrides_it() {
+        let on = |g: Option<bool>, p: Option<bool>| {
+            let v = |b| json!({"chats_message_ticket_agents": b});
+            effective(g.map(v).as_ref(), p.map(v).as_ref())
+                .unwrap()
+                .chats_message_ticket_agents
+        };
+        assert!(!on(None, None));
+        assert!(on(Some(true), None));
+        assert!(!on(Some(true), Some(false)));
+        assert!(on(Some(false), Some(true)));
     }
 
     #[test]

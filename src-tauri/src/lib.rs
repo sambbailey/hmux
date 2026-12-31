@@ -516,6 +516,7 @@ pub fn run() {
             ticket_cmds::ticket_update,
             ticket_cmds::ticket_plan_open,
             ticket_cmds::ticket_plan_undo,
+            ticket_cmds::ticket_pick_model,
             ticket_cmds::ticket_plan_approve,
             ticket_cmds::ticket_ready,
             ticket_cmds::ticket_park,

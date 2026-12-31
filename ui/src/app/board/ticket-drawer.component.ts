@@ -3,7 +3,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRe
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto, AskOptionDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
-import { labelFor, ticketDot, ticketLabel } from './ticket-card.component';
+import { labelFor, reviewAndChecks, ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
@@ -11,6 +11,7 @@ import { MergeResultComponent } from './merge-result.component';
 import { ProofSectionComponent } from './proof-section.component';
 import { CopyReportComponent } from './copy-report.component';
 import { PlanStepsComponent } from './plan-steps.component';
+import { ModelPickComponent, modelName } from './model-pick.component';
 import { NeedsYouComponent } from './needs-you.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { WorkspaceStore } from '../workspace-store';
@@ -22,7 +23,7 @@ export function errText(e: unknown): string {
 
 /** Checks, a review or a merge are in flight; the backend refuses reset/delete until they end. */
 export function isBusy(t: TicketDto): boolean {
-  return t.subStatus === 'running checks' || t.subStatus === 'merging' || t.subStatus === 'reviewing' || t.subStatus === 'resolving conflict';
+  return t.subStatus === 'running checks' || t.subStatus === 'checking and reviewing' || t.subStatus === 'merging' || t.subStatus === 'reviewing' || t.subStatus === 'resolving conflict';
 }
 
 function str(payload: unknown, key: string): string {
@@ -86,6 +87,12 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'caught_up': return { label: `Merged ${str(p, 'base') || 'base'} in`, detail: '' };
     case 'advisor_escalated': return { label: `Escalated to ${str(p, 'to')}`, detail: `${str(p, 'reason')} (was ${str(p, 'from')})` };
     case 'advisor_escalation_failed': return { label: `Escalation to ${str(p, 'to')} failed`, detail: `${str(p, 'error')} (${str(p, 'reason')}); tries again at the next trigger` };
+    case 'model_started': {
+      const by = str(p, 'by');
+      const detail = by === 'planner' ? `Picked by the planner: ${str(p, 'reason')}` : by === 'owner' ? 'Picked by you' : by === 'default' ? 'Base model: no pick in the plan' : "From the board's settings";
+      return { label: `Started on ${str(p, 'model') ? modelName(str(p, 'model')) : 'the default model'}`, detail };
+    }
+    case 'model_picked': return { label: `Model picked: ${str(p, 'tier')}`, detail: str(p, 'reason') || 'Picked by you' };
     case 'nudge': return { label: 'Nudged', detail: '' };
     case 'error': return { label: 'Error', detail: str(p, 'error') };
     default: return { label: e.kind.replace(/_/g, ' '), detail: '' };
@@ -196,7 +203,7 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [NeedsYouComponent, CopyReportComponent, MergeResultComponent, ProofSectionComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ConfirmDialogComponent],
+  imports: [NeedsYouComponent, CopyReportComponent, MergeResultComponent, ProofSectionComponent, TicketBarComponent, TicketCommitsComponent, PlanStepsComponent, ModelPickComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': '"page"' },
   template: `
@@ -275,6 +282,12 @@ export function stateLabel(state: string): string {
         <section class="plan-sec">
           <h3 class="sec-title">Plan</h3>
           <hmx-plan-steps mode="building" [steps]="livePlan()" [subtasks]="subtasks()" [change]="changeOpen() ? ticket().planChange : null" (approveChange)="approveChange()" (reply)="focusAnswer()" />
+        </section>
+      }
+      @if (ticket().state === 'backlog' && ticket().modelPick && plan().length) {
+        <section>
+          <h3 class="sec-title">Starts on</h3>
+          <hmx-model-pick [workspaceId]="workspaceId()" [ticket]="ticket()" />
         </section>
       }
       @if (waitingFor(); as w) {
@@ -495,7 +508,9 @@ export class TicketDrawerComponent {
   });
   protected readonly label = computed(() => {
     const t = this.ticket();
-    if (t.checks && t.state !== 'blocked') return `${checksLabel(t.checks)} · ${formatElapsed(this.now() - t.checks.sinceMs)}`;
+    if (t.checks && t.state !== 'blocked') return `${reviewAndChecks(t) ?? checksLabel(t.checks)} · ${formatElapsed(this.now() - t.checks.sinceMs)}`;
+    const both = reviewAndChecks(t);
+    if (both) return both;
     if (t.checksQueued) return 'Waiting to run checks';
     // A merge blocked by the main checkout says so instead of just "In review".
     return t.state === 'review' && t.subStatus === 'waiting for main checkout' ? 'Waiting for main checkout' : stateLabel(t.state);

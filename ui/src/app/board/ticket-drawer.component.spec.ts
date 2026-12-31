@@ -264,7 +264,7 @@ describe('TicketDrawerComponent', () => {
   });
 
   it('no delete while checks or a merge are in flight', async () => {
-    for (const subStatus of ['running checks', 'merging']) {
+    for (const subStatus of ['running checks', 'checking and reviewing', 'merging']) {
       TestBed.resetTestingModule();
       const { el } = await setup(ticket({ subStatus }));
       expect(btn(el, 'Delete')).toBeNull();
@@ -630,6 +630,12 @@ describe('TicketDrawerComponent checks queue', () => {
     }
   });
 
+  it('gives both states while it is checked and reviewed', async () => {
+    const checks = { state: 'running' as const, sinceMs: Date.now() - 130_000 };
+    const { el } = await setup(ticket({ state: 'review', subStatus: 'checking and reviewing', checks }));
+    expect(el.querySelector('hmx-ticket-bar .st')!.textContent).toContain('Reviewing · checks running · 2:10');
+  });
+
   it('says it waits to run checks', async () => {
     const { el } = await setup(ticket({ subStatus: 'running checks', checksQueued: true }));
     expect(el.querySelector('hmx-ticket-bar')!.textContent).toContain('Waiting to run checks');
@@ -672,5 +678,34 @@ describe('eventLine for Proof', () => {
     f.detectChanges();
     expect(el.querySelector('hmx-confirm-dialog')).not.toBeNull();
     expect(el.querySelector('.page hmx-confirm-dialog')).toBeNull();
+  });
+});
+
+describe('TicketDrawerComponent model pick', () => {
+  const modelPick = { tier: 'stronger', by: 'planner', reason: 'Restarts.', base: 'claude-sonnet-5-5', stronger: 'claude-opus-5-5' } as const;
+  const plan = [{ n: 1, title: 'a', files: [], newFiles: [], change: '', check: '', sub: null, status: 'todo' as const, note: '' }];
+  const startsOn = (el: HTMLElement) => [...el.querySelectorAll('section')].find((s) => s.querySelector('h3')?.textContent === 'Starts on');
+  afterEach(() => document.body.replaceChildren());
+
+  it('shows Starts on for a planned ticket that has not started', async () => {
+    const { el } = await setup(ticket({ state: 'backlog', plan, modelPick }));
+    expect(startsOn(el)?.textContent).toContain('Restarts.');
+  });
+
+  it('has no Starts on once started', async () => {
+    const { el } = await setup(ticket({ state: 'in_progress', plan, modelPick: null }));
+    expect(startsOn(el)).toBeUndefined();
+  });
+
+  it('says in the history which model it started on and why', () => {
+    const line = (kind: string, payload: unknown) => eventLine(ev(1, kind, payload));
+    const started = (by: string, reason = '', model: string | null = 'claude-x-1') => line('model_started', { model, tier: 'base', by, reason });
+    expect(started('planner', 'Small.')).toEqual({ label: 'Started on claude-x-1', detail: 'Picked by the planner: Small.' });
+    expect(started('owner').detail).toBe('Picked by you');
+    expect(started('default').detail).toBe('Base model: no pick in the plan');
+    expect(started('settings').detail).toBe("From the board's settings");
+    expect(started('settings', '', null).label).toBe('Started on the default model');
+    expect(line('model_picked', { tier: 'stronger', by: 'planner', reason: 'Restarts.' })).toEqual({ label: 'Model picked: stronger', detail: 'Restarts.' });
+    expect(line('model_picked', { tier: 'base', by: 'owner', reason: '' })).toEqual({ label: 'Model picked: base', detail: 'Picked by you' });
   });
 });

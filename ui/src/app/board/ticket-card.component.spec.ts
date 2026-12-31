@@ -298,6 +298,38 @@ describe('TicketCardComponent checks queue', () => {
     const el = render({ subStatus: 'running checks', checksQueued: true, progress: 'writing tests' });
     expect(el.querySelector('.line')?.textContent).toBe('Waiting to run checks');
   });
+
+  describe('in Review, beside the reviewer', () => {
+    const card = (over: Partial<TicketDto>) => {
+      TestBed.resetTestingModule();
+      const el = render({ state: 'review', subStatus: 'checking and reviewing', ...over });
+      return { read: read(el), who: el.querySelector('.who')?.textContent, title: el.querySelector('.line')?.getAttribute('title') ?? '' };
+    };
+
+    it('gives both states on one line', () => {
+      expect(card({ checks: at('running') })).toMatchObject({ read: ['Reviewing · checks running', '1:05', 'checks'], who: 'Reviewer' });
+      const waiting = card({ checks: at('waiting', 'T-54') });
+      expect(waiting.read).toEqual(['Reviewing · checks waiting', '1:05', 'limited']);
+      expect(waiting.title).toContain('Waiting to run checks · after T-54');
+      expect(card({ checks: at('running'), reviewQueuePosition: 2 })).toMatchObject({ read: ['In review queue #2 · checks running', '1:05', 'checks'], who: 'Claude' });
+    });
+
+    it('says the review passed while the checks go on', () => {
+      expect(card({ subStatus: 'running checks', checks: at('running') })).toMatchObject({ read: ['Review passed · checks running', '1:05', 'checks'], who: 'Claude' });
+      expect(card({ subStatus: 'running checks', checks: at('waiting') }).read[0]).toBe('Review passed · checks waiting');
+    });
+
+    it('keeps the round in the tooltip', () => {
+      const el = card({ checks: at('running'), reviewRound: 1, reviewMaxRounds: 3 });
+      expect(el.read[0]).toBe('Reviewing · checks running');
+      expect(el.title).toContain('round 2/4');
+    });
+
+    it('leaves a merge and a blocked ticket as they were', () => {
+      expect(card({ subStatus: 'merging', checks: at('running') }).read[0]).toBe('Running checks');
+      expect(card({ state: 'blocked', checks: at('running') }).read[0]).toBe('Needs you');
+    });
+  });
 });
 
 describe('TicketCardComponent with Proof', () => {
@@ -337,7 +369,7 @@ describe('TicketCardComponent while hmux plans it', () => {
   const line = (el: HTMLElement) => el.querySelector('.line')?.textContent ?? '';
 
   it('says where planning stands in place of Draft', () => {
-    for (const [phase, words] of [['queued', 'Waiting to be planned'], ['planning', 'Planning'], ['ready', 'Plan ready']] as const) {
+    for (const [phase, words] of [['queued', 'Waiting to be planned'], ['planning', 'Planning']] as const) {
       const el = card(phase);
       expect(line(el)).toBe(`${words} · From chat`);
       expect(el.textContent).not.toMatch(/draft/i);
@@ -370,7 +402,29 @@ describe('TicketCardComponent while hmux plans it', () => {
 
   it('shows a finished plan even with its planner still open', () => {
     const el = card('ready', {}, true);
-    expect(line(el)).toBe('Plan ready · From chat');
+    expect(line(el)).toBe('Needs your approval');
     expect(el.classList.contains('planning')).toBe(false);
+  });
+
+  it('turns amber when a plan needs approval', () => {
+    const el = card('ready');
+    expect(line(el)).toBe('Needs your approval');
+    expect(el.querySelector('.line')?.getAttribute('data-kind')).toBe('needs');
+    expect(el.classList.contains('blocked')).toBe(true);
+    expect(ticketDot({ state: 'backlog', autoPlan: 'ready' })).toBe('needs_you');
+  });
+
+  it('names the ticket an unplanned one waits for, once', () => {
+    expect(line(card('queued', { startsAfter: 3, waiting: true }))).toBe('Waiting for T-3 · From chat');
+    TestBed.resetTestingModule();
+    expect(line(card('queued', { startsAfter: 3, waiting: false }))).toBe('Waiting to be planned · From chat');
+  });
+
+  it('names a waited-for sub-task by its epic label while unplanned', () => {
+    const f = TestBed.createComponent(TicketCardComponent);
+    f.componentRef.setInput('ticket', { id: 3, title: 'x', state: 'backlog', autoPlan: 'queued', startsAfter: 2, waiting: true, retries: 0 } as TicketDto);
+    f.componentRef.setInput('waitsFor', { id: 2, parentId: 1, subtaskIndex: 1 } as TicketDto);
+    f.detectChanges();
+    expect(line(f.nativeElement as HTMLElement)).toBe('Waiting for T-1.1');
   });
 });

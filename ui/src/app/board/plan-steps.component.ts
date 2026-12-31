@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 import { PlanChangeDto, PlanStepDto, TicketDto } from '../api.service';
+import { ModelPickComponent } from './model-pick.component';
 import { ticketLabel } from './ticket-card.component';
 
 interface Group {
@@ -16,6 +17,7 @@ interface Group {
 @Component({
   selector: 'hmx-plan-steps',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [ModelPickComponent],
   template: `
     @if (mode() === 'building') {
       <div class="hmx-plan-progress">
@@ -27,6 +29,9 @@ interface Group {
     @for (g of groups(); track $index) {
       @if (g.sub !== null) {
         <div class="hmx-plan-sub">{{ g.title }}</div>
+        @if (mode() === 'review' && workspaceId(); as ws) {
+          @if (subtaskOf(g.sub); as sub) { <hmx-model-pick [workspaceId]="ws" [ticket]="sub" /> }
+        }
       }
       <ol class="hmx-plan-steps">
         @for (s of g.steps; track s.n) {
@@ -71,6 +76,8 @@ interface Group {
   host: { class: 'hmx-plan' },
 })
 export class PlanStepsComponent {
+  /** Given where the sub-tasks' models can be picked (`review`). */
+  readonly workspaceId = input<string | null>(null);
   readonly steps = input.required<PlanStepDto[]>();
   readonly subtasks = input<TicketDto[]>([]);
   readonly change = input<PlanChangeDto | null>(null);
@@ -113,6 +120,10 @@ export class PlanStepsComponent {
       { label: 'files', before: old.files.map((f) => this.fileLabel(old, f)).join(', '), after: c.after.files.map((f) => this.fileLabel(c.after, f)).join(', ') },
     ];
     return rows.filter((r) => r.before !== r.after);
+  }
+
+  protected subtaskOf(id: number): TicketDto | null {
+    return this.subtasks().find((x) => x.id === id) ?? null;
   }
 
   private subTitle(id: number | null): string {

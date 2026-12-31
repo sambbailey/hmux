@@ -70,6 +70,8 @@ pub const SUB_PROVING: &str = "proving";
 
 /// A reviewer agent is reviewing the ticket in Review.
 pub const SUB_REVIEWING: &str = "reviewing";
+/// The checks and the reviewer are both at work on a submitted ticket.
+pub const SUB_CHECKING_AND_REVIEWING: &str = "checking and reviewing";
 /// A sub-task passed review (or was approved) and waits for the lead's merge.
 pub const SUB_READY: &str = "ready to merge";
 /// A sub-task's merge into the epic branch conflicts; the lead resolves it.
@@ -154,6 +156,11 @@ pub enum Input {
         reason: String,
     },
     ChecksPassed,
+    /// `ChecksPassed` for an epic whose sub-tasks are not all Done (the engine
+    /// rewrites it into this): it must not merge.
+    ChecksPassedHeld {
+        open_children: usize,
+    },
     ChecksFailed {
         output_tail: String,
     },
@@ -293,7 +300,7 @@ impl Input {
             Input::Answered { .. } => "answered",
             Input::Submit { .. } => "submit",
             Input::NothingToDo { .. } => "nothing_to_do",
-            Input::ChecksPassed => "checks_passed",
+            Input::ChecksPassed | Input::ChecksPassedHeld { .. } => "checks_passed",
             Input::ChecksFailed { .. } => "checks_failed",
             Input::Approve => "approve",
             Input::MergeRestart => "merge_restart",
@@ -333,6 +340,8 @@ pub enum Effect {
     /// (BoardConfig template field name, extra: notes / output)
     Prompt(String, Option<String>),
     RunChecks,
+    /// Cancel the ticket's checks, waiting or running (no-op without any).
+    StopChecks,
     Merge,
     /// Start the read-only reviewer tab for the ticket in Review.
     StartReviewer,
@@ -452,8 +461,35 @@ fn not_allowed(t: &Ticket, input: &Input) -> MachineError {
 pub(super) fn busy(t: &Ticket) -> bool {
     matches!(
         t.sub_status.as_deref(),
-        Some(SUB_RUNNING_CHECKS) | Some(SUB_MERGING) | Some(SUB_REVIEWING) | Some(SUB_RESOLVING)
+        Some(SUB_RUNNING_CHECKS)
+            | Some(SUB_CHECKING_AND_REVIEWING)
+            | Some(SUB_MERGING)
+            | Some(SUB_REVIEWING)
+            | Some(SUB_RESOLVING)
     )
+}
+
+/// A reviewer is wanted for this ticket.
+pub(super) fn under_review(t: &Ticket) -> bool {
+    t.state == TicketState::Review
+        && matches!(
+            t.sub_status.as_deref(),
+            Some(SUB_REVIEWING | SUB_CHECKING_AND_REVIEWING)
+        )
+}
+
+/// The checks of a submit are waiting or running.
+pub(super) fn checks_pending(t: &Ticket) -> bool {
+    matches!(
+        t.sub_status.as_deref(),
+        Some(SUB_RUNNING_CHECKS | SUB_CHECKING_AND_REVIEWING)
+    )
+}
+
+/// Whether the ticket counts against `max_concurrent`: it keeps its slot until
+/// its checks end, so a failed check goes straight back to the agent.
+pub(super) fn holds_slot(t: &Ticket) -> bool {
+    t.kind == TicketKind::Task && (t.state == TicketState::InProgress || checks_pending(t))
 }
 
 /// Sent back, and waiting for a free slot.
@@ -515,6 +551,65 @@ impl Step {
         } else if proves(cfg, t) {
             self.prove();
         }
+    }
+
+    /// Check a submitted commit. With the reviewer on, it looks at the same
+    /// time.
+    fn start_checks(&mut self, cfg: &BoardConfig) {
+        if cfg.reviewer_enabled {
+            self.go(TicketState::Review);
+            self.sub_status = Some(SUB_CHECKING_AND_REVIEWING.into());
+            self.effects.push(Effect::RunChecks);
+            self.effects.push(Effect::StartReviewer);
+        } else {
+            self.sub_status = Some(SUB_RUNNING_CHECKS.into());
+            self.effects.push(Effect::RunChecks);
+        }
+    }
+
+    /// The checks and the review have both passed.
+    fn passed(&mut self, t: &Ticket, cfg: &BoardConfig) {
+        if t.parent_id.is_some() {
+            // A sub-task never merges itself: the lead merges it.
+            self.effects.push(Effect::StopReviewer);
+            self.ready_for_lead(t);
+        } else if proves(cfg, t) {
+            self.effects.push(Effect::StopReviewer);
+            self.prove();
+        } else if cfg.reviewer_auto_merge {
+            self.sub_status = Some(SUB_MERGING.into());
+            self.effects.push(Effect::StopReviewer);
+            self.effects.push(Effect::Merge);
+        } else {
+            self.review_for_owner(cfg);
+        }
+    }
+
+    /// The checks of a submit passed; `open_children` holds an epic back.
+    fn checks_passed(&mut self, t: &Ticket, cfg: &BoardConfig, open_children: usize) -> bool {
+        match (t.state, t.sub_status.as_deref()) {
+            (TicketState::InProgress, Some(SUB_RUNNING_CHECKS)) => {
+                self.event("checks_passed", json!({}));
+                self.enter_review(cfg, t);
+            }
+            (TicketState::Review, Some(SUB_CHECKING_AND_REVIEWING)) => {
+                self.event("checks_passed", json!({}));
+                self.sub_status = Some(SUB_REVIEWING.into());
+            }
+            (TicketState::Review, Some(SUB_RUNNING_CHECKS)) if open_children > 0 => {
+                self.event(
+                    "checks_passed",
+                    json!({"held_open_children": open_children}),
+                );
+                self.review_for_owner(cfg);
+            }
+            (TicketState::Review, Some(SUB_RUNNING_CHECKS)) => {
+                self.event("checks_passed", json!({}));
+                self.passed(t, cfg);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Wait in Review while hmux proves the ticket.
@@ -715,7 +810,10 @@ pub(super) fn step_on(
             s.base_conflicts.clear();
         }
         // Its verdict, not its arrival, is what the owner hears about.
-        let reviewing = matches!(s.sub_status.as_deref(), Some(SUB_REVIEWING | SUB_PROVING));
+        let reviewing = matches!(
+            s.sub_status.as_deref(),
+            Some(SUB_REVIEWING | SUB_CHECKING_AND_REVIEWING | SUB_PROVING)
+        );
         if cfg.notify_on.contains(&s.to) && !reviewing && !asks_lead && !quiet {
             s.effects.push(Effect::Notify(s.to));
         }
@@ -1037,9 +1135,12 @@ fn apply(
                 s.enter_review(cfg, t);
                 Ok("submitted")
             } else {
-                s.sub_status = Some(SUB_RUNNING_CHECKS.into());
-                s.effects.push(Effect::RunChecks);
-                Ok("")
+                s.start_checks(cfg);
+                Ok(if cfg.reviewer_enabled {
+                    "submitted"
+                } else {
+                    ""
+                })
             }
         }
         Input::NothingToDo { reason } => {
@@ -1056,13 +1157,15 @@ fn apply(
             s.run_delta.ended = Some("nothing_to_do".into());
             Ok("nothing to do")
         }
-        Input::ChecksPassed => {
-            if !in_progress || t.sub_status.as_deref() != Some(SUB_RUNNING_CHECKS) {
-                return Ok("");
-            }
-            s.event("checks_passed", json!({}));
-            s.enter_review(cfg, t);
-            Ok("checks passed")
+        Input::ChecksPassed => Ok(match s.checks_passed(t, cfg, 0) {
+            true => "checks passed",
+            false => "",
+        }),
+        Input::ChecksPassedHeld { open_children } => {
+            Ok(match s.checks_passed(t, cfg, *open_children) {
+                true => "checks passed",
+                false => "",
+            })
         }
         Input::ChecksFailed { output_tail } => {
             if in_review && t.sub_status.as_deref() == Some(SUB_MERGING) {
@@ -1071,8 +1174,16 @@ fn apply(
                 s.send_back_to_agent(full, "checks_failed_prompt", output_tail);
                 return Ok("pre-merge checks failed");
             }
-            if !in_progress || t.sub_status.as_deref() != Some(SUB_RUNNING_CHECKS) {
+            if !(in_progress || in_review) || !checks_pending(t) {
                 return Ok("");
+            }
+            if in_review {
+                // The code has to change, so the rest of a review is wasted.
+                if under_review(t) {
+                    s.effects.push(Effect::StopReviewer);
+                }
+                s.go(TicketState::InProgress);
+                s.run_delta.nudges = Some(0);
             }
             let failures = run.map_or(0, |r| r.check_failures) + 1;
             s.run_delta.check_failures = Some(failures);
@@ -1087,7 +1198,7 @@ fn apply(
                     s.escalate(cfg, &format!("checks failed {failures} times"));
                 }
                 s.prompt("checks_failed_prompt", Some(output_tail));
-                Ok("")
+                Ok("checks failed")
             } else if s.recover(
                 run,
                 cfg,
@@ -1098,7 +1209,7 @@ fn apply(
                 s.run_delta.check_failures = Some(0);
                 s.escalate(cfg, &format!("checks failed {failures} times"));
                 s.prompt("checks_failed_prompt", Some(output_tail));
-                Ok("")
+                Ok("checks failed")
             } else {
                 let detail = format!("checks failed {failures} times");
                 s.block(BLOCK_CHECKS, &detail);
@@ -1183,8 +1294,7 @@ fn apply(
                         s.enter_review(cfg, t);
                         Ok("conflict settled")
                     } else {
-                        s.sub_status = Some(SUB_RUNNING_CHECKS.into());
-                        s.effects.push(Effect::RunChecks);
+                        s.start_checks(cfg);
                         Ok("")
                     }
                 }
@@ -1323,26 +1433,22 @@ fn apply(
             Ok("sent back")
         }
         Input::ReviewPass { summary } => {
-            if !in_review || t.sub_status.as_deref() != Some(SUB_REVIEWING) {
+            if !under_review(t) {
                 return Ok("");
             }
             s.event(
                 "review_pass",
-                json!({"summary": summary, "auto_merge": cfg.reviewer_auto_merge}),
+                json!({
+                    "summary": summary,
+                    "auto_merge": cfg.reviewer_auto_merge,
+                    "sha": run.and_then(|r| r.submitted_sha.as_deref()),
+                }),
             );
-            if t.parent_id.is_some() {
-                // A sub-task never merges itself: the lead merges it.
+            if checks_pending(t) {
+                s.sub_status = Some(SUB_RUNNING_CHECKS.into());
                 s.effects.push(Effect::StopReviewer);
-                s.ready_for_lead(t);
-            } else if proves(cfg, t) {
-                s.effects.push(Effect::StopReviewer);
-                s.prove();
-            } else if cfg.reviewer_auto_merge {
-                s.sub_status = Some(SUB_MERGING.into());
-                s.effects.push(Effect::StopReviewer);
-                s.effects.push(Effect::Merge);
             } else {
-                s.review_for_owner(cfg);
+                s.passed(t, cfg);
             }
             Ok("")
         }
@@ -1350,18 +1456,28 @@ fn apply(
             summary,
             open_children,
         } => {
-            if !in_review || t.sub_status.as_deref() != Some(SUB_REVIEWING) {
+            if !under_review(t) {
                 return Ok("");
             }
             s.event(
                 "review_pass",
-                json!({"summary": summary, "auto_merge": false, "held_open_children": open_children}),
+                json!({
+                    "summary": summary,
+                    "auto_merge": false,
+                    "held_open_children": open_children,
+                    "sha": run.and_then(|r| r.submitted_sha.as_deref()),
+                }),
             );
-            s.review_for_owner(cfg);
+            if checks_pending(t) {
+                s.sub_status = Some(SUB_RUNNING_CHECKS.into());
+                s.effects.push(Effect::StopReviewer);
+            } else {
+                s.review_for_owner(cfg);
+            }
             Ok("")
         }
         Input::ReviewSendBack { notes } => {
-            if !in_review || t.sub_status.as_deref() != Some(SUB_REVIEWING) {
+            if !under_review(t) {
                 return Ok("");
             }
             let rounds = run.map_or(0, |r| r.review_rounds);
@@ -1372,20 +1488,29 @@ fn apply(
                     "review_gave_up",
                     json!({"notes": notes, "rounds": rounds, "max_rounds": cfg.reviewer_max_rounds}),
                 );
+                if checks_pending(t) {
+                    s.effects.push(Effect::StopChecks);
+                }
                 s.review_for_owner(cfg);
                 return Ok("");
             }
             s.effects.push(Effect::StopReviewer);
+            if checks_pending(t) {
+                s.effects.push(Effect::StopChecks);
+            }
             s.run_delta.review_rounds = Some(rounds + 1);
             s.event(
                 "review_send_back",
                 json!({"notes": notes, "round": rounds + 1, "max_rounds": cfg.reviewer_max_rounds}),
             );
+            if cfg.advisor_escalate_on_send_back {
+                s.escalate(cfg, "reviewer sent it back");
+            }
             s.send_back_to_agent(full, "send_back_prompt", notes);
             Ok("sent back by reviewer")
         }
         Input::ReviewerFailed { error } => {
-            if !in_review || t.sub_status.as_deref() != Some(SUB_REVIEWING) {
+            if !under_review(t) {
                 return Ok("");
             }
             if s.recover(run, cfg, StopKind::ReviewerFailed, error) {
@@ -1395,6 +1520,9 @@ fn apply(
                 return Ok("");
             }
             s.event("reviewer_failed", json!({"error": error}));
+            if checks_pending(t) {
+                s.effects.push(Effect::StopChecks);
+            }
             s.review_for_owner(cfg);
             Ok("")
         }
@@ -1694,6 +1822,7 @@ mod tests {
             plan_change: None,
             merge_sha: None,
             merge_in: None,
+            model_pick: None,
         }
     }
 
@@ -1744,6 +1873,255 @@ mod tests {
         BoardConfig {
             merger_for: MergerFor::Off,
             ..BoardConfig::default()
+        }
+    }
+
+    mod checks_and_review {
+        use super::*;
+
+        fn both() -> BoardConfig {
+            BoardConfig {
+                reviewer_enabled: true,
+                reviewer_auto_merge: false,
+                check_command: "make test".into(),
+                ..cfg()
+            }
+        }
+
+        fn auto() -> BoardConfig {
+            BoardConfig {
+                reviewer_auto_merge: true,
+                ..both()
+            }
+        }
+
+        fn a() -> Ticket {
+            sub(TicketState::Review, SUB_CHECKING_AND_REVIEWING)
+        }
+
+        fn b() -> Ticket {
+            sub(TicketState::Review, SUB_RUNNING_CHECKS)
+        }
+
+        fn submitted() -> Run {
+            Run {
+                submitted_sha: Some("abc".into()),
+                ..run(0, 0)
+            }
+        }
+
+        fn go(t: &Ticket, c: &BoardConfig, input: Input) -> Step {
+            step(t, Some(&submitted()), c, input).unwrap()
+        }
+
+        fn pass() -> Input {
+            Input::ReviewPass {
+                summary: "ok".into(),
+            }
+        }
+
+        fn failed() -> Input {
+            Input::ChecksFailed {
+                output_tail: "boom".into(),
+            }
+        }
+
+        fn send_back() -> Input {
+            Input::ReviewSendBack { notes: "n".into() }
+        }
+
+        fn gone() -> Input {
+            Input::ReviewerFailed { error: "e".into() }
+        }
+
+        fn prompts(s: &Step) -> usize {
+            s.effects
+                .iter()
+                .filter(|e| matches!(e, Effect::Prompt(..)))
+                .count()
+        }
+
+        fn before_prompt(s: &Step, e: &Effect) -> bool {
+            let at = |f: &dyn Fn(&Effect) -> bool| s.effects.iter().position(f);
+            let prompt = at(&|x| matches!(x, Effect::Prompt(..)));
+            at(&|x| x == e).is_some_and(|i| prompt.is_some_and(|p| i < p))
+        }
+
+        fn unchanged(s: &Step, t: &Ticket) {
+            assert_eq!((s.to, &s.sub_status), (t.state, &t.sub_status));
+            assert!(s.effects.is_empty(), "{:?}", s.effects);
+        }
+
+        #[test]
+        fn submit_starts_checks_and_review_together() {
+            let t = ticket(TicketState::InProgress);
+            let s = go(&t, &both(), submit(true, false));
+            assert_eq!(s.to, TicketState::Review);
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_CHECKING_AND_REVIEWING));
+            assert_eq!(s.effects, vec![Effect::RunChecks, Effect::StartReviewer]);
+        }
+
+        #[test]
+        fn submit_without_a_reviewer_only_checks() {
+            let t = ticket(TicketState::InProgress);
+            let s = go(&t, &cfg_checks(), submit(true, false));
+            assert_eq!(s.to, TicketState::InProgress);
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_RUNNING_CHECKS));
+            assert_eq!(s.effects, vec![Effect::RunChecks]);
+        }
+
+        #[test]
+        fn submit_without_checks_only_reviews() {
+            let t = ticket(TicketState::InProgress);
+            let c = BoardConfig {
+                check_command: String::new(),
+                ..both()
+            };
+            let s = go(&t, &c, submit(true, false));
+            assert_eq!(s.to, TicketState::Review);
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_REVIEWING));
+            assert_eq!(s.effects, vec![Effect::StartReviewer]);
+        }
+
+        #[test]
+        fn checks_pass_first_leaves_the_review() {
+            let s = go(&a(), &both(), Input::ChecksPassed);
+            assert_eq!(s.to, TicketState::Review);
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_REVIEWING));
+            assert!(s.effects.is_empty(), "{:?}", s.effects);
+            assert!(has_event(&s, "checks_passed"));
+        }
+
+        #[test]
+        fn review_passes_first_waits_for_the_checks() {
+            let s = go(&a(), &auto(), pass());
+            assert_eq!(s.to, TicketState::Review);
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_RUNNING_CHECKS));
+            assert_eq!(s.effects, vec![Effect::StopReviewer]);
+            let (_, p) = s.events.iter().find(|(k, _)| k == "review_pass").unwrap();
+            assert_eq!(p["sha"], "abc");
+        }
+
+        #[test]
+        fn the_second_pass_moves_the_ticket_on() {
+            let s = go(&b(), &auto(), Input::ChecksPassed);
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+            assert!(s.effects.contains(&Effect::Merge));
+
+            let mut t = subtask(TicketState::Review, Some(SUB_RUNNING_CHECKS));
+            let s = go(&t, &auto(), Input::ChecksPassed);
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_READY));
+            assert!(!s.effects.contains(&Effect::Merge));
+
+            t = b();
+            let proving = BoardConfig {
+                proof_enabled: true,
+                ..auto()
+            };
+            let s = go(&t, &proving, Input::ChecksPassed);
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_PROVING));
+            assert!(s.effects.contains(&Effect::StartProof));
+
+            let s = go(&t, &both(), Input::ChecksPassed);
+            assert_eq!(s.to, TicketState::Review);
+            assert_eq!(s.sub_status, None);
+            assert!(s.effects.contains(&Effect::Notify(TicketState::Review)));
+        }
+
+        #[test]
+        fn a_held_epic_waits_for_the_owner_after_its_checks() {
+            let held = Input::ChecksPassedHeld { open_children: 1 };
+            let s = go(&b(), &auto(), held);
+            assert_eq!(s.to, TicketState::Review);
+            assert_eq!(s.sub_status, None);
+            assert!(!s.effects.contains(&Effect::Merge));
+        }
+
+        #[test]
+        fn failed_checks_stop_the_review_and_use_no_round() {
+            for t in [a(), b()] {
+                let s = go(&t, &both(), failed());
+                assert_eq!(s.to, TicketState::InProgress);
+                assert_eq!(s.sub_status, None);
+                assert_eq!(prompts(&s), 1);
+                assert!(s
+                    .effects
+                    .contains(&prompt("checks_failed_prompt", Some("boom"))));
+                assert_eq!(s.run_delta.check_failures, Some(1));
+                assert_eq!(s.run_delta.review_rounds, None);
+                if t.sub_status == a().sub_status {
+                    assert!(before_prompt(&s, &Effect::StopReviewer));
+                }
+            }
+        }
+
+        #[test]
+        fn last_failed_check_blocks_from_review() {
+            let c = both();
+            let r = run(0, c.max_check_retries - 1);
+            let s = step(&a(), Some(&r), &c, failed()).unwrap();
+            assert_eq!(s.to, TicketState::Blocked);
+            let reason = s.blocked_reason.unwrap();
+            assert_eq!(block_kind(&reason), BLOCK_CHECKS);
+            assert!(s.effects.contains(&Effect::StopReviewer));
+        }
+
+        #[test]
+        fn a_send_back_cancels_the_checks() {
+            let s = go(&a(), &both(), send_back());
+            assert_eq!(s.to, TicketState::InProgress);
+            assert_eq!(prompts(&s), 1);
+            assert!(before_prompt(&s, &Effect::StopReviewer));
+            assert!(before_prompt(&s, &Effect::StopChecks));
+            assert_eq!(s.run_delta.review_rounds, Some(1));
+        }
+
+        #[test]
+        fn a_late_verdict_or_result_is_ignored() {
+            for input in [send_back(), pass()] {
+                unchanged(&go(&b(), &both(), input), &b());
+            }
+            let reviewing = sub(TicketState::Review, SUB_REVIEWING);
+            unchanged(&go(&reviewing, &both(), failed()), &reviewing);
+        }
+
+        #[test]
+        fn giving_up_cancels_the_checks() {
+            let over = Run {
+                review_rounds: both().reviewer_max_rounds,
+                ..submitted()
+            };
+            for input in [send_back(), gone()] {
+                let s = step(&a(), Some(&over), &both(), input).unwrap();
+                assert_eq!(s.to, TicketState::Review);
+                assert_eq!(s.sub_status, None);
+                assert!(s.effects.contains(&Effect::StopChecks));
+            }
+        }
+
+        #[test]
+        fn a_replaced_reviewer_keeps_the_checks() {
+            let c = BoardConfig {
+                unattended: true,
+                ..both()
+            };
+            let s = go(&a(), &c, gone());
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_CHECKING_AND_REVIEWING));
+            assert_eq!(s.effects, vec![Effect::StopReviewer, Effect::StartReviewer]);
+        }
+
+        #[test]
+        fn a_settled_conflict_starts_both() {
+            let t = sub(TicketState::Review, SUB_RESOLVING);
+            let done = Input::MergerDone {
+                with: ConflictWith::Base,
+                owner: None,
+            };
+            let s = go(&t, &both(), done);
+            assert_eq!(s.to, TicketState::Review);
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_CHECKING_AND_REVIEWING));
+            assert!(s.effects.contains(&Effect::RunChecks));
+            assert!(s.effects.contains(&Effect::StartReviewer));
         }
     }
 
@@ -2546,6 +2924,7 @@ mod tests {
     fn advisor_cfg() -> BoardConfig {
         BoardConfig {
             advisor_enabled: true,
+            advisor_escalate_on_ask: true,
             max_check_retries: 5,
             ..cfg_checks()
         }
@@ -3534,6 +3913,102 @@ mod tests {
         assert_eq!(s.run_delta.review_rounds, Some(2));
         assert_eq!(s.run_delta.nudges, Some(0));
         assert!(has_event(&s, "review_send_back"));
+    }
+
+    fn cfg_send_back() -> BoardConfig {
+        BoardConfig {
+            advisor_enabled: true,
+            ..cfg_reviewer()
+        }
+    }
+
+    fn review_back(cfg: &BoardConfig) -> Step {
+        step(
+            &reviewing(),
+            Some(&run_rounds(0)),
+            cfg,
+            Input::ReviewSendBack {
+                notes: "fix x".into(),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn review_send_back_escalates() {
+        let s = review_back(&cfg_send_back());
+        let switches: Vec<_> = s
+            .effects
+            .iter()
+            .filter(|e| matches!(e, Effect::SetModel { .. }))
+            .collect();
+        assert_eq!(
+            switches,
+            [&Effect::SetModel {
+                from: Some("claude-sonnet-5-5".into()),
+                to: "claude-opus-5-5".into(),
+                reason: "reviewer sent it back".into(),
+            }]
+        );
+        let at = |f: fn(&Effect) -> bool| s.effects.iter().position(f).unwrap();
+        assert!(
+            at(|e| matches!(e, Effect::SetModel { .. })) < at(|e| matches!(e, Effect::Prompt(..)))
+        );
+    }
+
+    #[test]
+    fn review_send_back_trigger_off_does_not_escalate() {
+        let s = review_back(&BoardConfig {
+            advisor_escalate_on_send_back: false,
+            ..cfg_send_back()
+        });
+        assert!(!escalated(&s));
+        assert!(has_event(&s, "review_send_back"));
+        assert_eq!(s.to, TicketState::InProgress);
+    }
+
+    #[test]
+    fn review_send_back_on_the_stronger_model_stays() {
+        let c = cfg_send_back();
+        let s = review_back(&BoardConfig {
+            model: Some(c.advisor_model.clone()),
+            ..c
+        });
+        assert!(!escalated(&s));
+    }
+
+    #[test]
+    fn review_send_back_with_the_advisor_off_does_not_escalate() {
+        assert!(!escalated(&review_back(&cfg_reviewer())));
+    }
+
+    #[test]
+    fn review_gave_up_does_not_escalate() {
+        let c = cfg_send_back();
+        assert!(!c.unattended);
+        let s = step(
+            &reviewing(),
+            Some(&run_rounds(c.reviewer_max_rounds)),
+            &c,
+            Input::ReviewSendBack { notes: "n".into() },
+        )
+        .unwrap();
+        assert!(has_event(&s, "review_gave_up"));
+        assert!(!escalated(&s));
+    }
+
+    #[test]
+    fn owner_send_back_does_not_escalate() {
+        let t = ticket(TicketState::Review);
+        let s = step(
+            &t,
+            Some(&run_rounds(0)),
+            &cfg_send_back(),
+            Input::SendBack { notes: "n".into() },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert!(!escalated(&s));
     }
 
     #[test]

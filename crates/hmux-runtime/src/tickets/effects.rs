@@ -26,6 +26,7 @@ use super::git;
 use super::live_checks::{self, ChecksDto, ChecksState, Entry, LiveCheck};
 use super::machine::{self, Effect, Input};
 use super::prompt::{self, PromptVars};
+use super::ModelTier;
 use super::{CheckRecord, Run, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
@@ -149,7 +150,15 @@ impl TicketEngine {
                 }
                 Effect::RunChecks => {
                     let (p, id) = (project.to_string(), ticket.id);
-                    self.spawn_worker(project, ticket.id, move |eng| eng.run_checks(&p, id))?;
+                    let turn = self.next_check_turn(project, id);
+                    // Whatever an earlier submit passed on says nothing now.
+                    if let Some(r) = run {
+                        self.with_db(|db| db.clear_checked_sha(r.id))?;
+                    }
+                    self.spawn_worker(project, ticket.id, move |eng| eng.run_checks(&p, id, turn))?;
+                }
+                Effect::StopChecks => {
+                    self.next_check_turn(project, ticket.id);
                 }
                 Effect::StopAgent => {
                     if let Some(r) = run {
@@ -618,6 +627,11 @@ impl TicketEngine {
             // `model` in the run's snapshot then only ever means "escalated to".
             cfg.model = None;
         }
+        let start = cfg.start_model(ticket.kind, ticket.model_pick.as_ref());
+        if start.tier == Some(ModelTier::Stronger) {
+            // As after an escalation: the run is on the advisor model.
+            cfg.model = start.model.clone();
+        }
         if cfg.base_branch.is_none() {
             let b = git::current_branch(&repo)
                 .ok_or_else(|| anyhow!("cannot pick a base branch (detached HEAD)"))?;
@@ -710,7 +724,20 @@ impl TicketEngine {
             if !live {
                 return Ok(None);
             }
-            db.insert_run(&run).map(Some)
+            let run_id = db.insert_run(&run)?;
+            db.add_event(
+                project,
+                id,
+                "model_started",
+                &json!({
+                    "model": start.model,
+                    "tier": start.tier,
+                    "by": start.by,
+                    "reason": start.reason,
+                }),
+                run.started_ms,
+            )?;
+            anyhow::Ok(Some(run_id))
         });
         match inserted {
             Ok(Some(i)) => run.id = i,
@@ -805,13 +832,13 @@ impl TicketEngine {
     }
 
     /// Worker: run the check command in the worktree, record, feed back.
-    fn run_checks(&self, project: &str, id: u32) -> Result<()> {
+    fn run_checks(&self, project: &str, id: u32, turn: u64) -> Result<()> {
         let run = self
             .with_db(|db| db.active_run(project, id))?
             .ok_or_else(|| anyhow!("no active run"))?;
         let cfg = snapshot(&run).ok_or_else(|| anyhow!("run config snapshot unreadable"))?;
         // Held until the result is applied, so no state is missing in between.
-        let Some((passed, tail, _shown)) = self.check_once(project, &run, &cfg)? else {
+        let Some((passed, tail, _shown)) = self.check_once(project, &run, &cfg, Some(turn))? else {
             return Ok(());
         };
         let input = if passed {
@@ -819,7 +846,8 @@ impl TicketEngine {
         } else {
             Input::ChecksFailed { output_tail: tail }
         };
-        self.apply_checked(project, id, run.id, input).map(|_| ())
+        self.apply_checked(project, id, run.id, input, Some(turn))
+            .map(|_| ())
     }
 
     /// Whether the run is its ticket's live one and the ticket is at its
@@ -835,7 +863,7 @@ impl TicketEngine {
 
     /// This ticket's turn to run checks, waiting for one already running, and
     /// what the screen shows of it meanwhile.
-    fn check_turn(&self, project: &str, run: &Run) -> Option<(Slot, LiveCheck)> {
+    fn check_turn(&self, project: &str, run: &Run, turn: Option<u64>) -> Option<(Slot, LiveCheck)> {
         let id = run.ticket_id;
         let label = self
             .with_db(|db| db.ticket(project, id))
@@ -873,6 +901,7 @@ impl TicketEngine {
                 .and_then(|(_, what)| live_checks::holder_name(&what, &label, project, folder_of));
             show(ChecksState::Waiting, holder);
             self.at_checks(project, id, run.id)
+                && turn.is_none_or(|n| self.check_turn_is(project, id, n))
         })?;
         show(ChecksState::Running, None);
         Some((slot, shown.into_inner()?))
@@ -880,28 +909,36 @@ impl TicketEngine {
 
     /// Run the check command once in the run's worktree and record it.
     /// Returns (passed, output tail for the agent, the shown state), or `None`
-    /// when the ticket stopped wanting checks while it waited its turn.
+    /// when the ticket stopped wanting checks while it waited its turn, or
+    /// `turn` stopped being its checks' number while they waited or ran.
     pub(super) fn check_once(
         &self,
         project: &str,
         run: &Run,
         cfg: &BoardConfig,
+        turn: Option<u64>,
     ) -> Result<Option<(bool, String, LiveCheck)>> {
-        let Some((turn, shown)) = self.check_turn(project, run) else {
+        let id = run.ticket_id;
+        let current = || turn.is_none_or(|n| self.check_turn_is(project, id, n));
+        let Some((slot, shown)) = self.check_turn(project, run, turn) else {
             return Ok(None);
         };
         let cwd = self.run_cwd(project, run);
         let started_ms = self.host().now_ms();
         let head = super::git::rev(&cwd, "HEAD").ok();
         let out = checks::run_in(
-            Some(&turn),
+            Some(&slot),
             cfg.base_branch.as_deref(),
             &cfg.check_command,
             &cwd,
             Duration::from_secs(cfg.check_timeout_secs),
             TAIL_BYTES,
             &[],
+            &|| !current(),
         );
+        if out.stopped {
+            return Ok(None);
+        }
         let passed = out.exit_code == Some(0) && !out.timed_out;
         let tail = if out.timed_out {
             format!(
@@ -922,7 +959,7 @@ impl TicketEngine {
         };
         self.with_db(|db| db.add_check(&rec))?;
         // A commit made while they ran means neither one was checked.
-        if let Some(head) = head.filter(|_| passed) {
+        if let Some(head) = head.filter(|_| passed && current()) {
             if super::git::rev(&cwd, "HEAD").is_ok_and(|now| now == head) {
                 self.with_db(|db| db.set_checked_sha(run.id, &head))?;
             }

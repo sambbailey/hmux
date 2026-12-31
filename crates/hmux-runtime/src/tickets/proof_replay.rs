@@ -319,6 +319,7 @@ fn copy_of(ctx: &ReplayCtx, sha: &str, dir: PathBuf) -> Result<Copy, CouldNotRun
             Duration::from_secs(ctx.cfg.check_timeout_secs),
             16_384,
             &[],
+            &|| false,
         );
         if out.exit_code != Some(0) || out.timed_out {
             return Err(CouldNotRun(format!(
@@ -736,6 +737,7 @@ fn run_test(ctx: &ReplayCtx, cwd: &Path, command: &str) -> Result<(bool, String)
         Duration::from_secs(ctx.cfg.check_timeout_secs),
         TEST_TAIL,
         &[],
+        &|| false,
     );
     Ok((out.exit_code == Some(0) && !out.timed_out, out.output_tail))
 }

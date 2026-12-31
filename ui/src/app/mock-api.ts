@@ -40,7 +40,7 @@ import type {
   BoardConfigDto,
   BoardDto,
   FileChangeDto, TicketCommitsDto,
-  PlanStepDto,
+  ModelPickDto, PlanStepDto,
   TicketDetailDto,
   TicketDto,
   TicketState,
@@ -509,13 +509,18 @@ function crowdState(): StateDto {
   return { selectedWorkspaceId: 'w1', heats, workspaces: [{ id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', lastAgentId: 'c1', groups: [], agents }] };
 }
 
-/** T-55 waits for its turn while T-54 runs its checks, both agents' turns over; T-56 is at work (docs/design/checks-state-mock.html). */
+/**
+ * T-55 waits for its turn while T-54 runs its checks, both agents' turns over; T-56 is at work (docs/design/checks-state-mock.html).
+ * T-57 is checked and reviewed at once, T-58 passed its review and is still checked (docs/design/checks-and-review-mock.html).
+ */
 function checksScene() {
   const now = Date.now();
   return [
     { id: 'k55', ticket: 55, title: 'Say when checks wait', status: 'done', checks: { state: 'waiting' as const, holder: 'T-54', sinceMs: now - 130_000 } },
     { id: 'k54', ticket: 54, title: 'Remote files', status: 'idle', checks: { state: 'running' as const, sinceMs: now - 185_000 } },
     { id: 'k56', ticket: 56, title: 'Schedules', status: 'running', checks: undefined },
+    { id: 'k57', ticket: 57, title: 'Both at once', status: 'done', checks: { state: 'running' as const, sinceMs: now - 65_000 }, review: 'checking and reviewing' },
+    { id: 'k58', ticket: 58, title: 'Review passed first', status: 'done', checks: { state: 'waiting' as const, holder: 'T-54', sinceMs: now - 400_000 }, review: 'running checks' },
   ];
 }
 
@@ -1799,9 +1804,9 @@ export class MockHmuxApi implements Api {
       design: '', plan: [] as PlanStepDto[], planApprovedMs: null, planChange: null, planStage: 'talk' as const,
     };
     if (this.atChecks) {
-      return checksScene().map(({ id, ticket, title, checks }): TicketDto => ({
-        ...base, id: ticket, title, state: 'in_progress', position: ticket, agentId: id, branch: `hmux/t-${ticket}`,
-        subStatus: checks ? 'running checks' : null, ...(checks ? { checks, checksQueued: checks.state === 'waiting' } : {}),
+      return checksScene().map(({ id, ticket, title, checks, review }): TicketDto => ({
+        ...base, id: ticket, title, state: review ? 'review' : 'in_progress', position: ticket, agentId: id, branch: `hmux/t-${ticket}`,
+        subStatus: review ?? (checks ? 'running checks' : null), ...(checks ? { checks, checksQueued: checks.state === 'waiting' } : {}),
       }));
     }
     const parent: TicketDto = { ...base, id: this.nextTicket++, title: 'Add the export button', state: 'in_progress', position: 0, agentId: null };
@@ -1858,7 +1863,51 @@ export class MockHmuxApi implements Api {
         after: step(3, "Open a command's PTY as a terminal tab", ['workspace.rs', 'tabs.rs'], [], null),
       },
     });
-    return [talk, design, epic, building];
+    // Where hmux's own planning can stand, to see each card and page.
+    const byChat = (title: string, extra: Partial<TicketDto>) => make(title, { createdByLabel: 'chat', ...extra });
+    const asking = byChat('Keep a log of every command run', {
+      autoPlan: 'asking', autoPlanQuestion: 'Where should the log be kept?',
+    });
+    const unchecked = byChat('Stop dead services from the palette', {
+      autoPlan: 'ready', planStage: 'approve', design: 'A Stop row in ⌘K for each dead service.',
+      plan: [step(1, 'Add the Stop row', ['command-palette.component.ts'], [], null)],
+      autoPlanWhy: 'hmux could not check this plan: the check failed twice. Read it before you approve.',
+    });
+    const held = byChat('Show a command\u2019s uptime', { autoPlan: 'queued', startsAfter: talk.id, waiting: true });
+    const queued = byChat('Sort commands by name', { autoPlan: 'queued' });
+    return [talk, design, epic, building, asking, unchecked, held, queued, ...this.seedModelPicks(make, step)];
+  }
+  /** Every state of the model line in T-57's mock. */
+  private seedModelPicks(
+    make: (title: string, extra: Partial<TicketDto>) => TicketDto,
+    step: (n: number, title: string, files: string[], newFiles: string[], sub: number | null) => PlanStepDto,
+  ): TicketDto[] {
+    const pick = (tier: 'base' | 'stronger', by: ModelPickDto['by'], reason = ''): ModelPickDto => ({
+      tier, by, reason, base: 'claude-sonnet-5-5', stronger: 'claude-opus-5-5',
+    });
+    const planned = (id: number, title: string, modelPick: ModelPickDto, extra: Partial<TicketDto> = {}) => make(title, {
+      id, planStage: 'approve', design: 'A merge cut off by a restart is picked up again.',
+      plan: [step(1, 'Test a merge cut off by a restart', ['tickets/reconcile.rs'], [], null), step(2, 'Pick the merge up again', ['tickets/merge.rs'], [], null)],
+      modelPick, ...extra,
+    });
+    const why = 'Changes merging and what happens after a restart.';
+    const split = make('Save drafts on the server', {
+      id: 70, kind: 'epic', planStage: 'approve', design: 'Drafts are saved as they are typed.', subtaskIds: [71, 72],
+      plan: [step(1, 'Add the drafts table', ['db.rs'], [], 71), step(2, 'Show the time under the title', ['draft.component.ts'], [], 72)],
+    });
+    const part = (id: number, n: number, title: string, modelPick: ModelPickDto) =>
+      make(title, { id, parentId: 70, subtaskIndex: n, modelPick });
+    return [
+      planned(64, 'Retry a merge after a restart', pick('stronger', 'planner', why)),
+      planned(65, 'Rename the export button', pick('stronger', 'owner')),
+      planned(66, 'Tidy the settings copy', pick('base', null)),
+      planned(67, 'Resume merges when hmux reopens', pick('stronger', 'planner', why), {
+        planStage: 'approved', planApprovedMs: Date.now() - 600_000,
+      }),
+      split,
+      part(71, 1, 'Save the draft on the server', pick('stronger', 'planner', 'Adds a migration to saved data.')),
+      part(72, 2, 'Show when it was saved', pick('base', 'planner', 'One line of text in one place.')),
+    ];
   }
   private ticketOf(ws: string, id: number): TicketDto {
     const t = this.boardOf(ws).find((x) => x.id === id);
@@ -1935,6 +1984,12 @@ export class MockHmuxApi implements Api {
     });
     this.acpSet(agent.id, { type: 'ready' });
     return agent.id;
+  }
+  async ticketPickModel(workspaceId: string, id: number, tier: 'base' | 'stronger'): Promise<void> {
+    const t = this.ticketOf(workspaceId, id);
+    if (t.state !== 'backlog' || !t.modelPick) throw `T-${id} has already started`;
+    t.modelPick = { ...t.modelPick, tier, by: 'owner', reason: '' };
+    this.boardChanged(workspaceId);
   }
   async ticketPlanUndo(_workspaceId: string, _id: number, _event: number): Promise<void> {}
   async ticketPlanApprove(workspaceId: string, id: number): Promise<string | null> {
@@ -2066,7 +2121,13 @@ export class MockHmuxApi implements Api {
   async ticketMergeSendBack(_workspaceId: string, _id: number, _notes: string): Promise<void> {}
   async ticketMergeUndo(_workspaceId: string, _mergeId: number): Promise<void> {}
   async ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
-    return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events: [], planAgent: this.planners.get(`${workspaceId}:${id}`) ?? null };
+    // T-42, sent back once, shows the history of the models it ran on.
+    const events = id !== 42 ? [] : [
+      { id: 1, ms: Date.now() - 900_000, kind: 'model_picked', payload: { tier: 'base', by: 'planner', reason: 'One settings label, with a clear cause.' } },
+      { id: 2, ms: Date.now() - 800_000, kind: 'model_started', payload: { model: 'claude-sonnet-5-5', tier: 'base', by: 'planner', reason: 'One settings label, with a clear cause.' } },
+      { id: 3, ms: Date.now() - 700_000, kind: 'advisor_escalated', payload: { from: 'claude-sonnet-5-5', to: 'claude-opus-5-5', reason: 'reviewer sent it back' } },
+    ];
+    return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events, planAgent: this.planners.get(`${workspaceId}:${id}`) ?? null };
   }
   async ticketChanges(_w: string, _id: number, _sinceReview: boolean): Promise<FileChangeDto[]> {
     return [];
@@ -2111,7 +2172,10 @@ export class MockHmuxApi implements Api {
   async triggerPreview(_workspaceId: string, schedule: ScheduleDto): Promise<number> {
     return mockNextRun(schedule, Date.now());
   }
-  private boardConfig: Record<string, unknown> = { auto_start: true, max_concurrent: 2, agents_decide_up_to: 6, columns: ['Backlog', 'In Progress', 'Review', 'Done'] };
+  private boardConfig: Record<string, unknown> = { auto_start: true, max_concurrent: 2, agents_decide_up_to: 6, columns: ['Backlog', 'In Progress', 'Review', 'Done'],
+    advisor_enabled: true, advisor_base_model: 'claude-sonnet-5-5', advisor_model: 'claude-opus-5-5', advisor_planner_picks: true,
+    advisor_escalate_after_check_failures: 2, advisor_escalate_on_send_back: true, advisor_escalate_on_ask: false,
+  };
   async boardConfigGet(_workspaceId?: string): Promise<BoardConfigDto> {
     return { effective: { ...this.boardConfig }, overridden: [], mustAskNote: MUST_ASK_NOTE };
   }

@@ -8,19 +8,14 @@ use anyhow::{anyhow, Result};
 use super::config;
 use super::effects::{template, vars};
 use super::engine::{lock, snapshot, AgentEvent, TicketEngine};
-use super::machine::{Input, SUB_REVIEWING};
+use super::machine::{checks_pending, under_review, Input};
 use super::prompt;
-use super::{Run, Ticket, TicketKind, TicketState};
+use super::{Run, TicketKind};
 use crate::eventlog;
 
 /// `review_agent_id` of a reviewer slot that is claimed but whose tab is not
 /// created yet. Never a real tab id.
 pub(super) const STARTING: &str = "starting";
-
-/// True while `t` waits on a reviewer.
-fn is_reviewing(t: &Ticket) -> bool {
-    t.state == TicketState::Review && t.sub_status.as_deref() == Some(SUB_REVIEWING)
-}
 
 impl TicketEngine {
     /// Start reviewer tabs for tickets that wait in `reviewing`, while fewer
@@ -102,7 +97,7 @@ impl TicketEngine {
             }
             Ok::<_, anyhow::Error>((t, r, summary, events, subs))
         })?;
-        let Some(run) = run.filter(|_| is_reviewing(&ticket)) else {
+        let Some(run) = run.filter(|_| under_review(&ticket)) else {
             // The ticket moved on while the slot was claimed.
             self.with_db(|db| db.set_review_agent(project, id, None))?;
             return Ok(());
@@ -126,7 +121,12 @@ impl TicketEngine {
         // The tab's adapter starts on its first prompt: record its id first so
         // `session/new` offers it the `review` tools and nothing else.
         let kept = self.with_db(|db| {
-            let still = db.ticket(project, id)?.is_some_and(|t| is_reviewing(&t));
+            // The claim is gone after a stop, and a quick resubmit claims
+            // again: only one of the two tabs stays.
+            let claimed = db
+                .active_run(project, id)?
+                .is_some_and(|r| r.review_agent_id.as_deref() == Some(STARTING));
+            let still = claimed && db.ticket(project, id)?.is_some_and(|t| under_review(&t));
             if still {
                 db.set_review_agent(project, id, Some(&agent))?;
             }
@@ -217,8 +217,15 @@ impl TicketEngine {
         }
     }
 
-    /// Feed `ReviewerFailed`; a ticket not `reviewing` ignores it.
+    /// Feed `ReviewerFailed`; a ticket not under review ignores it.
     pub(super) fn reviewer_failed(&self, project: &str, id: u32, error: &str) {
+        // A stop of everything blocks a ticket whose checks are going.
+        if self.host().quiet() {
+            let ticket = self.with_db(|db| db.ticket(project, id));
+            if ticket.ok().flatten().is_some_and(|t| checks_pending(&t)) {
+                return;
+            }
+        }
         let input = Input::ReviewerFailed {
             error: error.to_string(),
         };

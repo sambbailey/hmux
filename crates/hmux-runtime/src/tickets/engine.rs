@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
 use jiff::tz::TimeZone;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::autoplan::{AutoPlan, Phase};
 use super::board_tools::Order;
@@ -23,7 +23,7 @@ use super::db::Db;
 use super::host::TicketHost;
 use super::live_checks::{self, ChecksDto, ChecksState};
 use super::machine::{self, block_kind, Input, BLOCK_ASK, BLOCK_ERROR};
-use super::machine::{SUB_MERGING, SUB_RUNNING_CHECKS};
+use super::machine::{SUB_CHECKING_AND_REVIEWING, SUB_MERGING, SUB_RUNNING_CHECKS};
 use super::stops::{self, EndedBy, StopKind};
 use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
 use crate::eventlog;
@@ -100,6 +100,9 @@ pub(super) struct Inner {
     pub(super) plan_open: Mutex<()>,
     /// The checks now waiting for their turn or running.
     pub(super) live_checks: Mutex<live_checks::Registry>,
+    /// The number of each ticket's current checks: every start and stop takes
+    /// a new one, and a check with an older number is cancelled.
+    pub(super) check_turns: Mutex<HashMap<(String, u32), u64>>,
     /// What each ticket's planner last read of its text, so it never writes
     /// over words of the owner's it has not seen. Lost on restart: the planner
     /// is then shown the text again before its next edit.
@@ -123,10 +126,7 @@ pub(super) struct Inner {
 
 /// How many tickets hold a running slot.
 fn running_tasks(tickets: &[Ticket]) -> usize {
-    tickets
-        .iter()
-        .filter(|t| t.state == TicketState::InProgress && t.kind == TicketKind::Task)
-        .count()
+    tickets.iter().filter(|t| machine::holds_slot(t)).count()
 }
 
 struct SlotWait {
@@ -165,7 +165,7 @@ pub(super) fn parent_ready(db: &Db, project: &str, parent: u32) -> Result<bool> 
 pub(super) fn is_at_checks(t: &Ticket, live: Option<&Run>, id: i64) -> bool {
     matches!(
         t.sub_status.as_deref(),
-        Some(SUB_RUNNING_CHECKS | SUB_MERGING)
+        Some(SUB_RUNNING_CHECKS | SUB_CHECKING_AND_REVIEWING | SUB_MERGING)
     ) && live.is_some_and(|r| r.id == id)
 }
 
@@ -228,7 +228,12 @@ pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The config a run was started with, if it parses.
 pub(super) fn snapshot(run: &Run) -> Option<BoardConfig> {
-    serde_json::from_str(&run.config_json).ok()
+    let mut json: Value = serde_json::from_str(&run.config_json).ok()?;
+    // A run started before this trigger existed keeps running without it.
+    json.as_object_mut()?
+        .entry("advisor_escalate_on_send_back")
+        .or_insert(Value::Bool(false));
+    serde_json::from_value(json).ok()
 }
 
 impl TicketEngine {
@@ -248,6 +253,7 @@ impl TicketEngine {
                 plan_open: Mutex::new(()),
                 live_checks: Default::default(),
                 plan_seen: Mutex::new(HashMap::new()),
+                check_turns: Mutex::default(),
                 resetting: Mutex::new(HashSet::new()),
                 proofs: Mutex::default(),
                 rsched: Mutex::new(()),
@@ -497,15 +503,21 @@ impl TicketEngine {
             let mut open = Vec::new();
             for p in db.projects()? {
                 let tickets = db.tickets(&p)?;
-                let at_work = |t: &&Ticket| t.state == TicketState::InProgress;
-                open.extend(tickets.iter().filter(at_work).map(|t| (p.clone(), t.id)));
+                let at_work =
+                    |t: &&Ticket| t.state == TicketState::InProgress || machine::checks_pending(t);
+                open.extend(
+                    tickets
+                        .iter()
+                        .filter(at_work)
+                        .map(|t| (p.clone(), t.id, t.state)),
+                );
             }
             Ok::<_, anyhow::Error>(open)
         });
         match found {
             Ok(open) => {
-                for (project, id) in open {
-                    self.block_stopped(&project, id, TicketState::InProgress);
+                for (project, id, from) in open {
+                    self.block_stopped(&project, id, from);
                     self.host().board_changed(&project);
                 }
             }
@@ -517,8 +529,12 @@ impl TicketEngine {
     /// the owner did it.
     pub(super) fn block_stopped(&self, project: &str, id: u32, from: TicketState) {
         let now = self.host().now_ms();
+        let mut reviewed = false;
         let done = self.with_db(|db| {
             let before = db.ticket(project, id)?;
+            reviewed = before
+                .as_ref()
+                .is_some_and(|t| t.state == from && machine::under_review(t));
             let after = db.transition(project, id, |t| {
                 if t.state != from {
                     return Ok(vec![]);
@@ -538,6 +554,8 @@ impl TicketEngine {
         });
         if let Err(e) = done {
             eventlog::log(format!("ticket {project}/T-{id} not blocked: {e:#}"));
+        } else if reviewed {
+            self.stop_reviewer(project, id);
         }
         self.wake_waiters();
     }
@@ -639,17 +657,30 @@ impl TicketEngine {
         t
     }
 
+    pub(super) fn next_check_turn(&self, project: &str, id: u32) -> u64 {
+        let mut turns = lock(&self.inner.check_turns);
+        let turn = turns.entry((project.to_string(), id)).or_default();
+        *turn += 1;
+        *turn
+    }
+
+    pub(super) fn check_turn_is(&self, project: &str, id: u32, turn: u64) -> bool {
+        lock(&self.inner.check_turns).get(&(project.to_string(), id)) == Some(&turn)
+    }
+
     /// [`Self::apply`] for the result of `run`'s checks, or what follows from a
     /// pre-merge check: dropped when the run is no longer the ticket's live one
-    /// at its checks (stopped, or reset and started again while the command ran).
+    /// at its checks (stopped, or reset and started again while the command ran),
+    /// or when `turn` is no longer the number of the ticket's checks.
     pub(super) fn apply_checked(
         &self,
         project: &str,
         id: u32,
         run: i64,
         input: Input,
+        turn: Option<u64>,
     ) -> Result<Ticket> {
-        let t = self.apply_step(project, id, input, Some(run));
+        let t = self.apply_step(project, id, input, Some((run, turn)));
         self.wake_waiters();
         t
     }
@@ -666,7 +697,7 @@ impl TicketEngine {
         project: &str,
         id: u32,
         input: Input,
-        checked_run: Option<i64>,
+        checked: Option<(i64, Option<u64>)>,
     ) -> Result<Ticket> {
         // The three ways a ticket comes back from Review by taking a slot. The
         // count and the move share the scheduler lock, let go before effects.
@@ -704,7 +735,10 @@ impl TicketEngine {
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             let run = db.active_run(project, id)?;
             // Looked at under the same lock as the change.
-            if checked_run.is_some_and(|r| !is_at_checks(&prev, run.as_ref(), r)) {
+            if checked.is_some_and(|(r, turn)| {
+                !is_at_checks(&prev, run.as_ref(), r)
+                    || turn.is_some_and(|n| !self.check_turn_is(project, id, n))
+            }) {
                 return Ok(prev);
             }
             let mut cfg = match run.as_ref().and_then(snapshot) {
@@ -719,6 +753,7 @@ impl TicketEngine {
                     input,
                     Input::Approve
                         | Input::ReviewPass { .. }
+                        | Input::ChecksPassed
                         | Input::ManualMove {
                             to: TicketState::Done
                         }
@@ -744,9 +779,13 @@ impl TicketEngine {
                     summary,
                     open_children,
                 },
+                Input::ChecksPassed if open_children > 0 => {
+                    Input::ChecksPassedHeld { open_children }
+                }
                 other => other,
             };
-            let full = takes_slot && {
+            // A ticket that still holds its slot needs no other.
+            let full = takes_slot && !machine::holds_slot(&prev) && {
                 let max = config::load(&db, project)?.max_concurrent as usize;
                 running_tasks(&db.tickets(project)?) >= max
             };
@@ -760,7 +799,23 @@ impl TicketEngine {
             }
             let now = self.host().now_ms();
             let agent = run.as_ref().map(|r| r.agent_id.clone());
+            const VERDICTS: [&str; 3] = ["review_pass", "review_send_back", "review_gave_up"];
+            let is_verdict = |kind: &str| VERDICTS.contains(&kind);
+            let first_verdict = step.events.iter().any(|(k, _)| is_verdict(k)) && {
+                let run_id = run.as_ref().map(|r| r.id);
+                !db.events(project, id)?
+                    .iter()
+                    .any(|e| e.run_id == run_id && is_verdict(&e.kind))
+            };
             for (kind, payload) in &mut step.events {
+                if is_verdict(kind) {
+                    payload["first"] = json!(first_verdict);
+                }
+                if let (true, Some((files, added, deleted))) =
+                    (kind == "submit", facts.as_ref().and_then(|f| f.diff))
+                {
+                    payload["diff"] = json!([files, added, deleted]);
+                }
                 if kind == "ask" || matches!(kind.as_str(), "decided" | "plan_change_applied") {
                     payload["agent"] = json!(agent);
                     payload["mark"] = json!(mark);
@@ -962,12 +1017,14 @@ impl TicketEngine {
     /// and the notification. `msg` goes in the event log.
     pub(super) fn block_directly(&self, project: &str, id: u32, reason: &str, msg: &str) {
         let now = self.host().now_ms();
+        let mut reviewed = false;
         let res = self.with_db(|db| {
             let run = db.active_run(project, id)?;
             let cfg = config::load(db, project)?;
             let mut was_blocked = false;
             let mut changed = false;
             let before = db.ticket(project, id)?;
+            reviewed = before.as_ref().is_some_and(machine::under_review);
             let t = db.transition(project, id, |t| {
                 if matches!(t.state, TicketState::Backlog | TicketState::Done) {
                     return Ok(vec![]);
@@ -994,6 +1051,9 @@ impl TicketEngine {
         });
         match res {
             Ok((t, run, cfg, true, was_blocked)) => {
+                if reviewed {
+                    self.stop_reviewer(project, id);
+                }
                 if let (Some(r), false) = (&run, was_blocked) {
                     self.host().set_needs_you(&r.agent_id, true);
                 }

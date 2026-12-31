@@ -17,8 +17,8 @@ use super::proof::{Criterion, ProofReport};
 use super::proof_replay::Submission;
 use super::trigger::{Fired, Trigger, TriggerInput};
 use super::{
-    CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run, Ticket, TicketKind,
-    TicketState,
+    CheckRecord, CreatedBy, EventRow, ModelPick, NewTicket, PlanChange, PlanStep, Run, Ticket,
+    TicketKind, TicketState,
 };
 use crate::eventlog;
 
@@ -243,6 +243,7 @@ CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
     );
     CREATE INDEX ticket_proofs_ticket ON ticket_proofs (project_id, ticket_id);",
     "ALTER TABLE ticket_runs ADD COLUMN checked_sha TEXT;",
+    "ALTER TABLE tickets ADD COLUMN model_pick TEXT;",
 ];
 
 const AUTO_PLAN_COLS: &str =
@@ -288,7 +289,7 @@ const GLOBAL_CONFIG_KEY: &str = "";
 
 const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
      position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots, \
-     base_conflicts, starts_after, rebase_status, rebase_at, kind, parent_id, sub_no, design, plan, plan_approved_ms, plan_change, merge_sha, merge_in";
+     base_conflicts, starts_after, rebase_status, rebase_at, kind, parent_id, sub_no, design, plan, plan_approved_ms, plan_change, merge_sha, merge_in, model_pick";
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
@@ -411,6 +412,10 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
             .transpose()?,
         merge_sha: r.get(27)?,
         merge_in: r.get(28)?,
+        // A pick this version can't read is no pick.
+        model_pick: r
+            .get::<_, Option<String>>(29)?
+            .and_then(|p| serde_json::from_str(&p).ok()),
     })
 }
 
@@ -1150,8 +1155,7 @@ impl Db {
         Ok(())
     }
 
-    /// A run from before `checked_sha` was recorded.
-    #[cfg(test)]
+    /// Used when checks start again.
     pub fn clear_checked_sha(&mut self, run: i64) -> Result<()> {
         self.conn.execute(
             "UPDATE ticket_runs SET checked_sha = NULL WHERE id = ?1",
@@ -1219,6 +1223,12 @@ impl Db {
     ) -> Result<()> {
         let json = change.map(serde_json::to_string).transpose()?;
         self.update_plan_col(project, id, "plan_change", json.as_deref())
+    }
+
+    /// Set or clear the ticket's model pick. Storage only.
+    pub fn set_model_pick(&self, project: &str, id: u32, pick: Option<&ModelPick>) -> Result<()> {
+        let json = pick.map(serde_json::to_string).transpose()?;
+        self.update_plan_col(project, id, "model_pick", json.as_deref())
     }
 
     fn update_plan_col(
@@ -1491,12 +1501,13 @@ impl Db {
         Ok(())
     }
 
-    /// Unended runs of tickets waiting in Review as `reviewing`, oldest first.
+    /// Unended runs of tickets waiting in Review on a reviewer, oldest first.
     pub fn reviewing_runs(&self, project: &str) -> Result<Vec<Run>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT {RUN_COLS} FROM ticket_runs WHERE project_id = ?1 AND ended_ms IS NULL \
              AND ticket_id IN (SELECT id FROM tickets WHERE project_id = ?1 \
-             AND state = 'review' AND sub_status = 'reviewing') ORDER BY id"
+             AND state = 'review' AND sub_status IN ('reviewing', 'checking and reviewing')) \
+             ORDER BY id"
         ))?;
         let rows = st.query_map([project], row_run)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1788,6 +1799,7 @@ mod tests {
     use crate::tickets::proof::{CriterionResult, ProofOutcome};
     use crate::tickets::trigger::Schedule;
     use crate::tickets::StepStatus;
+    use crate::tickets::{ModelTier, PickedBy};
     use hmux_core::must_ask::{LEVEL_SCALE, OLD_LEVEL_SCALE};
     use serde_json::json;
 
@@ -1915,6 +1927,52 @@ mod tests {
         assert!(t.plan.is_empty());
         assert_eq!(t.plan_approved_ms, None);
         assert_eq!(t.plan_change, None);
+    }
+
+    #[test]
+    fn model_pick_round_trips_and_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        let pick = ModelPick {
+            tier: ModelTier::Stronger,
+            reason: "Changes merging.".into(),
+            by: PickedBy::Planner,
+        };
+        {
+            let mut db = Db::open(&p).unwrap();
+            db.create_ticket("A", nt("one"), 1).unwrap();
+            assert_eq!(db.ticket("A", 1).unwrap().unwrap().model_pick, None);
+            db.set_model_pick("A", 1, Some(&pick)).unwrap();
+            db.set_plan("A", 1, &[]).unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        assert_eq!(db.ticket("A", 1).unwrap().unwrap().model_pick, Some(pick));
+        db.set_model_pick("A", 1, None).unwrap();
+        assert_eq!(db.ticket("A", 1).unwrap().unwrap().model_pick, None);
+    }
+
+    #[test]
+    fn an_older_ticket_has_no_model_pick() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            for m in &MIGRATIONS[..22] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute("INSERT INTO schema_version (version) VALUES (22)", [])
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
+                 position, created_by, proposed, behind_base, created_ms, updated_ms) \
+                 VALUES ('A', 1, 'old', '', '', 'backlog', 1, 'user', 0, 0, 1, 1);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        assert_eq!(db.ticket("A", 1).unwrap().unwrap().model_pick, None);
     }
 
     #[test]

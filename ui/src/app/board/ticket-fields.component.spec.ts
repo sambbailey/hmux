@@ -69,6 +69,20 @@ describe('TicketFieldsComponent', () => {
     expect(el.textContent).toContain('Add a timer');
   });
 
+  const modelPick = { tier: 'base', by: 'planner', reason: 'Small.', base: 'claude-sonnet-5-5', stronger: 'claude-opus-5-5' } as const;
+
+  it('puts the model line between the Plan heading and the first step', () => {
+    const { el } = setup({ ticket: dto({ plan: [step], modelPick }) });
+    const plan = [...el.querySelectorAll('section')].find((s) => s.querySelector('h2')?.textContent === 'Plan')!;
+    expect([...plan.children].map((c) => c.tagName)).toEqual(['H2', 'HMX-MODEL-PICK', 'HMX-PLAN-STEPS']);
+    expect(plan.querySelector('hmx-model-pick')!.textContent).toContain('Small.');
+  });
+
+  it('a split ticket has no line of its own', () => {
+    const { el } = setup({ ticket: dto({ kind: 'epic', plan: [step], modelPick: null }) });
+    expect(el.querySelector('hmx-model-pick .why')).toBeNull();
+  });
+
   it('a link in the design opens in the browser', () => {
     const { el } = setup({ ticket: dto({ design: '[site](https://example.com/)' }) });
     const e = new MouseEvent('click', { bubbles: true, cancelable: true });
