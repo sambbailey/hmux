@@ -23,11 +23,15 @@ export const cardKey = (ws: string, id: number): string => `${ws}:${id}`;
 export function cardsOf(ws: string, board: BoardDto | null, far: Far | null): Card[] {
   const here = board?.tickets ?? [];
   const there = far?.board?.tickets ?? [];
-  // A ticket on its way is on both until the move ends: the arriving copy waits.
-  const shown = (t: TicketDto, other: TicketDto[]) => !t.moving || t.moving.out || !other.some((o) => o.moving?.out && o.title === t.title);
+  // A ticket on its way is on both until the move ends: one copy shows. Mostly the
+  // leaving one; while the remote is away, this Mac's, the one Keep it here can release.
+  const pair = (a: TicketDto, b: TicketDto) => !!a.moving && !!b.moving && a.moving.out !== b.moving.out && a.title === b.title;
+  const away = !!far?.offline;
+  const hidden = (t: TicketDto, other: TicketDto[], mine: boolean) =>
+    other.some((o) => pair(t, o)) && (away ? !mine : !t.moving!.out);
   return [
-    ...here.filter((t) => shown(t, there)).map((t) => ({ key: cardKey(ws, t.id), ws, far: false, away: false, t })),
-    ...there.filter((t) => shown(t, here)).map((t) => ({ key: cardKey(far!.ws, t.id), ws: far!.ws, far: true, away: far!.offline, t })),
+    ...here.filter((t) => !hidden(t, there, true)).map((t) => ({ key: cardKey(ws, t.id), ws, far: false, away: false, t })),
+    ...there.filter((t) => !hidden(t, here, false)).map((t) => ({ key: cardKey(far!.ws, t.id), ws: far!.ws, far: true, away, t })),
   ];
 }
 

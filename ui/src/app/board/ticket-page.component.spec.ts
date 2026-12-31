@@ -7,6 +7,9 @@ import { TicketTabsService } from './ticket-tabs.service';
 import { TicketPageComponent } from './ticket-page.component';
 import { signal } from '@angular/core';
 import { FarBoardService, FarTwin } from './far-board.service';
+import { TicketMoveService } from '../link/ticket-move.service';
+import { LinkedService } from '../linked.service';
+import { WorkspaceStore } from '../workspace-store';
 
 function ticket(id: number, state: TicketState): TicketDto {
   return {
@@ -19,7 +22,7 @@ function ticket(id: number, state: TicketState): TicketDto {
 
 const farOf = (t: FarTwin | null, b: BoardDto | null = null) => ({ twin: signal(t), board: signal(b), unbrought: signal(() => false), refetch: async () => {} });
 
-async function setup(tickets: TicketDto[], id: number, far = farOf(null), over: Record<string, unknown> = {}) {
+async function setup(tickets: TicketDto[], id: number, far = farOf(null), over: Record<string, unknown> = {}, providers: unknown[] = []) {
   const b: BoardDto = { isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets, running: 0, maxConcurrent: 1 };
   const api = {
     boardState: vi.fn(async () => b),
@@ -36,7 +39,7 @@ async function setup(tickets: TicketDto[], id: number, far = farOf(null), over: 
     onAcpConfigError: vi.fn(async () => () => {}),
     ...over,
   };
-  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }, { provide: FarBoardService, useValue: far }] });
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }, { provide: FarBoardService, useValue: far }, ...(providers as [])] });
   const f = TestBed.createComponent(TicketPageComponent);
   f.componentRef.setInput('workspaceId', 'w1');
   f.componentRef.setInput('ticketId', id);
@@ -155,5 +158,24 @@ describe('TicketPageComponent of a linked remote that is away', () => {
     expect(el.querySelector('hmx-backlog-page')).not.toBeNull();
     expect(title().value).toBe('Snooze every toast');
     expect(api.boardState.mock.calls.length).toBeGreaterThanOrEqual(loads);
+  });
+});
+
+describe('TicketPageComponent of a ticket cut off on its way out', () => {
+  it('reads the hold from the board and offers Keep it here while the remote is away', async () => {
+    const held = { ...ticket(42, 'backlog'), moving: { machine: 'devbox', out: true } };
+    const moves = { blocked: () => signal('offline'), keep: vi.fn(async () => {}), move: vi.fn() };
+    const store = { workspaces: signal([{ id: 'w1', agents: [], link: { remoteName: 'devbox', remoteWorkspaceId: 'r1' } }]), workspaceOf: () => null, agentById: () => null };
+    const { el, api } = await setup([held], 42, farOf({ ws: 'r1', home: 'w1', name: 'devbox', offline: true }), { gitStatus: vi.fn(async () => null), ticketPlanOpen: vi.fn() }, [
+      { provide: TicketMoveService, useValue: moves },
+      { provide: LinkedService, useValue: { homeOf: (id: string) => (id === 'r1' ? 'w1' : id) } },
+      { provide: WorkspaceStore, useValue: store },
+    ]);
+    expect(api.boardState).toHaveBeenCalledWith('w1');
+    expect(el.querySelector('hmx-ticket-bar')!.textContent).toContain('Moving to devbox');
+    expect(el.querySelector('hmx-runs-on .note')!.textContent).toContain('It finishes when devbox is back.');
+    const keep = [...el.querySelectorAll<HTMLButtonElement>('hmx-runs-on .hmx-gbtn')].find((b) => b.textContent!.trim() === 'Keep it here')!;
+    keep.click();
+    expect(moves.keep).toHaveBeenCalledWith('w1', 42);
   });
 });

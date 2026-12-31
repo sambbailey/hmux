@@ -26,6 +26,14 @@ describe('joined boards', () => {
     expect(cardsOf('w1', board([]), far).map((c) => c.key)).toEqual(['r1:1001']);
   });
 
+  it('while the remote is away, the copy that can be kept here is the one shown', () => {
+    const out = t(3, { title: 'Move me', moving: { machine: 'This Mac', out: true } });
+    const inn = t(1001, { title: 'Move me', moving: { machine: 'devbox', out: false } });
+    const far = { ws: 'r1', board: board([out]), offline: true };
+    expect(cardsOf('w1', board([inn]), far).map((c) => c.key)).toEqual(['w1:1001']);
+    expect(cardsOf('w1', board([inn]), { ...far, offline: false }).map((c) => c.key)).toEqual(['r1:3']);
+  });
+
   it('an unlinked board is its own tickets', () => {
     expect(cardsOf('w1', board([t(1), t(2)]), null).map((c) => c.key)).toEqual(['w1:1', 'w1:2']);
   });

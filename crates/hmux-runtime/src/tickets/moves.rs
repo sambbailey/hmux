@@ -192,6 +192,8 @@ pub fn move_out(eng: &TicketEngine, project: &str, id: u32, machine: &str) -> Re
             }
         })
         .collect();
+    // The hold shows at once: the move may be cut off before anything else does.
+    eng.host().board_changed(project);
     Ok(MovePackage { key, tickets })
 }
 

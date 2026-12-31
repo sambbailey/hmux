@@ -486,3 +486,13 @@ fn what_waited_for_a_moved_ticket_waits_as_a_draft() {
     }
     assert!(move_end(&mac.eng, P, "nothing", MoveEnd::Remove).is_err());
 }
+
+#[test]
+fn a_ticket_held_on_its_way_out_is_on_the_board_at_once() {
+    let mac = machine();
+    let id = mac.add("Move me", |_| {});
+    let before = mac.host.calls().len();
+    move_out(&mac.eng, P, id, "devbox").unwrap();
+    // Cut off here: no end follows, so this is all the board hears.
+    assert!(mac.host.calls()[before..].contains(&crate::tickets::fake_host::HostCall::BoardChanged));
+}
