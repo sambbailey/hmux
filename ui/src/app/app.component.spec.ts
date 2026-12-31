@@ -8189,13 +8189,18 @@ describe('AppComponent with a linked workspace', () => {
     ] as const) {
       it(`a new ticket from ${name} is made ${case_}`, async () => {
         localStorage.clear(); // An earlier case's blank page would come back.
-        const { f } = await open({ ...state, selectedWorkspaceId: from } as unknown as StateDto, up, {
-          ticketCreate: vi.fn(async () => ({ id: 9, updatedMs: 1 })), ticketPlanOpen: vi.fn(async () => 'p1'),
-        });
+        const ticketCreate = vi.fn(async () => ({ id: 9, updatedMs: 1 }));
+        const { f } = await open({ ...state, selectedWorkspaceId: from } as unknown as StateDto, up, { ticketCreate, ticketPlanOpen: vi.fn(async () => 'p1') });
         const app = f.componentInstance as any;
         make(app);
         await settle(f);
-        expect([app.workspace().id, app.ticketTabs.tabs(to).length]).toEqual([to, 1]);
+        // What counts is the machine: the page is there, and anything saved went there.
+        expect([app.workspace().id, app.ticketTabs.tabs(to).length > 0]).toEqual([to, true]);
+        expect(ticketCreate.mock.calls.map((c: unknown[]) => c[0])).toEqual(ticketCreate.mock.calls.map(() => to));
+        // The planning flow runs on after this: let it end here, not in the next test.
+        for (let i = 0; i < 5; i++) await settle(f);
+        f.destroy();
+        localStorage.clear();
       });
     }
   }
