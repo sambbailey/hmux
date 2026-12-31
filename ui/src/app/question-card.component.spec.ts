@@ -22,10 +22,12 @@ const CARD: QuestionCard = {
 
 @Component({
   imports: [QuestionCardComponent],
-  template: `<hmx-question-card [card]="card()" (answer)="answers.push($event)" (skip)="skips = skips + 1" />`,
+  template: `<hmx-question-card [card]="card()" [mock]="mock()" (answer)="answers.push($event)" (skip)="skips = skips + 1" (openMock)="opened = opened + 1" />`,
 })
 class Host {
   card = signal<QuestionCard>(CARD);
+  mock = signal(false);
+  opened = 0;
   answers: QuestionContent[] = [];
   skips = 0;
 }
@@ -53,7 +55,53 @@ async function setup(card: QuestionCard = CARD) {
   return { f, el, inputs, button, click, submit, key, host: f.componentInstance };
 }
 
+const ONE: QuestionCard = { ...CARD, fields: CARD.fields.slice(0, 2) };
+
 describe('QuestionCardComponent', () => {
+  it('shows Open mock only when there is one', async () => {
+    const { f, el, button } = await setup(ONE);
+    expect(button('Open mock')).toBeNull();
+    expect(el.querySelector('.q-status')?.textContent).toContain('Waiting for input');
+    f.componentInstance.mock.set(true);
+    f.detectChanges();
+    expect(button('Open mock')).not.toBeNull();
+    expect(button('Open mock')!.classList).toContain('hmx-tb');
+    expect(el.querySelector('.q-status')).toBeNull();
+    expect(el.textContent).not.toContain('Waiting for input');
+  });
+
+  it('Open mock keeps the question and its picks', async () => {
+    const { f, inputs, click, host } = await setup(ONE);
+    host.mock.set(true);
+    f.detectChanges();
+    inputs('question_0')[0].click();
+    f.detectChanges();
+    click('Open mock');
+    expect(host.opened).toBe(1);
+    expect(host.answers).toEqual([]);
+    expect(host.skips).toBe(0);
+    expect(inputs('question_0')[0].checked).toBe(true);
+  });
+
+  it('Open mock stays while the card is folded', async () => {
+    const { f, el, button, host } = await setup(ONE);
+    host.mock.set(true);
+    f.detectChanges();
+    el.querySelector<HTMLButtonElement>('.q-toggle')!.click();
+    f.detectChanges();
+    expect(el.querySelector('.q-body')).toBeNull();
+    button('Open mock')!.click();
+    expect(host.opened).toBe(1);
+  });
+
+  it('with several questions Open mock follows the tabs', async () => {
+    const { f, el, host } = await setup();
+    host.mock.set(true);
+    f.detectChanges();
+    const head = Array.from(el.querySelector('.q-head')!.children).map((c) => c.getAttribute('class') ?? '');
+    expect(head.indexOf('q-tabs')).toBeLessThan(head.findIndex((c) => c.includes('q-mock')));
+  });
+
   it('shows one question at a time with its Other box, and tabs for each question', async () => {
     const { el, inputs } = await setup();
     expect(inputs('question_0').map((i) => i.type)).toEqual(['radio', 'radio']);
