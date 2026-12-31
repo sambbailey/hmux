@@ -796,9 +796,13 @@ fn moved_base_does_not_inflate_diff_or_stats() {
 
     let d = ticket_detail(&eng, P, t.id).unwrap();
     assert_eq!(d.ticket.diff_stat, Some([2, 4, 0]));
-    let board = board_state(&eng, P).unwrap();
-    let on_board = board.tickets.iter().find(|x| x.id == t.id).unwrap();
-    assert_eq!(on_board.diff_stat, Some([2, 4, 0]));
+    let on_board = || {
+        let board = board_state(&eng, P).unwrap();
+        board.tickets.into_iter().find(|x| x.id == t.id).unwrap()
+    };
+    assert_eq!(on_board().diff_stat, None, "the board never waits for git");
+    eng.idle();
+    assert_eq!(on_board().diff_stat, Some([2, 4, 0]));
 
     let mut paths: Vec<String> = ticket_changes(&eng, P, t.id, false)
         .unwrap()
@@ -3344,6 +3348,8 @@ fn a_ticket_waiting_for_the_owner_has_its_diff_and_base() {
     let run = run_for(t.id, "feat", &init, &cfg, wt.path());
     eng.with_db(|db| db.insert_run(&run)).unwrap();
     enter(&eng, t.id, TicketState::Review, None, 5);
+    listed(&eng, 6);
+    eng.idle();
     let got = &listed(&eng, 6)[0];
     assert_eq!(got.base_branch.as_deref(), Some("main"));
     assert_eq!(got.diff_stat.map(|d| d[0]), Some(1));
@@ -3353,6 +3359,47 @@ fn a_ticket_waiting_for_the_owner_has_its_diff_and_base() {
         None,
         "only what waits is measured"
     );
+}
+
+#[test]
+fn a_stored_diff_follows_the_branch_and_is_announced_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    let (init, _) = repo_with_feat(r);
+    let host = Arc::new(FakeHost::new(Some(r.to_path_buf()), r.join("wt")));
+    let mut db = Db::open_in_memory().unwrap();
+    config::save_override(&mut db, Some(P), &json!({"auto_start": false})).unwrap();
+    let eng = TicketEngine::new(db, host.clone());
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    let cfg = json!({"base_branch": "main"}).to_string();
+    let run = run_for(t.id, "feat", &init, &cfg, r);
+    let run = eng.with_db(|db| db.insert_run(&run)).unwrap();
+    enter(&eng, t.id, TicketState::Review, None, 5);
+    let refresh = || {
+        let told = || {
+            let calls = host.calls();
+            calls
+                .iter()
+                .filter(|c| **c == crate::tickets::fake_host::HostCall::BoardChanged)
+                .count()
+        };
+        let before = told();
+        eng.refresh_diffs(P);
+        eng.idle();
+        let stored = eng.with_db(|db| db.run_diff(run)).unwrap().unwrap();
+        (stored, told() - before)
+    };
+    let ((sha, stat), told) = refresh();
+    assert_eq!((stat[0], told), (1, 1));
+    assert_eq!(refresh(), ((sha.clone(), stat), 0), "nothing moved");
+
+    run_git(r, &["checkout", "-q", "feat"]);
+    std::fs::write(r.join("more.txt"), "one\ntwo\n").unwrap();
+    run_git(r, &["add", "-A"]);
+    run_git(r, &["commit", "-qm", "more"]);
+    let ((moved, now), told) = refresh();
+    assert_ne!(moved, sha);
+    assert_eq!((now, told), ([stat[0] + 1, stat[1] + 2, stat[2]], 1));
 }
 
 #[test]
