@@ -7197,6 +7197,271 @@ fn an_old_snapshot_has_no_send_back_trigger() {
     );
 }
 
+// ---- T-82: the board's own work keeps the computer awake ----
+
+#[test]
+fn a_check_waiting_or_running_is_board_work() {
+    let Some(e) = running(json!({"check_command": "true"}), 1) else {
+        return;
+    };
+    assert!(!e.eng.at_work(), "started and idle");
+    let slot = crate::tickets::checks::slot("a test", || true);
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("queued", || e.eng.checks_queued(P, 1));
+    assert!(e.eng.at_work(), "waiting its turn");
+    e.host.set_now(e.host.now_ms() + 8 * 60 * 60 * 1000);
+    assert!(!e.eng.at_work(), "waited 8 hours");
+    drop(slot);
+    e.eng.idle();
+    assert!(!e.eng.at_work());
+
+    let Some(e) = running(json!({"check_command": "sleep 1"}), 1) else {
+        return;
+    };
+    e.eng.input(P, 1, submit()).unwrap();
+    wait_until("running", || is(&e, 1, ChecksState::Running));
+    assert!(e.eng.at_work(), "running");
+    e.eng.idle();
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn a_ticket_being_set_up_is_board_work() {
+    let Some(e) = env(json!({"setup_command": "sleep 1"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    assert!(e.eng.at_work(), "setting up");
+    assert!(
+        !e.host
+            .calls()
+            .iter()
+            .any(|c| matches!(c, HostCall::CreateTab { .. })),
+        "no agent yet"
+    );
+    e.eng.idle();
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn a_merge_is_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    let repo = crate::tickets::merge::repo_lock(&e.eng.repo_of(P).unwrap());
+    let held = repo.lock().unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_until("merging", || {
+        state(&e, 1).sub_status.as_deref() == Some(machine::SUB_MERGING)
+    });
+    assert!(e.eng.at_work(), "merging");
+    drop(held);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn waiting_for_the_owner_is_not_board_work() {
+    let Some(e) = running(json!({}), 2) else {
+        return;
+    };
+    to_review(&e, 1, "b.txt", "b\n");
+    assert!(!e.eng.at_work(), "in review, awaiting approval");
+    let t = e
+        .eng
+        .input(
+            P,
+            2,
+            Input::Ask {
+                question: "q".into(),
+                detail: None,
+                file: None,
+                approval: false,
+                level: None,
+                must_ask_reason: None,
+                options: vec![],
+            },
+        )
+        .unwrap();
+    assert_eq!(t.state, TicketState::Blocked);
+    e.eng.idle();
+    assert!(!e.eng.at_work(), "blocked by a question");
+    e.eng.create(P, nt("proposed", true)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 3).state, TicketState::Backlog);
+    assert!(!e.eng.at_work(), "a proposed ticket");
+}
+
+/// Samples `at_work` while the merge of T-1 waits five more times: never work.
+fn rests_while_the_merge_waits(e: &Env) {
+    wait_until("merge_waiting", || has_event(e, 1, "merge_waiting"));
+    wait_until("resting", || !e.eng.at_work());
+    let seen = merge_waits(e);
+    while merge_waits(e) < seen + 5 {
+        assert!(!e.eng.at_work(), "a waiting merge counted as work");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_merge_waiting_for_local_edits_is_not_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "ticket\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    e.eng.approve(P, 1).unwrap();
+    rests_while_the_merge_waits(&e);
+    run_git(&e.repo_path, &["checkout", "--", "a.txt"]);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn a_merge_waiting_for_a_lock_is_not_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    let lock = hold_lock(&e, "refs/heads/main.lock");
+    e.eng.approve(P, 1).unwrap();
+    rests_while_the_merge_waits(&e);
+    std::fs::remove_file(&lock).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn a_waiting_merge_that_checks_again_is_board_work() {
+    let marker = tempfile::tempdir().unwrap();
+    let marker = marker.path().join("slow");
+    let cmd = format!("if [ -e '{}' ]; then sleep 1; fi", marker.display());
+    let Some(e) = env(json!({
+        "check_command": cmd,
+        "rerun_checks_before_merge": "when_base_moved",
+    })) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "ticket\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_until("merge_waiting", || has_event(&e, 1, "merge_waiting"));
+    wait_until("resting", || !e.eng.at_work());
+    std::fs::write(&marker, "").unwrap();
+    // The base moves; the local edits stay uncommitted.
+    std::fs::write(e.repo_path.join("other.txt"), "o\n").unwrap();
+    run_git(&e.repo_path, &["add", "other.txt"]);
+    run_git(&e.repo_path, &["commit", "-q", "-m", "other"]);
+    wait_until("checks again", || is(&e, 1, ChecksState::Running));
+    assert!(e.eng.at_work(), "checking again");
+    run_git(&e.repo_path, &["checkout", "--", "a.txt"]);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn a_start_held_by_a_short_limit_is_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    assert!(e.eng.at_work(), "held by a short limit");
+    limit(&e, Some(20_000));
+    assert!(!e.eng.at_work(), "a limit over 5 hours away");
+    limit(&e, Some(2_000));
+    *e.host.quiet.lock().unwrap() = true;
+    assert!(!e.eng.at_work(), "everything stopped");
+    *e.host.quiet.lock().unwrap() = false;
+    *e.host.held_since.lock().unwrap() = Some(e.host.now_ms() + 1);
+    assert!(!e.eng.at_work(), "made before the stop");
+    *e.host.held_since.lock().unwrap() = None;
+    assert!(e.eng.at_work());
+    limit(&e, None);
+    e.eng.limit_tick();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn a_start_held_in_another_workspace_is_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    limit(&e, Some(2_000));
+    e.eng.create("q", nt("x", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(
+        e.eng.detail("q", 1).unwrap().ticket.state,
+        TicketState::Backlog
+    );
+    assert!(e.eng.at_work());
+}
+
+#[test]
+fn tickets_that_cannot_start_are_not_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("proposed", true)).unwrap();
+    e.eng.idle();
+    assert!(!e.eng.at_work(), "a proposed ticket");
+
+    let Some(e) = env(json!({})) else { return };
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    planned(&e);
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.plan_approved_ms = None;
+                Ok(Vec::new())
+            })
+        })
+        .unwrap();
+    assert!(!e.eng.at_work(), "a plan without approval");
+
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    assert!(!e.eng.at_work(), "auto_start off");
+
+    let Some(e) = env(json!({"max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    limit(&e, Some(2_000));
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    assert!(!e.eng.at_work(), "no free slot");
+}
+
+#[test]
+fn a_sent_back_ticket_held_by_a_limit_is_board_work() {
+    let Some((e, _)) = full_board_with_a_review(json!({})) else {
+        return;
+    };
+    force(&e, 4, TicketState::Done, None);
+    reviewer_says_no(&e, 1);
+    limit(&e, Some((e.host.now_ms() + 60 * 60 * 1000) / 1000));
+    assert!(waits_for_slot(&e, 1));
+    assert!(!e.eng.at_work(), "the board is full");
+    to_review(&e, 2, "two.txt", "two\n");
+    assert!(waits_for_slot(&e, 1));
+    assert!(e.eng.at_work(), "a slot is free");
+}
+
 /// A board on `trunk` whose check command moves the base under it `races`
 /// times, so a merge loses until then.
 fn racing(races: u32, mut cfg: Value) -> Option<(Env, tempfile::TempDir)> {
