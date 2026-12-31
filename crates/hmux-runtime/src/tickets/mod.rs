@@ -17,6 +17,7 @@ pub mod live_checks;
 pub mod machine;
 pub mod merge;
 pub mod merger;
+pub mod moves;
 pub mod open_tickets;
 pub mod overview;
 pub mod plan;
