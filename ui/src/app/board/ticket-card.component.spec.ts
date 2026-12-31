@@ -366,12 +366,12 @@ describe('TicketCardComponent with Proof', () => {
 describe('TicketCardComponent while hmux plans it', () => {
   const card = (autoPlan: TicketDto['autoPlan'], over: Partial<TicketDto> = {}, planning = false) =>
     render({ state: 'backlog', agentId: null, branch: null, proposed: true, createdByLabel: 'chat', autoPlan, ...over }, 100_000, null, planning);
-  const line = (el: HTMLElement) => el.querySelector('.line')?.textContent ?? '';
+  const said = (el: HTMLElement) => el.querySelector('.line')?.textContent ?? '';
 
   it('says where planning stands in place of Draft', () => {
     for (const [phase, words] of [['queued', 'Waiting to be planned'], ['planning', 'Planning']] as const) {
       const el = card(phase);
-      expect(line(el)).toBe(`${words} · From chat`);
+      expect(said(el)).toBe(`${words} · From chat`);
       expect(el.textContent).not.toMatch(/draft/i);
       expect(el.classList.contains('blocked')).toBe(false);
       TestBed.resetTestingModule();
@@ -380,7 +380,7 @@ describe('TicketCardComponent while hmux plans it', () => {
 
   it('turns amber and shows the question while it asks', () => {
     const el = card('asking', { autoPlanQuestion: 'Which store?' }, true);
-    expect(line(el)).toBe('Needs your answer');
+    expect(said(el)).toBe('Needs your answer');
     expect(el.querySelector('.ask')?.textContent).toBe('Which store?');
     expect(el.querySelector('.line')?.getAttribute('data-kind')).toBe('needs');
     expect(el.classList.contains('blocked')).toBe(true);
@@ -389,7 +389,7 @@ describe('TicketCardComponent while hmux plans it', () => {
 
   it('turns amber when it could not be planned', () => {
     const el = card('failed');
-    expect(line(el)).toBe('Couldn’t plan');
+    expect(said(el)).toBe('Couldn’t plan');
     expect(el.classList.contains('blocked')).toBe(true);
     expect(ticketDot({ state: 'backlog', autoPlan: 'failed' })).toBe('needs_you');
   });
@@ -402,22 +402,22 @@ describe('TicketCardComponent while hmux plans it', () => {
 
   it('shows a finished plan even with its planner still open', () => {
     const el = card('ready', {}, true);
-    expect(line(el)).toBe('Needs your approval');
+    expect(said(el)).toBe('Needs your approval');
     expect(el.classList.contains('planning')).toBe(false);
   });
 
   it('turns amber when a plan needs approval', () => {
     const el = card('ready');
-    expect(line(el)).toBe('Needs your approval');
+    expect(said(el)).toBe('Needs your approval');
     expect(el.querySelector('.line')?.getAttribute('data-kind')).toBe('needs');
     expect(el.classList.contains('blocked')).toBe(true);
     expect(ticketDot({ state: 'backlog', autoPlan: 'ready' })).toBe('needs_you');
   });
 
   it('names the ticket an unplanned one waits for, once', () => {
-    expect(line(card('queued', { startsAfter: 3, waiting: true }))).toBe('Waiting for T-3 · From chat');
+    expect(said(card('queued', { startsAfter: 3, waiting: true }))).toBe('Waiting for T-3 · From chat');
     TestBed.resetTestingModule();
-    expect(line(card('queued', { startsAfter: 3, waiting: false }))).toBe('Waiting to be planned · From chat');
+    expect(said(card('queued', { startsAfter: 3, waiting: false }))).toBe('Waiting to be planned · From chat');
   });
 
   it('names a waited-for sub-task by its epic label while unplanned', () => {
@@ -425,7 +425,7 @@ describe('TicketCardComponent while hmux plans it', () => {
     f.componentRef.setInput('ticket', { id: 3, title: 'x', state: 'backlog', autoPlan: 'queued', startsAfter: 2, waiting: true, retries: 0 } as TicketDto);
     f.componentRef.setInput('waitsFor', { id: 2, parentId: 1, subtaskIndex: 1 } as TicketDto);
     f.detectChanges();
-    expect(line(f.nativeElement as HTMLElement)).toBe('Waiting for T-1.1');
+    expect(said(f.nativeElement as HTMLElement)).toBe('Waiting for T-1.1');
   });
 
   const withInputs = (over: Partial<TicketDto>, inputs: Record<string, unknown>) => {
@@ -439,7 +439,6 @@ describe('TicketCardComponent while hmux plans it', () => {
     return f.nativeElement as HTMLElement;
   };
   const who = (el: HTMLElement) => el.querySelector('.who')!.textContent!.trim();
-  const line = (el: HTMLElement) => el.querySelector('.line')?.textContent;
 
   it('names its machine after who has it, on a linked board only', () => {
     expect(who(withInputs({ state: 'backlog' }, { machine: 'devbox' }))).toBe('Not started · devbox');
@@ -449,17 +448,17 @@ describe('TicketCardComponent while hmux plans it', () => {
 
   it('says where merged work still is', () => {
     const done = (proof: TicketDto['proof']) => withInputs({ state: 'done', proof }, { unbrought: 'devbox' });
-    expect(line(done(undefined))).toBe('Merged on devbox');
-    expect(line(done('proved'))).toBe('Merged on devbox · proved');
-    expect(line(done('partly'))).toBe('Merged on devbox · not fully proved');
+    expect(said(done(undefined))).toBe('Merged on devbox');
+    expect(said(done('proved'))).toBe('Merged on devbox · proved');
+    expect(said(done('partly'))).toBe('Merged on devbox · not fully proved');
     expect(done(undefined).querySelector('.dot[data-status="there"]')).not.toBeNull();
     expect(done(undefined).querySelector('.tick')).toBeNull();
-    expect(line(withInputs({ state: 'done' }, {}))).toBe('Merged');
+    expect(said(withInputs({ state: 'done' }, {}))).toBe('Merged');
   });
 
   it('says a ticket is on its way', () => {
-    expect(line(withInputs({ state: 'backlog', moving: { machine: 'devbox', out: true } }, {}))).toBe('Moving to devbox');
-    expect(line(withInputs({ state: 'backlog', moving: { machine: 'This Mac', out: false } }, {}))).toBe('Arriving from This Mac');
+    expect(said(withInputs({ state: 'backlog', moving: { machine: 'devbox', out: true } }, {}))).toBe('Moving to devbox');
+    expect(said(withInputs({ state: 'backlog', moving: { machine: 'This Mac', out: false } }, {}))).toBe('Arriving from This Mac');
   });
 
   it('is dimmed with no timer while its machine is away', () => {
