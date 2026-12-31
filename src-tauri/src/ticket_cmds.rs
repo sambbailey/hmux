@@ -254,6 +254,12 @@ pub async fn ticket_open_mock(app: AppHandle, workspace_id: String, id: u32) -> 
     open_ticket_path(app, "ticket_mock_path", args).await
 }
 
+/// The ticket's saved mock as HTML (asked of a remote's hmux).
+#[tauri::command(async)]
+pub fn ticket_mock_html(app: AppHandle, workspace_id: String, id: u32) -> Result<String, String> {
+    api::ticket_mock_html(&TauriHost(app), api::TicketMockArgs { workspace_id, id })
+}
+
 async fn open_ticket_path(
     app: AppHandle,
     method: &'static str,

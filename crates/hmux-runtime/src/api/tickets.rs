@@ -298,6 +298,11 @@ pub fn ticket_mock_path<H: Host>(
     c::ticket_mock_path(engine(host)?, &a.workspace_id, a.id).map_err(msg)
 }
 
+/// The ticket's saved mock as HTML, so another Mac can open a copy.
+pub fn ticket_mock_html<H: Host>(host: &H, a: TicketMockArgs) -> Result<String, String> {
+    c::ticket_mock_html(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketResumeArgs {

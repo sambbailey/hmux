@@ -1710,6 +1710,33 @@ fn home_commands_file_answers_for_home_only() {
 }
 
 #[test]
+fn ticket_mock_html_refuses_a_huge_mock() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "T", "description": "", "acceptance": "", "draft": true}),
+    )
+    .unwrap();
+    let id = t["id"].as_u64().unwrap() as u32;
+    let eng = h.engine.clone().unwrap();
+    let saved = crate::tickets::plan::plan_save_mock(&eng, "p", id, "<p>x</p>".into()).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&saved)
+        .unwrap()
+        .set_len(10_000_001)
+        .unwrap();
+    let err = dispatch(
+        &h,
+        "ticket_mock_html",
+        json!({"workspaceId": "p", "id": id}),
+    )
+    .unwrap_err();
+    assert_eq!(err.message, "the mock is too large to open");
+}
+
+#[test]
 fn ticket_paths_name_the_mock_and_a_file_of_the_work() {
     let h = host_with_board();
     let t = dispatch(
@@ -1730,7 +1757,13 @@ fn ticket_paths_name_the_mock_and_a_file_of_the_work() {
     let mock = json!({"workspaceId": "p", "id": id});
     let err = dispatch(&h, "ticket_mock_path", mock.clone()).unwrap_err();
     assert_eq!(err.message, format!("T-{id} has no mock"));
+    let err = dispatch(&h, "ticket_mock_html", mock.clone()).unwrap_err();
+    assert_eq!(err.message, format!("T-{id} has no mock"));
     let saved = crate::tickets::plan::plan_save_mock(&eng, "p", id, "<p>x</p>".into()).unwrap();
+    assert_eq!(
+        dispatch(&h, "ticket_mock_html", mock.clone()).unwrap(),
+        json!("<p>x</p>")
+    );
     assert_eq!(
         dispatch(&h, "ticket_mock_path", mock).unwrap(),
         json!(saved)
