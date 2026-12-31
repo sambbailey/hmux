@@ -1,5 +1,7 @@
 //! Settings, usage and hook-install commands.
 
+use hmux_core::full_run::{self, RunsSetting};
+use hmux_core::machine_conf;
 use serde::Deserialize;
 
 use crate::agent_limits::AgentLimitsDto;
@@ -90,6 +92,36 @@ pub fn get_context_windows<H: Host>(
         .iter()
         .map(|(k, v)| (k.clone(), *v))
         .collect())
+}
+
+/// This machine's number of full test runs at once (`HMUX_FULL_RUNS`).
+pub fn get_full_runs<H: Host>(_: &H, _: NoArgs) -> Result<RunsSetting, String> {
+    Ok(full_run::setting())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FullRunsArgs {
+    pub runs: usize,
+}
+
+/// Save the number of full runs at once in machine.conf, keeping the rest of
+/// the file. Refused while hmux's own environment sets it.
+pub fn set_full_runs<H: Host>(_: &H, a: FullRunsArgs) -> Result<RunsSetting, String> {
+    if !(1..=full_run::MAX_RUNS).contains(&a.runs) {
+        return Err(format!(
+            "full runs at once must be 1 to {}",
+            full_run::MAX_RUNS
+        ));
+    }
+    if machine_conf::env_value(full_run::RUNS_ENV).is_some() {
+        return Err(format!(
+            "{} is set in hmux's environment",
+            full_run::RUNS_ENV
+        ));
+    }
+    let path = machine_conf::path().ok_or("no home folder for machine.conf")?;
+    full_run::save_limit(&path, a.runs).map_err(|e| format!("{e:#}"))?;
+    Ok(full_run::setting())
 }
 
 pub fn get_settings<H: Host>(host: &H, _: NoArgs) -> Result<SettingsDto, String> {

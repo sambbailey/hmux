@@ -709,6 +709,8 @@ pub fn run() {
             commands::git_push,
             commands::get_usage_status,
             commands::get_context_windows,
+            commands::get_full_runs,
+            commands::set_full_runs,
             commands::refresh_usage,
             commands::get_agent_limits,
             commands::machine_stats,

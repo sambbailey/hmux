@@ -51,6 +51,13 @@ describe('HmuxApi', () => {
     expect(listen.mock.calls.at(-1)?.[0]).toBe('voice:event');
   });
 
+  it('getFullRuns and setFullRuns invoke the full-runs commands', async () => {
+    await new HmuxApi().getFullRuns();
+    expect(invoke.mock.calls.at(-1)?.[0]).toBe('get_full_runs');
+    await new HmuxApi().setFullRuns(3);
+    expect(invoke).toHaveBeenCalledWith('set_full_runs', { runs: 3 });
+  });
+
   it('createAgent invokes create_agent', async () => {
     await new HmuxApi().createAgent('w1', 'bob');
     expect(invoke).toHaveBeenCalledWith('create_agent', { workspaceId: 'w1', name: 'bob', kind: 'claude' });

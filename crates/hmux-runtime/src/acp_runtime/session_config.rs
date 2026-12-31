@@ -179,7 +179,6 @@ impl AcpRuntime {
     }
 
     pub(super) fn new_session(&self, agent_id: &str, tab: &mut Tab) {
-        let cwd = self.cwd(agent_id);
         if let Some(conn) = tab.conn.as_mut() {
             Self::request(
                 conn,

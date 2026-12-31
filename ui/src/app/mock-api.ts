@@ -123,6 +123,7 @@ import type {
   ProofCheckDto,
   ProofCriterionDto,
   ProofViewDto,
+  FullRunsDto,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
@@ -2338,6 +2339,15 @@ export class MockHmuxApi implements Api {
   async setUsageCardOpen(_open: boolean): Promise<void> {}
   async getContextWindows(): Promise<Record<string, number>> {
     return { 'claude-opus-5-5': 400_000 };
+  }
+  private fullRuns = 2;
+  async getFullRuns(): Promise<FullRunsDto> {
+    return { runs: this.fullRuns, max: 8, fromEnv: false, note: null };
+  }
+  async setFullRuns(runs: number): Promise<FullRunsDto> {
+    if (runs < 1 || runs > 8) throw new Error('full runs at once must be 1 to 8');
+    this.fullRuns = runs;
+    return this.getFullRuns();
   }
   async machineStats(): Promise<MachineStatsDto | null> {
     return mockMachine(this.usageKind, this.state.workspaces.flatMap((w) => w.agents));

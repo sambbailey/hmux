@@ -1274,6 +1274,18 @@ pub fn get_context_windows(app: AppHandle) -> std::collections::BTreeMap<String,
     api::get_context_windows(&TauriHost(app), api::NoArgs {}).expect("context windows cannot fail")
 }
 
+/// This machine's number of full test runs at once.
+#[tauri::command]
+pub fn get_full_runs(app: AppHandle) -> CmdResult<hmux_core::full_run::RunsSetting> {
+    api::get_full_runs(&TauriHost(app), api::NoArgs {})
+}
+
+/// Save the number of full test runs at once in machine.conf.
+#[tauri::command]
+pub fn set_full_runs(app: AppHandle, runs: usize) -> CmdResult<hmux_core::full_run::RunsSetting> {
+    api::set_full_runs(&TauriHost(app), api::FullRunsArgs { runs })
+}
+
 /// Poll state for the usage card ("next check in 4m").
 #[tauri::command]
 pub fn get_usage_status(app: AppHandle) -> UsageStatusDto {
