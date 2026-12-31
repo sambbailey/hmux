@@ -4,12 +4,15 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use crate::acp_runtime::TicketTools;
+
 use crate::tickets::board_tools::Order;
 use crate::tickets::db::Db;
 use crate::tickets::engine::TicketEngine;
 use crate::tickets::fake_host::{FakeHost, HostCall};
 use crate::tickets::{
-    config, BranchState, BranchWait, CreatedBy, NewTicket, Ticket, TicketKind, TicketState, Wait,
+    config, BranchState, BranchWait, CreatedBy, NewTicket, PlanStep, StepStatus, Ticket,
+    TicketKind, TicketState, Wait,
 };
 
 const P: &str = "p";
@@ -375,4 +378,232 @@ fn branch_tick_does_nothing_while_everything_is_stopped() {
     e.eng.branch_tick();
     e.eng.idle();
     assert_eq!(state(&e, id), TicketState::InProgress);
+}
+
+// ---- the progress line ----
+
+/// Epoch ms now: commits are compared with the clock by their author date.
+fn real_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// A ticket at work, with its worktree.
+fn working(e: &Env, plan: &[(&str, bool)]) -> (u32, PathBuf) {
+    e.host.set_now(real_now());
+    let id = add(e, json!([]));
+    assert_eq!(state(e, id), TicketState::InProgress);
+    if !plan.is_empty() {
+        let plan: Vec<PlanStep> = plan
+            .iter()
+            .enumerate()
+            .map(|(i, (title, done))| PlanStep {
+                n: i as u32 + 1,
+                title: title.to_string(),
+                files: vec![],
+                new_files: vec![],
+                change: "c".into(),
+                check: "c".into(),
+                status: if *done {
+                    StepStatus::Done
+                } else {
+                    StepStatus::Todo
+                },
+                note: String::new(),
+                sub: None,
+            })
+            .collect();
+        e.eng.with_db(|db| db.set_plan(P, id, &plan)).unwrap();
+        e.eng
+            .with_db(|db| {
+                db.transition(P, id, |t| {
+                    t.plan_approved_ms = Some(1);
+                    Ok(vec![])
+                })
+            })
+            .unwrap();
+    }
+    let run = e.eng.detail(P, id).unwrap().run.unwrap();
+    (id, run.worktree_path)
+}
+
+fn agent(e: &Env, id: u32) -> String {
+    e.eng.detail(P, id).unwrap().run.unwrap().agent_id
+}
+
+fn note(e: &Env, id: u32, text: &str) {
+    e.eng
+        .call(&agent(e, id), "ticket_progress", &json!({"text": text}))
+        .unwrap();
+}
+
+fn line(e: &Env, id: u32) -> Option<String> {
+    ticket(e, id).progress_line()
+}
+
+/// A commit in the worktree with the subject `subject`.
+fn work(wt: &Path, subject: &str) {
+    let n = std::fs::read_dir(wt).unwrap().count();
+    std::fs::write(wt.join(format!("f{n}")), subject).unwrap();
+    git(wt, &["add", "."]);
+    git(wt, &["commit", "-q", "-m", subject]);
+}
+
+/// A commit written an hour ago.
+fn old_work(wt: &Path, name: &str) {
+    std::fs::write(wt.join(name), name).unwrap();
+    git(wt, &["add", "."]);
+    let date = format!("{} +0000", real_now() / 1000 - 3600);
+    git(wt, &["commit", "-q", "--date", &date, "-m", name]);
+}
+
+#[test]
+fn a_commit_replaces_a_stale_note_until_a_newer_one() {
+    let Some(e) = env() else { return };
+    let (id, wt) = working(&e, &[]);
+    note(&e, id, "Waiting: planning-page not merged yet.");
+    look(&e);
+    assert_eq!(
+        line(&e, id).as_deref(),
+        Some("Waiting: planning-page not merged yet.")
+    );
+    work(&wt, "fix(proof): colours mixed");
+    look(&e);
+    assert_eq!(line(&e, id).as_deref(), Some("colours mixed"));
+    note(&e, id, "writing the tests");
+    look(&e);
+    assert_eq!(line(&e, id).as_deref(), Some("writing the tests"));
+}
+
+#[test]
+fn a_plan_leads_the_subject_with_the_finished_steps() {
+    let Some(e) = env() else { return };
+    let (id, wt) = working(&e, &[("one", true), ("two", false)]);
+    note(&e, id, "on two");
+    work(&wt, "colours mixed");
+    look(&e);
+    assert_eq!(line(&e, id).as_deref(), Some("1/2 · colours mixed"));
+    e.eng
+        .call(
+            &agent(&e, id),
+            "ticket_step_done",
+            &json!({"n": 2, "note": "done"}),
+        )
+        .unwrap();
+    look(&e);
+    assert_eq!(line(&e, id).as_deref(), Some("step 2/2: two"));
+}
+
+#[test]
+fn a_commit_prefix_is_dropped() {
+    use super::short_subject;
+    for (subject, want) in [
+        ("fix(proof): colours", "colours"),
+        ("feat: a", "a"),
+        ("fix!: b", "b"),
+        ("refactor(x)!: c", "c"),
+        ("T-42: kept", "T-42: kept"),
+        ("Merge: kept", "Merge: kept"),
+        ("fix(open: kept", "fix(open: kept"),
+        ("fix:kept", "fix:kept"),
+        ("fix: docs: once", "docs: once"),
+        ("plain words", "plain words"),
+    ] {
+        assert_eq!(short_subject(subject), want, "{subject}");
+    }
+}
+
+#[test]
+fn merging_the_base_in_keeps_the_note() {
+    let Some(e) = env() else { return };
+    let (id, wt) = working(&e, &[]);
+    note(&e, id, "note");
+    commit(e.repo(), "base-moves.txt");
+    git(&wt, &["merge", "-q", "--no-ff", "--no-edit", "main"]);
+    look(&e);
+    assert_eq!(line(&e, id).as_deref(), Some("note"));
+    // With a conflict, resolved by hand.
+    std::fs::write(wt.join("clash"), "mine").unwrap();
+    git(&wt, &["add", "."]);
+    git(&wt, &["commit", "-q", "-m", "mine"]);
+    note(&e, id, "second note");
+    std::fs::write(e.repo().join("clash"), "theirs").unwrap();
+    git(e.repo(), &["add", "."]);
+    git(e.repo(), &["commit", "-q", "-m", "theirs"]);
+    let st = Command::new("git")
+        .arg("-C")
+        .arg(&wt)
+        .args(["merge", "-q", "main"])
+        .output()
+        .unwrap();
+    assert!(!st.status.success(), "a conflict");
+    std::fs::write(wt.join("clash"), "both").unwrap();
+    git(&wt, &["add", "."]);
+    git(&wt, &["commit", "-q", "-m", "resolved"]);
+    look(&e);
+    assert_eq!(line(&e, id).as_deref(), Some("second note"));
+}
+
+#[test]
+fn rebasing_older_commits_keeps_the_note_and_older_commits_do_not_count() {
+    let Some(e) = env() else { return };
+    let (id, wt) = working(&e, &[]);
+    old_work(&wt, "older");
+    note(&e, id, "note");
+    commit(e.repo(), "base-moves.txt");
+    git(&wt, &["rebase", "-q", "main"]);
+    look(&e);
+    assert_eq!(line(&e, id).as_deref(), Some("note"));
+    // Written before the note, though the line never saw it.
+    old_work(&wt, "older still");
+    look(&e);
+    assert_eq!(line(&e, id).as_deref(), Some("note"));
+}
+
+#[test]
+fn with_no_note_the_first_commit_shows() {
+    let Some(e) = env() else { return };
+    let (id, wt) = working(&e, &[]);
+    look(&e);
+    assert_eq!(line(&e, id), None);
+    work(&wt, "first thing");
+    look(&e);
+    assert_eq!(line(&e, id).as_deref(), Some("first thing"));
+}
+
+#[test]
+fn a_reset_empties_the_line() {
+    let Some(e) = env() else { return };
+    let (id, wt) = working(&e, &[]);
+    note(&e, id, "note");
+    work(&wt, "a commit");
+    look(&e);
+    e.eng
+        .with_db(|db| crate::tickets::plan::reset_plan(db, P, id))
+        .unwrap();
+    let t = ticket(&e, id);
+    assert_eq!(t.progress_line(), None);
+    assert_eq!((t.progress_ms, t.progress_tip), (None, None));
+}
+
+#[test]
+fn every_surface_shows_the_same_line() {
+    let Some(e) = env() else { return };
+    let (id, wt) = working(&e, &[("one", true)]);
+    note(&e, id, "note");
+    work(&wt, "colours mixed");
+    look(&e);
+    let want = "1/1 · colours mixed";
+    let board = crate::tickets::commands::board_state(&e.eng, P).unwrap();
+    assert_eq!(board.tickets[0].progress.as_deref(), Some(want));
+    let detail = crate::tickets::commands::ticket_detail(&e.eng, P, id).unwrap();
+    assert_eq!(detail.ticket.progress.as_deref(), Some(want));
+    let open = crate::tickets::open_tickets::open_tickets(&e.eng, P, real_now()).unwrap();
+    assert_eq!(open[0].progress.as_deref(), Some(want));
+    for (tool, args) in [("board_list", json!({})), ("board_get", json!({"id": id}))] {
+        let out = e.eng.board_call("chat", P, tool, &args).unwrap();
+        assert!(out.contains(want), "{tool}: {out}");
+    }
 }

@@ -1031,12 +1031,15 @@ pub(super) fn reset_plan(db: &mut super::db::Db, project: &str, id: u32) -> Resu
         db.set_plan(project, id, &plan)?;
     }
     db.set_plan_change(project, id, None)?;
-    if t.plan_approved_ms.is_some() {
-        db.transition(project, id, |t| {
-            t.plan_approved_ms = None;
-            Ok(vec![])
-        })?;
-    }
+    // The next run does not begin with this one's progress line.
+    db.transition(project, id, |t| {
+        t.plan_approved_ms = None;
+        t.progress = None;
+        t.progress_ms = None;
+        t.progress_tip = None;
+        t.progress_commit = None;
+        Ok(vec![])
+    })?;
     Ok(())
 }
 

@@ -429,7 +429,7 @@ fn ticket_dto(
         starts_after: t.starts_after.iter().find_map(Wait::ticket),
         waiting: false,
         waits_for: Vec::new(),
-        progress: t.progress.clone(),
+        progress: t.progress_line(),
         behind_base: t.behind_base,
         base_conflicts: t.base_conflicts.clone(),
         rebase_status: t.rebase_status.clone(),

@@ -174,6 +174,16 @@ pub struct Ticket {
     pub created_by: CreatedBy,
     pub proposed: bool,
     pub progress: Option<String>,
+    /// When `progress` was last set (ms).
+    #[serde(default)]
+    pub progress_ms: Option<u64>,
+    /// The branch's commit then.
+    #[serde(default)]
+    pub progress_tip: Option<String>,
+    /// The subject of a commit made since: what to show instead (see
+    /// [`Ticket::progress_line`]).
+    #[serde(default)]
+    pub progress_commit: Option<String>,
     pub behind_base: bool,
     pub created_ms: u64,
     pub updated_ms: u64,
@@ -332,6 +342,24 @@ fn label_of(id: u32, parent: Option<u32>, sub_no: Option<u32>) -> String {
 
 pub const REBASE_QUEUED: &str = "queued";
 pub const REBASE_SENT: &str = "sent";
+
+impl Ticket {
+    /// The line that says where the work stands: the agent's last note, or the
+    /// newest commit when that is newer, led by the count of finished steps.
+    pub fn progress_line(&self) -> Option<String> {
+        let Some(subject) = &self.progress_commit else {
+            return self.progress.clone();
+        };
+        // An epic's copy of its sub-tasks' steps is never marked done.
+        let own = || self.plan.iter().filter(|s| s.sub.is_none());
+        let total = own().count();
+        if total == 0 {
+            return Some(subject.clone());
+        }
+        let done = own().filter(|s| s.status == StepStatus::Done).count();
+        Some(format!("{done}/{total} · {subject}"))
+    }
+}
 
 /// An epic whose lead is on the job: In Progress, Blocked or Review.
 pub fn is_open_epic(t: &Ticket) -> bool {

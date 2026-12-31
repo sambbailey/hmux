@@ -1,5 +1,6 @@
 //! Looks at the git branches tickets care about, on a timer and with no agent
-//! running: whether a branch a ticket starts after is merged yet. Everything it
+//! running: whether a branch a ticket starts after is merged yet, and whether a
+//! ticket at work has a commit newer than its progress line. Everything it
 //! finds is saved, so the scheduler and the board never run git themselves.
 
 use std::collections::{BTreeMap, HashMap};
@@ -8,7 +9,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde_json::json;
 
-use super::engine::TicketEngine;
+use super::engine::{snapshot, TicketEngine};
 use super::{config, git, BranchState, BranchWait, TicketState, Wait};
 use crate::eventlog;
 
@@ -29,6 +30,38 @@ struct Looked {
     base: String,
     /// Tickets with a branch still to be merged, and their lists.
     waits: Vec<(u32, Vec<Wait>)>,
+    /// Tickets at work, whose commits may replace their progress line.
+    working: Vec<Working>,
+}
+
+#[derive(PartialEq)]
+struct Working {
+    id: u32,
+    run_id: i64,
+    branch: String,
+    base: String,
+    progress_ms: Option<u64>,
+    /// The branch's commit when the line was set.
+    after: Option<String>,
+    since_ms: u64,
+}
+
+/// `s` without a commit prefix like `fix(proof):`.
+pub(super) fn short_subject(s: &str) -> &str {
+    let Some((head, rest)) = s.split_once(": ") else {
+        return s;
+    };
+    let head = head.strip_suffix('!').unwrap_or(head);
+    let word = match head.split_once('(') {
+        Some((word, scope)) if scope.ends_with(')') => word,
+        Some(_) => return s,
+        None => head,
+    };
+    if !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase()) {
+        rest
+    } else {
+        s
+    }
 }
 
 /// `w` as it is now. `tip` is the branch's commit, None once it is deleted.
@@ -97,21 +130,42 @@ impl TicketEngine {
     }
 
     fn try_check_branches(&self, project: &str) -> Result<()> {
-        let (waits, cfg) = self.with_db(|db| {
-            let waits: Vec<(u32, Vec<Wait>)> = db
-                .tickets(project)?
-                .into_iter()
-                .filter(|t| t.state == TicketState::Backlog)
-                .filter(|t| {
-                    t.starts_after
-                        .iter()
-                        .any(|w| matches!(w, Wait::Branch(b) if b.state != BranchState::Merged))
-                })
-                .map(|t| (t.id, t.starts_after))
-                .collect();
-            Ok::<_, anyhow::Error>((waits, config::load(db, project)?))
+        let (waits, working, cfg) = self.with_db(|db| {
+            let mut waits = Vec::new();
+            let mut working = Vec::new();
+            for t in db.tickets(project)? {
+                match t.state {
+                    TicketState::Backlog => {
+                        let open = |w: &Wait| {
+                            matches!(w, Wait::Branch(b) if b.state != BranchState::Merged)
+                        };
+                        if t.starts_after.iter().any(open) {
+                            waits.push((t.id, t.starts_after));
+                        }
+                    }
+                    TicketState::InProgress | TicketState::Blocked | TicketState::Review => {
+                        let Some(run) = db.active_run(project, t.id)? else {
+                            continue;
+                        };
+                        let Some(base) = snapshot(&run).and_then(|c| c.base_branch) else {
+                            continue;
+                        };
+                        working.push(Working {
+                            id: t.id,
+                            run_id: run.id,
+                            branch: run.branch,
+                            base,
+                            progress_ms: t.progress_ms,
+                            after: t.progress_tip,
+                            since_ms: t.progress_ms.unwrap_or(run.started_ms),
+                        });
+                    }
+                    TicketState::Done => {}
+                }
+            }
+            Ok::<_, anyhow::Error>((waits, working, config::load(db, project)?))
         })?;
-        if waits.is_empty() {
+        if waits.is_empty() && working.is_empty() {
             self.branch_watch().seen.remove(project);
             return Ok(());
         }
@@ -121,19 +175,24 @@ impl TicketEngine {
         // Before the base is read, so that a merge followed at once by the
         // delete is never seen as a delete alone.
         let tips = git::branch_tips(&repo)?;
-        let Some(base) = cfg
+        // Empty when there is none: no branch can be judged then.
+        let base = cfg
             .base_branch
             .or_else(|| git::current_branch(&repo))
             .filter(|b| tips.contains_key(b))
-        else {
-            return Ok(());
+            .unwrap_or_default();
+        let looked = Looked {
+            tips,
+            base,
+            waits,
+            working,
         };
-        let looked = Looked { tips, base, waits };
         if self.branch_watch().seen.get(project) == Some(&looked) {
             return Ok(());
         }
         let (mut moved, mut learned) = (false, false);
-        for (id, list) in &looked.waits {
+        let waits = looked.waits.iter().filter(|_| !looked.base.is_empty());
+        for (id, list) in waits {
             for old in list {
                 let Wait::Branch(b) = old else { continue };
                 let tip = looked.tips.get(&b.name).map(String::as_str);
@@ -145,13 +204,46 @@ impl TicketEngine {
                 learned |= new.own != b.own;
             }
         }
+        let mut spoke = false;
+        for w in &looked.working {
+            spoke |= self.take_commit(project, &repo, w)?;
+        }
         self.branch_watch().seen.insert(project.to_string(), looked);
         if moved {
             self.after(project);
-        } else if learned {
+        } else if learned || spoke {
             self.host().board_changed(project);
         }
         Ok(())
+    }
+
+    /// Save the subject of a commit newer than `w`'s progress line, unless a
+    /// new line was set since it was read. True when the text changed.
+    fn take_commit(&self, project: &str, repo: &Path, w: &Working) -> Result<bool> {
+        let after = w.after.as_deref();
+        let subject = match git::newest_own_commit(repo, &w.branch, &w.base, after, w.since_ms) {
+            Ok(Some(s)) => short_subject(&s).to_string(),
+            // Nothing new, or a branch git cannot read: leave the line be.
+            Ok(None) => return Ok(false),
+            Err(e) => {
+                eventlog::log(format!("branch watch {project}/T-{}: {e:#}", w.id));
+                return Ok(false);
+            }
+        };
+        self.with_db(|db| {
+            if db.ticket(project, w.id)?.is_none() {
+                return Ok(false);
+            }
+            let mut changed = false;
+            db.transition(project, w.id, |t| {
+                if t.progress_ms == w.progress_ms && t.progress_commit.as_ref() != Some(&subject) {
+                    t.progress_commit = Some(subject);
+                    changed = true;
+                }
+                Ok(vec![])
+            })?;
+            Ok(changed)
+        })
     }
 
     /// Put `new` in the place of `old`, unless the list changed since it was

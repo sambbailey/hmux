@@ -136,6 +136,14 @@ struct AskClaim {
     slot: Claimed,
 }
 
+/// The agent's new word on where it stands, over any commit subject.
+fn set_progress(t: &mut Ticket, text: &str, now: u64, tip: Option<String>) {
+    t.progress = Some(text.to_string());
+    t.progress_ms = Some(now);
+    t.progress_tip = tip;
+    t.progress_commit = None;
+}
+
 impl TicketEngine {
     /// Deliver the user's answer to a blocked ticket. The agent's open
     /// `ticket_ask` receives it directly; when that call already timed out the
@@ -842,9 +850,10 @@ impl TicketEngine {
         }
         let (project, id) = (run.project_id.as_str(), run.ticket_id);
         let now = self.host().now_ms();
+        let tip = self.branch_tip(run);
         self.with_db(|db| {
             db.transition(project, id, |t| {
-                t.progress = Some(text.to_string());
+                set_progress(t, text, now, tip);
                 t.updated_ms = now;
                 Ok(vec![("progress".to_string(), json!({"text": text}))])
             })
@@ -852,6 +861,12 @@ impl TicketEngine {
         .map_err(|e| e.to_string())?;
         self.host().board_changed(project);
         Ok("Noted.".into())
+    }
+
+    /// The commit the run's branch is at. Runs git: not under the database lock.
+    fn branch_tip(&self, run: &Run) -> Option<String> {
+        let repo = self.repo_of(&run.project_id)?;
+        git::rev(&repo, &format!("refs/heads/{}", run.branch)).ok()
     }
 
     fn plan_approved(&self, run: &Run) -> bool {
@@ -866,6 +881,7 @@ impl TicketEngine {
         let n = args.get("n").and_then(Value::as_u64).unwrap_or(0) as u32;
         let note = arg(args, "note").trim().to_string();
         let now = self.host().now_ms();
+        let tip = self.branch_tip(run);
         let progress = self
             .with_db(|db| {
                 let t = db
@@ -887,7 +903,7 @@ impl TicketEngine {
                 }
                 db.set_plan(project, id, &plan)?;
                 db.transition(project, id, |t| {
-                    t.progress = Some(text.clone());
+                    set_progress(t, &text, now, tip);
                     t.updated_ms = now;
                     Ok(vec![(
                         "step_done".to_string(),

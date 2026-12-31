@@ -224,6 +224,42 @@ pub fn merged_by_name(repo: &Path, base: &str, branch: &str, since: &str) -> boo
     .is_ok_and(|log| log.lines().any(|l| l.starts_with(&subject)))
 }
 
+/// The subject of the newest commit of `branch`'s own line that is not a
+/// merge, not in `base` or `after`, and was written no earlier than `since_ms`.
+/// The author date outlives a rebase, so old commits rebased onto the base are
+/// not new work.
+pub fn newest_own_commit(
+    repo: &Path,
+    branch: &str,
+    base: &str,
+    after: Option<&str>,
+    since_ms: u64,
+) -> Result<Option<String>> {
+    let branch = format!("refs/heads/{branch}");
+    let not_base = format!("^refs/heads/{base}");
+    // A commit git no longer has cannot be left out.
+    let not_after = after
+        .filter(|a| rev(repo, a).is_ok())
+        .map(|a| format!("^{a}"));
+    let mut args = vec![
+        "log",
+        "--first-parent",
+        "--no-merges",
+        "--max-count=50",
+        "--format=%at %s",
+        &branch,
+        &not_base,
+    ];
+    args.extend(not_after.as_deref());
+    args.push("--");
+    let log = git(repo, &args)?;
+    Ok(log
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .find(|(at, _)| at.parse::<u64>().is_ok_and(|at| at >= since_ms / 1000))
+        .map(|(_, subject)| subject.to_string()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileChange {
     pub path: String,

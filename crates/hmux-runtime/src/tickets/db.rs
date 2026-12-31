@@ -265,6 +265,17 @@ CREATE TABLE ticket_moves (
 ALTER TABLE tickets ADD COLUMN waits TEXT NOT NULL DEFAULT '[]';
 UPDATE tickets SET waits = '[{"ticket":' || starts_after || '}]' WHERE starts_after IS NOT NULL;
 "#,
+    // When the progress line was set, so a later commit can take its place.
+    r#"
+ALTER TABLE tickets ADD COLUMN progress_ms INTEGER;
+ALTER TABLE tickets ADD COLUMN progress_tip TEXT;
+ALTER TABLE tickets ADD COLUMN progress_commit TEXT;
+UPDATE tickets SET progress_ms = (
+    SELECT MAX(e.ms) FROM ticket_events e
+    WHERE e.project_id = tickets.project_id AND e.ticket_id = tickets.id
+      AND e.kind IN ('progress', 'step_done')
+) WHERE progress IS NOT NULL;
+"#,
 ];
 
 const AUTO_PLAN_COLS: &str =
@@ -381,7 +392,7 @@ const GLOBAL_CONFIG_KEY: &str = "";
 
 const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
      position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots, \
-     base_conflicts, waits, rebase_status, rebase_at, kind, parent_id, sub_no, design, plan, plan_approved_ms, plan_change, merge_sha, merge_in, model_pick";
+     base_conflicts, waits, rebase_status, rebase_at, kind, parent_id, sub_no, design, plan, plan_approved_ms, plan_change, merge_sha, merge_in, model_pick, progress_ms, progress_tip, progress_commit";
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
@@ -485,6 +496,9 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
         created_by: CreatedBy::from_db(&created_by),
         proposed: r.get(10)?,
         progress: r.get(11)?,
+        progress_ms: r.get(30)?,
+        progress_tip: r.get(31)?,
+        progress_commit: r.get(32)?,
         behind_base: r.get(12)?,
         created_ms: r.get(13)?,
         updated_ms: r.get(14)?,
@@ -1137,7 +1151,7 @@ impl Db {
              sub_status = ?7, position = ?8, blocked_reason = ?9, proposed = ?10, progress = ?11, \
              behind_base = ?12, updated_ms = ?13, base_conflicts = ?14, waits = ?15, \
              rebase_status = ?16, rebase_at = ?17, plan_approved_ms = ?18, plan = ?19, \
-             screenshots = ?20 \
+             screenshots = ?20, progress_ms = ?21, progress_tip = ?22, progress_commit = ?23 \
              WHERE project_id = ?1 AND id = ?2",
             params![
                 project,
@@ -1159,7 +1173,10 @@ impl Db {
                 t.rebase_at,
                 t.plan_approved_ms,
                 serde_json::to_string(&t.plan)?,
-                serde_json::to_string(&t.screenshots)?
+                serde_json::to_string(&t.screenshots)?,
+                t.progress_ms,
+                t.progress_tip,
+                t.progress_commit
             ],
         )?;
         let run_id: Option<i64> = tx

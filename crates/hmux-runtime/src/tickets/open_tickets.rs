@@ -115,7 +115,7 @@ fn open_ticket(
         state: t.state.as_str().to_string(),
         sub_status: t.sub_status.clone(),
         checks: None,
-        progress: t.progress.clone(),
+        progress: t.progress_line(),
         review_verdict: last_review_verdict(events).filter(|_| review),
         last_error: last_merge_error(events).filter(|_| review),
         // A sub-status names what it waits for instead; a sub-task is its lead's.
