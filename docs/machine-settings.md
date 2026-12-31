@@ -13,6 +13,7 @@ HMUX_CHECKS_NIGHT_NICE=5
 HMUX_CHECKS_NIGHT_START=23:00
 HMUX_CHECKS_NIGHT_END=07:00
 HMUX_FULL_RUNS=1
+HMUX_DISK_STOP_GB=20
 ```
 
 | key | default | valid | meaning |
@@ -24,6 +25,7 @@ HMUX_FULL_RUNS=1
 | `HMUX_CHECKS_NIGHT_START` | none | `HH:MM` | first minute of the window |
 | `HMUX_CHECKS_NIGHT_END` | none | `HH:MM` | first minute after it |
 | `HMUX_FULL_RUNS` | 1 | 1 to 8 | full test runs that may go at once |
+| `HMUX_DISK_STOP_GB` | 20 | 0 to 500 | below this many GB free the board starts nothing new by itself and full checks wait; they go again at 5 GB more; 0 turns it off |
 
 - `KEY=value` lines. Spaces around the key and the value are ignored, a line
   starting with `#` is a comment, and the last line for a key wins.
@@ -55,6 +57,19 @@ so raising it lets it in; lowering it never stops a run that has started. When
 `HMUX_FULL_RUNS` is set in hmux's own environment it wins: the row says so and
 its buttons are off. hmux cannot see an `HMUX_FULL_RUNS` set only in a tab's
 shell, which still wins for the runs started from that shell.
+
+## The check cache's cap
+
+Each slot's folder in `~/Library/Caches/hmux-checks` (`target`, `target-2`, …)
+is capped at 15 GB (`CAP_GB` in `crates/hmux-core/src/check_cache.rs`, with the
+measurements). A full run that takes its turn (the board's checks, or
+`hmux full-run`) clears its own slot's folder when it is over the cap, before it
+starts, and says so in the events log or on stderr. Only a run that holds the
+slot itself does: a run nested in another, or one that could not queue, never
+clears. A folder something still builds in or copies from (cargo's build lock is
+held) is left for the next turn. No other slot's folder, and nothing outside
+the cache, is touched. Nothing else clears it: a low disk makes the board wait
+(`HMUX_DISK_STOP_GB`), it never clears a cache.
 
 ## Which chats are told to queue
 

@@ -115,6 +115,14 @@ pub(super) struct Inner {
     /// Epics whose reset cascade is running. Their sub-tasks do not start
     /// meanwhile, so the cascade needs no lock held across host calls.
     pub(super) resetting: Mutex<HashSet<(String, u32)>>,
+    /// Start failures whose move back to Backlog could not be written:
+    /// (project, ticket, error), tried again by `disk_tick`.
+    pub(super) start_retry: Mutex<Vec<(String, u32, String)>>,
+    /// Worktree volumes low on space (see `disk_guard`).
+    pub(super) disk: Mutex<super::disk_guard::DiskMap>,
+    /// Which projects saw a low disk and what the board was told (see
+    /// `disk_tick`).
+    pub(super) disk_seen: Mutex<super::disk_guard::DiskSeen>,
     /// Live Proof agents by (project, ticket).
     pub(super) proofs: Mutex<HashMap<(String, u32), Arc<super::proof_agent::Session>>>,
     /// Same for reviewer slots (`schedule_reviewers`).
@@ -152,6 +160,22 @@ pub(super) struct SlotWait {
     event: i64,
     pub(super) since_ms: u64,
     input: Input,
+}
+
+/// An open question held while its kept answer is applied (see `hold_ask`).
+pub(super) struct AskHold {
+    eng: TicketEngine,
+    run: i64,
+}
+
+impl Drop for AskHold {
+    fn drop(&mut self) {
+        let (m, cv) = &self.eng.inner.signal;
+        if let Some(slot @ AskSlot::Answering) = lock(m).asks.get_mut(&self.run) {
+            *slot = AskSlot::Open;
+            cv.notify_all();
+        }
+    }
 }
 
 /// Result of a start request.
@@ -277,6 +301,9 @@ impl TicketEngine {
                 check_turns: Mutex::default(),
                 resetting: Mutex::new(HashSet::new()),
                 proofs: Mutex::default(),
+                disk: Mutex::default(),
+                disk_seen: Mutex::default(),
+                start_retry: Mutex::default(),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),
                 #[cfg(test)]
@@ -452,6 +479,7 @@ impl TicketEngine {
                 bail!("Waiting for a free slot ({running} of {max} running); resume it when one frees");
             }
             self.release_if_resumed(project, id, &input)?;
+            let input = self.with_kept_answer(project, id, input);
             let t = self.apply(project, id, input);
             drop(_g);
             self.after(project);
@@ -724,9 +752,13 @@ impl TicketEngine {
     ) -> Result<Ticket> {
         // The three ways a ticket comes back from Review by taking a slot. The
         // count and the move share the scheduler lock, let go before effects.
+        // And an answer from anywhere but the agent's tab.
         let takes_slot = matches!(
             input,
-            Input::SendBack { .. } | Input::ReviewSendBack { .. } | Input::ChecksFailed { .. }
+            Input::SendBack { .. }
+                | Input::ReviewSendBack { .. }
+                | Input::ChecksFailed { .. }
+                | Input::Answered { in_tab: false, .. }
         );
         // Git facts for entering Review, read before the db lock is taken.
         let is_submit = matches!(input, Input::Submit { .. });
@@ -748,6 +780,17 @@ impl TicketEngine {
             .with_db(|db| db.active_run(project, id))?
             .and_then(|r| self.host().chat_mark(&r.agent_id));
         let (by, outcome) = stops::ender(&input);
+        // A kept answer goes to the agent's open call: held from here, so the
+        // call never sees the ticket move on before it has the answer.
+        let _held = matches!(
+            input,
+            Input::SlotFree {
+                answer: Some(_),
+                ..
+            }
+        )
+        .then(|| self.hold_ask(project, id))
+        .flatten();
         let (prev, new, run, step) = {
             // Taken before the db lock, as the scheduler does. Not for other
             // inputs: Start, SlotFree and Resume arrive with it already held.
@@ -1040,6 +1083,72 @@ impl TicketEngine {
         self.block_directly(project, id, &format!("{BLOCK_ERROR}: {msg}"), &msg);
     }
 
+    /// A start that failed before the ticket had a run: back to Backlog with
+    /// the reason, plan and approval kept. On a full disk the volume is
+    /// marked low first, so the slot this frees starts nothing, and the
+    /// ticket starts again by itself once there is room; any other failure
+    /// waits for the owner's Start. A failed write is kept and tried again.
+    pub(super) fn start_failed(&self, project: &str, id: u32, err: &anyhow::Error) {
+        let msg = format!("{err:#}");
+        eventlog::log(format!("ticket {project}/T-{id} could not start: {msg}"));
+        let full = hmux_core::disk::is_full(err);
+        if full {
+            self.disk_was_full(project);
+        }
+        let kind = if full {
+            machine::BLOCK_DISK
+        } else {
+            machine::BLOCK_START
+        };
+        let now = self.host().now_ms();
+        let res = self.with_db(|db| {
+            let Some(before) = db.ticket(project, id)? else {
+                return Ok(None);
+            };
+            if before.state != TicketState::InProgress || db.active_run(project, id)?.is_some() {
+                return Ok(None);
+            }
+            let t = db.transition(project, id, |t| {
+                t.state = TicketState::Backlog;
+                t.sub_status = None;
+                t.blocked_reason = Some(format!("{kind}: {msg}"));
+                t.updated_ms = now;
+                Ok(vec![
+                    ("start_failed".to_string(), json!({"error": msg})),
+                    (
+                        "state".to_string(),
+                        json!({"from": "in_progress", "to": "backlog", "reason": msg}),
+                    ),
+                ])
+            })?;
+            settle_direct(db, &before, &t, (EndedBy::Hmux, "failed"), now)?;
+            Ok::<_, anyhow::Error>(Some(t))
+        });
+        match res {
+            Ok(Some(t)) if !full => {
+                let title = format!("{} couldn't start", t.label());
+                self.host().notify_planning(project, &t, None, title, msg);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eventlog::log(format!(
+                    "ticket {project}/T-{id} back to Backlog not saved, tried again: {e:#}"
+                ));
+                lock(&self.inner.start_retry).push((project.to_string(), id, msg));
+            }
+        }
+        self.wake_waiters();
+    }
+
+    /// Try again the start failures whose write failed.
+    pub(super) fn retry_start_failed(&self) {
+        let due = std::mem::take(&mut *lock(&self.inner.start_retry));
+        for (project, id, msg) in due {
+            self.start_failed(&project, id, &anyhow!(msg));
+            self.after(&project);
+        }
+    }
+
     /// Block a live ticket with `reason` (`kind: detail`), raising "needs you"
     /// and the notification. `msg` goes in the event log.
     pub(super) fn block_directly(&self, project: &str, id: u32, reason: &str, msg: &str) {
@@ -1141,7 +1250,8 @@ impl TicketEngine {
                 Err(e) => eventlog::log(format!("resume {project}/T-{id} failed: {e:#}")),
             }
         }
-        if !q.cfg.auto_start {
+        // A low disk holds new starts only: the ones above are work under way.
+        if !q.cfg.auto_start || self.disk_low(project) {
             return started;
         }
         let mut open_epics = q.tickets.iter().filter(|t| super::is_open_epic(t)).count();
@@ -1206,7 +1316,13 @@ impl TicketEngine {
             t.proposed && !(release_chat && t.created_by == CreatedBy::Chat && !owner_parked(t.id));
         // A plan the owner has not approved is not the scheduler's to start.
         let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
+        // A start that failed for this ticket alone waits for the owner.
+        let failed = t
+            .blocked_reason
+            .as_deref()
+            .is_some_and(|r| block_kind(r) == machine::BLOCK_START);
         t.state == TicketState::Backlog
+            && !failed
             && !q.moving.contains(&t.id)
             && q.held.is_none_or(|at| t.created_ms > at)
             && !parked
@@ -1286,8 +1402,90 @@ impl TicketEngine {
             input: Input::SlotFree {
                 prompt: text("prompt").into(),
                 extra: text("extra").into(),
+                answer: e
+                    .payload
+                    .get("answer")
+                    .and_then(serde_json::Value::as_str)
+                    .map(String::from),
             },
         })
+    }
+
+    /// The answer a ticket was given while the board was full and has not
+    /// had yet: its last `slot_wait` holds one, with no slot taken or resume
+    /// since.
+    fn kept_answer(&self, project: &str, id: u32) -> Option<String> {
+        // Only the current run's: an answer kept before a reset or a new start
+        // belongs to a question the new agent never asked.
+        let run = self.with_db(|db| db.active_run(project, id)).ok()??;
+        let events = self.with_db(|db| db.events(project, id)).ok()?;
+        let last = events.iter().rev().find(|e| {
+            e.run_id == Some(run.id)
+                && matches!(
+                    e.kind.as_str(),
+                    machine::SLOT_WAIT_EVENT | "slot_taken" | "resume"
+                )
+        })?;
+        (last.kind == machine::SLOT_WAIT_EVENT)
+            .then(|| last.payload.get("answer")?.as_str().map(String::from))
+            .flatten()
+    }
+
+    /// A Resume of a ticket stopped while its answer waited carries the answer.
+    fn with_kept_answer(&self, project: &str, id: u32, input: Input) -> Input {
+        let Input::Resume { note } = input else {
+            return input;
+        };
+        let Some(answer) = self.kept_answer(project, id) else {
+            return Input::Resume { note };
+        };
+        let kept = format!("Answer to your question: {answer}");
+        Input::Resume {
+            note: Some(match note.filter(|n| !n.trim().is_empty()) {
+                Some(n) => format!("{n}\n\n{kept}"),
+                None => kept,
+            }),
+        }
+    }
+
+    /// Mark the open `ticket_ask` of `id`'s run as being answered; dropped,
+    /// it opens again unless the answer was handed over.
+    pub(super) fn hold_ask(&self, project: &str, id: u32) -> Option<AskHold> {
+        let run = self.with_db(|db| db.active_run(project, id)).ok()??;
+        let (m, _) = &self.inner.signal;
+        match lock(m).asks.get_mut(&run.id) {
+            Some(slot @ (AskSlot::Open | AskSlot::Typed)) => *slot = AskSlot::Answering,
+            _ => return None,
+        }
+        Some(AskHold {
+            eng: self.clone(),
+            run: run.id,
+        })
+    }
+
+    /// Give `answer` to the run's open `ticket_ask`, or, when that call is
+    /// gone, send it to the agent as a message.
+    pub(super) fn hand_answer(&self, run: &Run, answer: &str) -> Result<()> {
+        let handed = {
+            let (m, cv) = &self.inner.signal;
+            let mut g = lock(m);
+            match g.asks.get_mut(&run.id) {
+                Some(slot @ (AskSlot::Open | AskSlot::Typed | AskSlot::Answering)) => {
+                    *slot = AskSlot::Answered(answer.to_string());
+                    cv.notify_all();
+                    true
+                }
+                _ => false,
+            }
+        };
+        if handed {
+            return Ok(());
+        }
+        self.host().prompt(
+            &run.agent_id,
+            &format!("Answer to your question: {answer}"),
+            &[],
+        )
     }
 
     /// The owner starts a waiting ticket now, over the limit if need be.
@@ -1475,6 +1673,18 @@ impl TicketEngine {
             }
         };
         let (project, id) = (run.project_id.clone(), run.ticket_id);
+        // Answered and waiting for a slot: the owner at its tab wants it on now.
+        let waits = self
+            .with_db(|db| db.ticket(&project, id))
+            .ok()
+            .flatten()
+            .is_some_and(|t| t.state == TicketState::InProgress && machine::waiting_for_slot(&t));
+        if waits {
+            if let Err(e) = self.start_waiting(&project, id) {
+                eventlog::log(format!("owner message on {project}/T-{id} failed: {e:#}"));
+            }
+            return;
+        }
         let ask = match self.with_db(|db| open_ask(db, &project, id)) {
             Ok(a) => a,
             Err(e) => {
@@ -1488,8 +1698,15 @@ impl TicketEngine {
             text: text.to_string(),
             answer,
         };
+        // Stopped while its answer waited: typing in the tab resumes it, and
+        // the answer goes with it, as a Resume would carry it.
+        let kept = self.kept_answer(&project, id);
         if let Err(e) = self.input(&project, id, input) {
             eventlog::log(format!("owner message on {project}/T-{id} failed: {e:#}"));
+        } else if let Some(kept) = kept.filter(|_| self.kept_answer(&project, id).is_none()) {
+            if let Err(e) = self.hand_answer(&run, &kept) {
+                eventlog::log(format!("kept answer for {project}/T-{id} not sent: {e:#}"));
+            }
         } else if unsure {
             let (m, cv) = &self.inner.signal;
             if let Some(slot @ AskSlot::Open) = lock(m).asks.get_mut(&run.id) {

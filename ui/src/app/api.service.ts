@@ -46,7 +46,8 @@ export interface RunOn {
 }
 /** A ticket's checks while they wait for a turn or run. An older remote sends none. */
 export interface ChecksDto {
-  state: 'waiting' | 'running';
+  /** `disk`: waiting for disk space, before taking a turn. */
+  state: 'waiting' | 'running' | 'disk';
   /** Who has the turn a waiting check waits for, when known. */
   holder?: string;
   /** When the wait, or the run, began (Unix ms). */
@@ -522,6 +523,8 @@ export interface StateDto {
   selectedWorkspaceId?: string | null;
   /** Every working agent's heat; absent from an older runtime. */
   heats?: HeatDto[];
+  /** The last save met a full disk: changes are only in memory. Absent when saved. */
+  unsaved?: boolean;
 }
 /** Heard from just now; silent a while (thinking, a long command); silent for minutes. */
 export type Heat = 'active' | 'slow' | 'quiet';
@@ -1130,6 +1133,8 @@ export interface TicketDto {
   reviewQueuePosition?: number | null;
   /** Backlog only: held by the plan's usage limit until then (Unix seconds). */
   limitedUntil?: number | null;
+  /** Backlog only: it would start by itself but for a low disk. */
+  waitingForDisk?: boolean;
   /** `epic` tickets are split into sub-tasks and run by a lead; absent means `task`. */
   kind?: 'task' | 'epic';
   /** Sub-task only: the epic it belongs to. */
@@ -2231,6 +2236,10 @@ export class HmuxApi {
   /** The list or a connection changed: fetch again. */
   onServersChanged(cb: () => void): Promise<Unlisten> {
     return this.on<unknown>('servers-changed', () => cb());
+  }
+  /** This Mac's store could not be saved (disk full), or saved again. */
+  onStoreSaved(cb: (saved: boolean) => void): Promise<Unlisten> {
+    return this.on<{ saved: boolean }>('store-saved', (e) => cb(e.saved));
   }
   // About you.
   aboutYou(): Promise<AboutYouDto> {

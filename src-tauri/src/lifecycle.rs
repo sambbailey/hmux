@@ -783,6 +783,7 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
             eventlog::log(
                 "exit: panes detached, tmux sessions left running, Claude tabs left running",
             );
+            hmux_runtime::unsaved::last_try(&state.core);
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {

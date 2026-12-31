@@ -627,12 +627,35 @@ mod tests {
         name: "Add search",
     };
 
-    #[derive(Clone)]
     struct TestHost {
         state: Arc<AppState>,
         poller: Arc<crate::usage_poller::Poller>,
         driver: Arc<FakeDriver>,
         _dir: Arc<tempfile::TempDir>,
+        /// The host the test made, not a clone: see the `Drop`.
+        made: bool,
+    }
+
+    impl Clone for TestHost {
+        fn clone(&self) -> Self {
+            TestHost {
+                state: self.state.clone(),
+                poller: self.poller.clone(),
+                driver: self.driver.clone(),
+                _dir: self._dir.clone(),
+                made: false,
+            }
+        }
+    }
+
+    /// A call still waiting in a thread when the test ends keeps a clone, and
+    /// with it the folder: the host the test made removes it.
+    impl Drop for TestHost {
+        fn drop(&mut self) {
+            if self.made {
+                hmux_test_util::remove_for_good(self._dir.path());
+            }
+        }
     }
 
     impl Host for TestHost {
@@ -668,6 +691,7 @@ mod tests {
             state,
             driver,
             _dir: Arc::new(dir),
+            made: true,
         }
     }
 

@@ -7,8 +7,10 @@ import { ClaudeMarkComponent } from '../claude-mark.component';
 
 /** Sent back on a full board: it goes on when a slot frees. */
 export const SENT_BACK_LINE = 'Sent back, waiting for a slot';
+/** Its question answered on a full board: it goes on with the answer when a slot frees. */
+export const ANSWERED_LINE = 'Answered, waiting for a slot';
 export function waitsForSlot(t: { state: string; subStatus?: string | null }): boolean {
-  return t.state === 'review' && t.subStatus === 'waiting for slot';
+  return (t.state === 'review' || t.state === 'in_progress') && t.subStatus === 'waiting for slot';
 }
 
 /** The one line of a ticket in Review whose checks still go, beside or after its review; null otherwise. */
@@ -16,7 +18,8 @@ export function reviewAndChecks(t: TicketDto): string | null {
   const both = t.subStatus === 'checking and reviewing';
   if (t.state !== 'review' || (!both && t.subStatus !== 'running checks')) return null;
   const review = !both ? 'Review passed' : t.reviewQueuePosition ? `In review queue #${t.reviewQueuePosition}` : 'Reviewing';
-  return `${review} · ${t.checks?.state === 'running' ? 'checks running' : 'checks waiting'}`;
+  const checks = t.checks?.state === 'running' ? 'checks running' : t.checks?.state === 'disk' ? 'checks waiting for disk space' : 'checks waiting';
+  return `${review} · ${checks}`;
 }
 
 /** How hmux's own planning of a ticket reads on its card and page. */
@@ -43,15 +46,29 @@ export function autoPlanWords(t: Pick<TicketDto, 'autoPlan' | 'waiting' | 'start
 /** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
 export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan' | 'checks'> & { subStatus?: string | null }): string {
   if (planStuck(t.autoPlan)) return 'needs_you';
-  if (t.checks && t.state !== 'blocked') return t.checks.state === 'waiting' ? 'limited' : 'checks';
+  if (t.checks && t.state !== 'blocked') return t.checks.state === 'running' ? 'checks' : 'limited';
   switch (t.state) {
-    case 'in_progress': return 'running';
+    case 'in_progress': return t.subStatus === 'waiting for slot' ? 'idle' : 'running';
     case 'blocked': return 'needs_you';
     // A sub-task waiting on its lead (ready to merge, or mid-conflict) is not done.
     case 'review': return t.subStatus === 'proving' ? 'running' : t.subStatus === 'waiting for slot' || t.subStatus === 'running checks' || t.subStatus === 'checking and reviewing' || t.subStatus === 'ready to merge' || t.subStatus === 'conflict' || t.subStatus === 'waiting for main checkout' || t.subStatus === 'resolving conflict' || t.subStatus === 'waiting for you to apply' ? 'idle' : 'done';
     case 'done': return 'done';
     default: return 'idle';
   }
+}
+
+/** The last line of `text` with something on it. */
+function lastLine(text: string): string {
+  return text.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '';
+}
+
+/** A Backlog ticket whose start failed before it had an agent: why, on its card. */
+function startFailure(t: TicketDto): CardStatus | null {
+  if (t.state !== 'backlog') return null;
+  const detail = t.blockedDetail ?? '';
+  if (t.blockedKind === 'start') return { text: `Couldn’t start: ${lastLine(detail)}`, kind: 'err', title: detail };
+  if (t.blockedKind === 'disk') return { text: 'Waiting for disk space', kind: 'plain', title: detail };
+  return null;
 }
 
 /** The card's status line: its words, and how they are coloured. */
@@ -186,7 +203,9 @@ export class TicketCardComponent {
   });
   protected readonly limitLine = computed(() => {
     const at = this.limitMs();
-    return at === null ? '' : `Waiting for limit · ${formatWhen(at, this.now())}`;
+    if (at !== null) return `Waiting for limit · ${formatWhen(at, this.now())}`;
+    const t = this.ticket();
+    return t.state === 'backlog' && t.waitingForDisk ? 'Waiting for disk space' : '';
   });
   protected readonly dot = computed(() => {
     if (this.ticket().proof === 'queued') return 'idle';
@@ -235,7 +254,7 @@ export class TicketCardComponent {
       return { text: both, kind: 'plain', title: title || undefined };
     }
     if (t.checks) return { text: checksLabel(t.checks), kind: 'plain', title: [this.problems(), ...this.conflicts()].filter(Boolean).join('\n') || undefined };
-    if (waitsForSlot(t)) return { text: SENT_BACK_LINE, kind: 'plain' };
+    if (waitsForSlot(t)) return { text: t.state === 'in_progress' ? ANSWERED_LINE : SENT_BACK_LINE, kind: 'plain' };
     if (t.state === 'review' && t.reviewQueuePosition) return { text: `In review queue · #${t.reviewQueuePosition}`, kind: 'reviewing' };
     if (this.reviewing()) return { text: `Reviewing…${this.round() > 1 ? ` round ${this.round()}/${this.rounds()}` : ''}`, kind: 'reviewing' };
     if (t.state === 'review' && t.lastError) return { text: `Merge failed: ${t.lastError}`, kind: 'err' };
@@ -258,6 +277,8 @@ export class TicketCardComponent {
       if (t.proof === 'partly') return { text: 'Merged · not fully proved', kind: 'plain' };
       return { text: 'Merged', kind: 'ok' };
     }
+    const failed = startFailure(t);
+    if (failed) return failed;
     const problems = this.problems();
     if (problems) return { text: problems, kind: 'err', title: [problems, ...this.conflicts()].join('\n') };
     const plain = this.limitLine() || this.subLine();
@@ -288,6 +309,7 @@ export class TicketCardComponent {
     if (this.away()) return '';
     if (t.checks && t.state !== 'blocked') return formatElapsed(this.now() - t.checks.sinceMs);
     if (t.state !== 'in_progress' && t.state !== 'blocked') return '';
+    if (waitsForSlot(t)) return '';
     // `updatedMs` moves on every progress note, diff refresh or base check, so it
     // is only a fallback for when the agent's own clock isn't available.
     return formatElapsed(this.now() - (this.agentSinceMs() ?? t.updatedMs));

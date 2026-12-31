@@ -28,7 +28,8 @@ const USAGE: &str = "usage:
   hmux term read <name|id> [--tail N] [--json]
   hmux term send <name|id> [--enter] [--json] [--] <text…>
   hmux term close <name|id> [--json]
-  hmux full-run [--] <cmd…>   (queues full test runs on this machine)";
+  hmux full-run [--] <cmd…>   (queues full test runs on this machine)
+  hmux disk-room [--supported | <path>]   (exit 75 while the disk is too full for full checks)";
 
 /// A parsed command: the op, its args, and whether `--json` was given.
 #[derive(Debug, PartialEq)]
@@ -322,10 +323,42 @@ fn render(op: &str, data: &Value) -> String {
     }
 }
 
+/// `hmux disk-room [--supported | <path>]`: 0 with room for a full run on
+/// the volume of `path` (default `$HOME`), else the wait line on stdout and
+/// [`disk::WAIT_EXIT`]. It keeps no state, so it uses the stop level.
+/// `--supported` only says this hmux knows the command.
+fn disk_room(args: &[String]) -> i32 {
+    use hmux_core::disk;
+    let path = match args {
+        [] => std::env::var_os("HOME").map_or_else(|| "/".into(), std::path::PathBuf::from),
+        [a] if a == "--supported" => return 0,
+        [p] => std::path::PathBuf::from(p),
+        _ => {
+            eprintln!("hmux: usage: hmux disk-room [--supported | <path>]");
+            return 2;
+        }
+    };
+    let limits = disk::limits();
+    let free = disk::free_bytes(&path);
+    if !limits.low(free, false) {
+        return 0;
+    }
+    println!(
+        "{}: {} GB free, full checks start at {} GB",
+        disk::WAIT_LINE,
+        free.map_or(0, disk::gb),
+        disk::gb(limits.go)
+    );
+    disk::WAIT_EXIT
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "full-run") {
         exit(full_run::main(&args[1..]));
+    }
+    if args.first().is_some_and(|a| a == "disk-room") {
+        exit(disk_room(&args[1..]));
     }
     let cmd = match parse(&args) {
         Ok(c) => c,

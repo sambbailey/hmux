@@ -13,6 +13,8 @@ use super::engine::{lock, TicketEngine};
 pub enum ChecksState {
     Waiting,
     Running,
+    /// Waiting for disk space, before taking a turn.
+    Disk,
 }
 
 /// Where a ticket's checks stand.
@@ -33,6 +35,7 @@ impl ChecksDto {
         match (self.state, &self.holder) {
             (ChecksState::Waiting, Some(h)) => format!("waiting to run checks, after {h}"),
             (ChecksState::Waiting, None) => "waiting to run checks".into(),
+            (ChecksState::Disk, _) => "waiting for disk space".into(),
             (ChecksState::Running, _) => {
                 let secs = now_ms.saturating_sub(self.since_ms) / 1000;
                 let took = match secs {
@@ -228,5 +231,8 @@ mod tests {
         assert_eq!(c.words(46_000), "running checks for 45s");
         assert_eq!(c.words(181_000), "running checks for 3m");
         assert_eq!(c.words(1_000 + 4_320_000), "running checks for 1h 12m");
+        c.state = ChecksState::Disk;
+        assert_eq!(c.words(9_000), "waiting for disk space");
+        assert_eq!(serde_json::to_value(c.state).unwrap(), "disk");
     }
 }

@@ -3,10 +3,8 @@
 //! start at all.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::CString;
 use std::fs;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -161,17 +159,7 @@ impl Machine for ThisMachine {
     }
 
     fn free_bytes(&self, path: &Path) -> Option<u64> {
-        let there = path.ancestors().find(|p| p.exists())?;
-        let c = CString::new(there.as_os_str().as_bytes()).ok()?;
-        let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-        // SAFETY: `c` is NUL-terminated and `s` is written on success only.
-        if unsafe { libc::statvfs(c.as_ptr(), s.as_mut_ptr()) } != 0 {
-            return None;
-        }
-        // SAFETY: statvfs returned 0, so `s` is filled in.
-        let s = unsafe { s.assume_init() };
-        #[allow(clippy::unnecessary_cast)]
-        Some(s.f_bavail as u64 * s.f_frsize as u64)
+        hmux_core::disk::free_bytes(path)
     }
 }
 

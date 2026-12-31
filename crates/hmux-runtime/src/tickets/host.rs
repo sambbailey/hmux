@@ -203,6 +203,17 @@ pub trait TicketHost: Send + Sync {
     fn recovering(&self) -> bool {
         false
     }
+    /// Bytes free on the volume of `path` (see `disk_guard`).
+    fn free_bytes(&self, path: &Path) -> Option<u64> {
+        hmux_core::disk::free_bytes(path)
+    }
+    /// The disk limits: stop and go levels.
+    fn disk_limits(&self) -> hmux_core::disk::Limits {
+        hmux_core::disk::limits()
+    }
+    /// Alert the owner about the whole board, not one tab: a banner and a
+    /// notification center entry.
+    fn alert_owner(&self, title: String, body: String);
     /// Everything was stopped: nothing starts (see `stop_all`).
     fn quiet(&self) -> bool {
         false
@@ -318,7 +329,7 @@ impl<H: Host> AppTicketHost<H> {
             None,
             vec![],
         )?;
-        {
+        let saved = {
             // The tab works in the ticket's worktree. The empty base and branch
             // make `worktree::release` keep it: the engine owns its removal.
             let mut store = lock(&state.store);
@@ -330,11 +341,22 @@ impl<H: Host> AppTicketHost<H> {
                     subdir: PathBuf::new(),
                 });
             }
-            store.save()?;
-        }
+            store.save()
+        };
+        self.or_remove(&id.0, saved)?;
         rt.set_start_picks(&id.0, picks);
         AppSink(self.app.clone()).workspaces_changed();
         Ok(id.0)
+    }
+
+    /// `r`, removing the new tab `id` again when it is an error: a tab
+    /// half made must not be left behind.
+    fn or_remove<T>(&self, id: &str, r: anyhow::Result<T>) -> anyhow::Result<T> {
+        if let Err(e) = &r {
+            eventlog::log(format!("new tab {id} removed again: {e:#}"));
+            self.archive_tab(id);
+        }
+        r
     }
 
     /// Records which ticket each tab works on (`(tab id, label)`). Tabs that
@@ -422,7 +444,8 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         cfg: &BoardConfig,
     ) -> anyhow::Result<String> {
         let id = self.create_tab(project, name, cwd, ticket_picks(cfg))?;
-        self.mark_ticket_tabs(&[(id.clone(), label.to_string())])?;
+        let marked = self.mark_ticket_tabs(&[(id.clone(), label.to_string())]);
+        self.or_remove(&id, marked)?;
         Ok(id)
     }
 
@@ -453,7 +476,7 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 effort: cfg.reviewer_effort.clone(),
             },
         )?;
-        {
+        let saved = {
             let state = self.state();
             let mut store = lock(&state.store);
             if let Some(info) = store
@@ -462,8 +485,9 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
             {
                 info.review_of = Some(parent.to_string());
             }
-            store.save()?;
-        }
+            store.save()
+        };
+        self.or_remove(&id, saved)?;
         AppSink(self.app.clone()).workspaces_changed();
         Ok(id)
     }
@@ -486,7 +510,7 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 effort: cfg.proof_effort.clone(),
             },
         )?;
-        {
+        let saved = {
             let state = self.state();
             let mut store = lock(&state.store);
             if let Some(info) = store
@@ -495,8 +519,9 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
             {
                 info.review_of = Some(parent.to_string());
             }
-            store.save()?;
-        }
+            store.save()
+        };
+        self.or_remove(&id, saved)?;
         AppSink(self.app.clone()).workspaces_changed();
         Ok(id)
     }
@@ -519,7 +544,7 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 effort: cfg.merger_effort.clone(),
             },
         )?;
-        {
+        let saved = {
             let state = self.state();
             let mut store = lock(&state.store);
             if let Some(info) = store
@@ -530,8 +555,9 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 info.review_of = Some(parent.to_string());
                 info.worktree = None;
             }
-            store.save()?;
-        }
+            store.save()
+        };
+        self.or_remove(&id, saved)?;
         AppSink(self.app.clone()).workspaces_changed();
         Ok(id)
     }
@@ -633,7 +659,7 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         picks: StartPicks,
     ) -> anyhow::Result<String> {
         let id = self.create_tab(project, name, cwd, picks)?;
-        {
+        let saved = {
             let state = self.state();
             let mut store = lock(&state.store);
             if let Some(info) = store
@@ -644,8 +670,9 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 // The planner works in the project folder itself, not a ticket worktree.
                 info.worktree = None;
             }
-            store.save()?;
-        }
+            store.save()
+        };
+        self.or_remove(&id, saved)?;
         AppSink(self.app.clone()).workspaces_changed();
         Ok(id)
     }
@@ -668,7 +695,7 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 effort: None,
             },
         )?;
-        {
+        let saved = {
             let state = self.state();
             let mut store = lock(&state.store);
             if let Some(info) = store
@@ -679,8 +706,9 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
                 info.review_of = Some(parent.to_string());
                 info.worktree = None;
             }
-            store.save()?;
-        }
+            store.save()
+        };
+        self.or_remove(&id, saved)?;
         AppSink(self.app.clone()).workspaces_changed();
         Ok(id)
     }
@@ -965,6 +993,11 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
     fn board_changed(&self, project: &str) {
         self.app
             .emit("board-changed", json!({ "workspaceId": project }));
+    }
+
+    fn alert_owner(&self, title: String, body: String) {
+        let mut sink = AppSink(self.app.clone());
+        crate::hooks_runtime::deliver_alert(&self.state().core, title, body, &mut sink);
     }
 
     fn agents_changed(&self) {

@@ -474,7 +474,10 @@ impl TicketEngine {
     /// Plan the top ticket that waits for it, unless one is being planned:
     /// one at a time per workspace.
     pub(super) fn autoplan_next(&self, project: &str) {
-        if self.host().quiet() || self.held_by_limit() || self.host().project_dir(project).is_none()
+        if self.host().quiet()
+            || self.held_by_limit()
+            || self.host().project_dir(project).is_none()
+            || self.disk_low(project)
         {
             return;
         }

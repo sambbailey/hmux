@@ -4215,3 +4215,61 @@ fn an_unlinked_board_says_nothing_of_machines() {
     );
     assert_eq!(here(&e), 1);
 }
+
+/// T-1 asks through `ticket_ask` and waits; T-2 then fills the only slot.
+fn asking_on_a_full_board() -> Option<(Env, std::thread::JoinHandle<Result<String, String>>)> {
+    let e = env(json!({"max_concurrent": 1}))?;
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || {
+        eng.call(AGENT, "ticket_ask", &json!({"question": "which db?"}))
+    });
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    e.eng.create(P, new_ticket("Other", false, None)).unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
+    Some((e, h))
+}
+
+#[test]
+fn the_open_ask_call_gets_the_answer() {
+    let Some((e, h)) = asking_on_a_full_board() else {
+        return;
+    };
+    e.eng.answer(P, 1, "postgres").unwrap();
+    e.eng.idle();
+    let t = ticket(&e, 1);
+    assert_eq!(t.sub_status.as_deref(), Some("waiting for slot"), "{t:?}");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!h.is_finished(), "the call waits with the answer");
+    e.eng.input(P, 2, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    assert_eq!(h.join().unwrap().unwrap(), "postgres");
+    assert_eq!(ticket(&e, 1).sub_status, None);
+    assert_eq!(
+        ticket(&e, 2).state,
+        TicketState::Backlog,
+        "the answer went first"
+    );
+    assert!(!prompts(&e)
+        .iter()
+        .any(|p| p.contains("Answer to your question")));
+}
+
+#[test]
+fn an_answer_typed_in_the_tab_goes_on_at_once() {
+    let Some((e, h)) = asking_on_a_full_board() else {
+        return;
+    };
+    // The owner writes in the tab; the agent takes it as the answer.
+    e.eng
+        .on_owner_message(AGENT, "hmm, let me think: postgres I guess");
+    e.eng.idle();
+    let out = call(&e, "ticket_answer", json!({"answer": "postgres"})).unwrap();
+    assert!(out.contains("Question closed"), "{out}");
+    let _ = h.join();
+    let t = ticket(&e, 1);
+    assert_eq!(t.state, TicketState::InProgress);
+    assert_eq!(t.sub_status, None, "over the limit, on purpose");
+}

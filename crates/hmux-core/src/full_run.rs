@@ -155,6 +155,17 @@ impl Slot {
         self.holder_pid.as_deref()
     }
 
+    /// This turn holds its slot's lock file itself: not one nested in a run
+    /// that holds it, nor an unqueued one.
+    pub fn holds_lock(&self) -> bool {
+        self.file.is_some()
+    }
+
+    /// Which slot it is, from 1.
+    pub fn number(&self) -> usize {
+        self.slot
+    }
+
     /// What to set on a command run in this turn; empty when unqueued.
     pub fn env(&self) -> Vec<(&'static str, String)> {
         match &self.holder_pid {

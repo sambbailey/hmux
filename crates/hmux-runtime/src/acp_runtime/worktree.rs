@@ -143,7 +143,21 @@ pub fn create_from(
         }
     };
     let path_str = path.to_string_lossy().to_string();
-    git(repo, &["worktree", "add", "-b", &branch, &path_str, &base])?;
+    if let Err(e) = git(repo, &["worktree", "add", "-b", &branch, &path_str, &base]) {
+        // Both names were free a moment ago, so whatever is there now is
+        // this add's half-made work: a folder, a worktree entry, a branch.
+        if path.exists() {
+            if let Err(rm) = std::fs::remove_dir_all(&path) {
+                eventlog::log(format!("failed worktree {path_str} not removed: {rm}"));
+            }
+        }
+        let _ = git(repo, &["worktree", "prune"]);
+        if branch_exists(repo, &branch) {
+            let _ = git(repo, &["branch", "-D", &branch]);
+        }
+        eventlog::log(format!("worktree add {path_str} failed, cleaned up: {e}"));
+        return Err(e);
+    }
     drop(_lock);
     eventlog::log(format!("worktree created {path_str} branch {branch}"));
     let subdir = subdir_of(repo, project_dir);
@@ -194,9 +208,23 @@ pub fn remove_keep_branch(repo: &Path, path: &Path) {
 
 fn remove_dir_locked(repo: &Path, path: &Path) {
     let p = path.to_string_lossy().to_string();
-    if let Err(e) = git(repo, &["worktree", "remove", "--force", &p]) {
-        eventlog::log(format!("worktree remove {p} failed: {e}"));
+    let Err(e) = git(repo, &["worktree", "remove", "--force", &p]) else {
+        return;
+    };
+    if !path.exists() {
+        eventlog::log(format!("worktree remove {p} failed, folder gone: {e}"));
+        let _ = git(repo, &["worktree", "prune"]);
+        return;
     }
+    // Git no longer knows it as a worktree (its `.git` file is gone, say):
+    // the folder still goes.
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => eventlog::log(format!(
+            "worktree remove {p} failed ({e}); folder removed instead"
+        )),
+        Err(rm) => eventlog::log(format!("worktree remove {p} failed: {e}; and {rm}")),
+    }
+    let _ = git(repo, &["worktree", "prune"]);
 }
 
 /// Remove a clean worktree; returns true when it was kept (has changes).
@@ -284,6 +312,47 @@ mod tests {
         let wt = create(d.path(), root.path(), "tests").unwrap();
         assert_eq!(wt.path, root.path().join("tests-2"));
         assert_eq!(wt.branch, "hmux/tests-2");
+    }
+
+    #[test]
+    fn a_failed_add_leaves_no_folder_and_no_branch() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(d) = init() else { return };
+        let hooks = d.path().join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        run(d.path(), &["config", "core.hooksPath", ".git/hooks"]);
+        let root = tempfile::tempdir().unwrap();
+        let err = create(d.path(), root.path(), "tests").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("git worktree failed"),
+            "{err:#}"
+        );
+        assert!(!root.path().join("tests").exists());
+        assert!(git(d.path(), &["branch", "--list", "hmux/tests"])
+            .unwrap()
+            .is_empty());
+        let list = git(d.path(), &["worktree", "list", "--porcelain"]).unwrap();
+        assert!(!list.contains("tests"), "{list}");
+        // The same name works once the hook is gone.
+        std::fs::remove_file(&hook).unwrap();
+        let wt = create(d.path(), root.path(), "tests").unwrap();
+        assert_eq!(wt.branch, "hmux/tests");
+    }
+
+    #[test]
+    fn a_folder_git_will_not_remove_still_goes() {
+        let Some(d) = init() else { return };
+        let root = tempfile::tempdir().unwrap();
+        let wt = create(d.path(), root.path(), "tests").unwrap();
+        std::fs::write(wt.path.join("target.txt"), "build").unwrap();
+        std::fs::remove_file(wt.path.join(".git")).unwrap();
+        remove(d.path(), &wt);
+        assert!(!wt.path.exists());
+        let list = git(d.path(), &["worktree", "list", "--porcelain"]).unwrap();
+        assert!(!list.contains("tests"), "{list}");
     }
 
     #[test]

@@ -267,8 +267,8 @@ export function mockShell(cwd: string): string[] {
   ];
 }
 
-/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) `terminals` (agents and terminals mixed) `simulators`, `team` (a lead with four teammates), or `overview` (the scene of its mock), `overview-many` (20 workspaces, 30 agents) `overview-idle` and `linked` (a terminal linked to an agent). */
-export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators' | 'team' | 'overview' | 'overview-many' | 'overview-idle' | 'checks' | 'linked';
+/** `?mock=1&scenario=empty` (no agents), `new` (no workspace), `limit` (the usage limit is hit), `crowd` (leads with many subagents) `terminals` (agents and terminals mixed) `simulators`, `team` (a lead with four teammates), or `overview` (the scene of its mock), `overview-many` (20 workspaces, 30 agents) `overview-idle`, `linked` (a terminal linked to an agent) and `disk` (the disk is full: the scene of the T-49 mock). */
+export type MockScenario = 'full' | 'empty' | 'new' | 'limit' | 'crowd' | 'terminals' | 'simulators' | 'team' | 'overview' | 'overview-many' | 'overview-idle' | 'checks' | 'linked' | 'disk';
 
 /** The `limit` scenario: the Claude tab waits, and the limit lifts in 40 minutes. */
 const MOCK_LIMIT_S = Math.floor(Date.now() / 1000) + 2_400;
@@ -585,7 +585,33 @@ function checksState(): StateDto {
   return { selectedWorkspaceId: 'w1', workspaces: [MOCK_HOME(), { id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', agents, lastAgentId: 'k55', groups: [], isRepo: true }] };
 }
 
+/** The `disk` scenario's board (the T-49 mock): tickets held and checks waiting for disk space. */
+function diskScene(base: Omit<TicketDto, 'id' | 'title' | 'state' | 'position' | 'agentId'>): TicketDto[] {
+  const now = Date.now();
+  const t = (id: number, title: string, state: TicketDto['state'], position: number, over: Partial<TicketDto> = {}): TicketDto => ({
+    ...base, id, title, state, position, agentId: null, ...over,
+  });
+  return [
+    t(43, 'Mentions show inline in the message box', 'backlog', 0, { waitingForDisk: true }),
+    t(42, 'Start after takes several tickets', 'backlog', 1, { waitingForDisk: true }),
+    t(51, 'Import old settings', 'backlog', 2, { blockedKind: 'start', blockedDetail: 'setup failed: npm ci' }),
+    t(44, 'Which design for the waiting line', 'in_progress', 0, { agentId: 'd44', branch: 'hmux/t-44', subStatus: 'waiting for slot' }),
+    t(54, 'Setting: chats can message agents', 'in_progress', 1, { agentId: 'd54', branch: 'hmux/t-54' }),
+    t(33, 'Flood tests can fail', 'review', 0, { agentId: 'd33', branch: 'hmux/t-33', subStatus: 'merging', checks: { state: 'disk', sinceMs: now - 130_000 } }),
+  ];
+}
+
+function diskState(): StateDto {
+  const agents: AgentDto[] = [
+    { id: 'd44', name: 'T-44 Which design for the waiting line', status: 'idle', kind: 'acp', ticketOf: 'T-44' },
+    { id: 'd54', name: 'T-54 Setting: chats can message agents', status: 'running', kind: 'acp', ticketOf: 'T-54' },
+    { id: 'd33', name: 'T-33 Flood tests can fail', status: 'done', kind: 'acp', ticketOf: 'T-33', checks: { state: 'disk', sinceMs: Date.now() - 130_000 } },
+  ];
+  return { selectedWorkspaceId: 'w1', unsaved: true, workspaces: [MOCK_HOME(), { id: 'w1', name: 'hmux', path: '/Users/you/Development/hmux', agents, lastAgentId: 'd54', groups: [], isRepo: true }] };
+}
+
 function initialState(scenario: MockScenario): StateDto {
+  if (scenario === 'disk') return diskState();
   if (scenario === 'checks') return checksState();
   if (scenario === 'linked') return MOCK_LINKED(mockParam('as'));
   if (scenario === 'crowd') return crowdState();
@@ -891,6 +917,7 @@ export class MockHmuxApi implements Api {
 
   private readonly limited: boolean;
   private readonly atChecks: boolean;
+  private readonly diskFull: boolean;
   /** `still`: no status cycling (stable screenshots). */
   constructor(
     scenario: MockScenario = 'full',
@@ -901,6 +928,7 @@ export class MockHmuxApi implements Api {
     this.state = stamp(initialState(scenario));
     this.limited = scenario === 'limit';
     this.atChecks = scenario === 'checks';
+    this.diskFull = scenario === 'disk';
     this.simsOn = scenario === 'simulators';
     if (this.limited) {
       const a = this.state.workspaces.flatMap((w) => w.agents).find((x) => x.id === 'a13');
@@ -1922,6 +1950,7 @@ export class MockHmuxApi implements Api {
       diffStat: null, checksFailing: false, retries: 0, screenshots: [],
       design: '', plan: [] as PlanStepDto[], planApprovedMs: null, planChange: null, planStage: 'talk' as const,
     };
+    if (this.diskFull) return diskScene(base);
     if (this.atChecks) {
       return checksScene().map(({ id, ticket, title, checks, review }): TicketDto => ({
         ...base, id: ticket, title, state: review ? 'review' : 'in_progress', position: ticket, agentId: id, branch: `hmux/t-${ticket}`,
@@ -2382,6 +2411,9 @@ export class MockHmuxApi implements Api {
   }
   onServersChanged(cb: () => void): Promise<Unlisten> {
     return this.on('servers-changed', cb);
+  }
+  onStoreSaved(cb: (saved: boolean) => void): Promise<Unlisten> {
+    return this.on<{ saved: boolean }>('store-saved', (e) => cb(e.saved));
   }
   /** About you; tests set it with `setAboutYou`. */
   private about: AboutYouDto = { available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] };

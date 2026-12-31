@@ -1,6 +1,8 @@
 //! JSON store of workspaces and agents.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context};
@@ -779,6 +781,11 @@ pub struct Store {
     pub linked_asks: Vec<LinkedAsk>,
     /// The Home workspace, set by [`Store::ensure_home`]; never persisted.
     home: Option<WorkspaceId>,
+    /// The last save failed on a full disk: what is in memory is ahead of
+    /// the file (see [`Store::save`]). Shared by clones.
+    unsaved: Arc<AtomicBool>,
+    /// Test hook: every save fails with this kind before it writes.
+    fail_saves: Option<std::io::ErrorKind>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -868,6 +875,8 @@ impl Store {
             tmux_deaths: vec![],
             linked_asks: vec![],
             home: None,
+            unsaved: Arc::default(),
+            fail_saves: None,
         };
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -884,6 +893,8 @@ impl Store {
                     tmux_deaths: f.tmux_deaths,
                     linked_asks: f.linked_asks,
                     home: None,
+                    unsaved: Arc::default(),
+                    fail_saves: None,
                 };
                 s.prune_groups();
                 s.fill_default_names();
@@ -912,7 +923,11 @@ impl Store {
         self.path.parent().unwrap_or(Path::new("."))
     }
 
-    /// Atomic: write `<file>.tmp` then rename over the target.
+    /// Atomic: write `<file>.tmp` then rename over the target, in the data
+    /// folder that `Paths::ensure` made (never made again here: a finished
+    /// test's folder must not come back). A full disk is not an error: the
+    /// change stays in memory, [`Store::unsaved`] says so, and the next save
+    /// that works writes it. Any other failure is returned.
     pub fn save(&self) -> anyhow::Result<()> {
         let json = serde_json::to_string_pretty(&StoreFile {
             workspaces: self.workspaces.clone(),
@@ -921,7 +936,37 @@ impl Store {
             tmux_deaths: self.tmux_deaths.clone(),
             linked_asks: self.linked_asks.clone(),
         })?;
-        crate::atomic::write(&self.path, json)
+        let written = match self.fail_saves {
+            Some(kind) => Err(anyhow::Error::from(std::io::Error::from(kind))
+                .context(format!("writing {}", self.path.display()))),
+            None => crate::atomic::write_in(&self.path, json),
+        };
+        match written {
+            Ok(()) => {
+                if self.unsaved.swap(false, Ordering::SeqCst) {
+                    eprintln!("hmux: store saved again");
+                }
+                Ok(())
+            }
+            Err(e) if crate::disk::is_full(&e) => {
+                if !self.unsaved.swap(true, Ordering::SeqCst) {
+                    eprintln!("hmux: store not saved, the disk is full; kept in memory: {e:#}");
+                }
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A change is only in memory: the last save met a full disk.
+    pub fn unsaved(&self) -> bool {
+        self.unsaved.load(Ordering::SeqCst)
+    }
+
+    /// Test hook: make every save fail with `kind` (`None`: save again).
+    #[doc(hidden)]
+    pub fn fail_saves(&mut self, kind: Option<std::io::ErrorKind>) {
+        self.fail_saves = kind;
     }
 
     /// Add a workspace for the directory `path`, stored canonical. If any
@@ -1846,6 +1891,63 @@ mod tests {
 
     fn store_in(dir: &tempfile::TempDir) -> Store {
         Store::load(&dir.path().join("store.json")).unwrap()
+    }
+
+    fn one_workspace(s: &mut Store, dir: &tempfile::TempDir) {
+        s.add_workspace("w", dir.path()).unwrap();
+    }
+
+    fn saved_names(dir: &tempfile::TempDir) -> usize {
+        let text = std::fs::read_to_string(dir.path().join("store.json")).unwrap_or_default();
+        text.matches("\"name\"").count()
+    }
+
+    #[test]
+    fn a_full_disk_save_is_ok_and_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store_in(&dir);
+        s.fail_saves(Some(std::io::ErrorKind::StorageFull));
+        one_workspace(&mut s, &dir);
+        assert!(s.save().is_ok());
+        assert!(s.unsaved());
+        assert_eq!(s.workspaces.len(), 1, "the change stays in memory");
+        assert_eq!(saved_names(&dir), 0);
+        assert!(s.clone().unsaved(), "clones share the flag");
+    }
+
+    #[test]
+    fn the_next_good_save_clears_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store_in(&dir);
+        s.fail_saves(Some(std::io::ErrorKind::StorageFull));
+        one_workspace(&mut s, &dir);
+        s.save().unwrap();
+        assert!(s.unsaved());
+        s.fail_saves(None);
+        s.save().unwrap();
+        assert!(!s.unsaved());
+        let back = store_in(&dir);
+        assert_eq!(back.workspaces.len(), 1);
+    }
+
+    #[test]
+    fn other_save_errors_are_returned() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store_in(&dir);
+        s.fail_saves(Some(std::io::ErrorKind::PermissionDenied));
+        assert!(s.save().is_err());
+        assert!(!s.unsaved());
+    }
+
+    #[test]
+    fn saving_does_not_bring_a_deleted_folder_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let s = Store::load(&data.join("store.json")).unwrap();
+        std::fs::remove_dir_all(&data).unwrap();
+        assert!(s.save().is_err());
+        assert!(!data.exists());
     }
 
     #[test]

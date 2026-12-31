@@ -698,7 +698,8 @@ struct Fx {
     banners: Arc<Banners>,
     fake: Fake,
     id: String,
-    _dir: tempfile::TempDir,
+    /// Last: removed once the runtime above has gone.
+    _dir: hmux_test_util::GoneDir,
 }
 
 fn fx(script: Script) -> Fx {
@@ -743,7 +744,7 @@ fn fx_on(script: Script, local: bool) -> Fx {
         banners,
         fake,
         id: id.0,
-        _dir: dir,
+        _dir: hmux_test_util::GoneDir(dir),
     }
 }
 
@@ -1130,6 +1131,31 @@ fn stop_keeps_queued_prompts_waiting_instead_of_sending_them() {
         1
     );
     assert_eq!(queued_texts(&f), ["two"]);
+}
+
+#[test]
+fn a_full_disk_crash_says_so() {
+    let f = fx(Script {
+        // As Node words it (`util.getSystemErrorMap()`), lower case.
+        crash_with: Some("Error: ENOSPC: no space left on device, write".into()),
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("crashed", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. })
+    });
+    let AcpTabState::Crashed { stderr_tail } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
+    assert!(
+        stderr_tail.starts_with(super::DISK_FULL_LINE),
+        "{stderr_tail}"
+    );
+    assert!(
+        stderr_tail.contains("no space left on device"),
+        "{stderr_tail}"
+    );
+    assert_eq!(stderr_tail.matches(super::DISK_FULL_LINE).count(), 1);
 }
 
 #[test]

@@ -33,15 +33,50 @@ impl Drop for Cleanup {
 }
 
 /// A host with no window and no ticket engine; records what is emitted.
-#[derive(Clone)]
 struct TestHost {
     state: Arc<AppState>,
     events: Arc<Mutex<Vec<(String, Value)>>>,
     _dir: Arc<tempfile::TempDir>,
+    /// More folders the test made, gone with the host.
+    dirs: Arc<Mutex<Vec<tempfile::TempDir>>>,
     _cleanup: Arc<Cleanup>,
     poller: Arc<crate::usage_poller::Poller>,
     engine: Option<TicketEngine>,
     active: Option<bool>,
+    /// The host the test made, not a clone: see the `Drop`.
+    made: bool,
+}
+
+impl Clone for TestHost {
+    fn clone(&self) -> Self {
+        TestHost {
+            state: self.state.clone(),
+            events: self.events.clone(),
+            _dir: self._dir.clone(),
+            dirs: self.dirs.clone(),
+            _cleanup: self._cleanup.clone(),
+            poller: self.poller.clone(),
+            engine: self.engine.clone(),
+            active: self.active,
+            made: false,
+        }
+    }
+}
+
+/// A clone kept in the host's own state (a Claude runtime's sink holds one) is
+/// never dropped, and nor would be its folders and tmux server. So the host the
+/// test made removes them when it goes, clones or not.
+impl Drop for TestHost {
+    fn drop(&mut self) {
+        if !self.made {
+            return;
+        }
+        let _ = self._cleanup.0.kill_server();
+        for d in lock(&self.dirs).iter() {
+            let _ = std::fs::remove_dir_all(d.path());
+        }
+        let _ = std::fs::remove_dir_all(self._dir.path());
+    }
 }
 
 impl Host for TestHost {
@@ -94,7 +129,9 @@ fn host_with(with: impl FnOnce(&mut CoreState)) -> TestHost {
         state: Arc::new(AppState::new(core, tmux)),
         events: Arc::default(),
         _dir: Arc::new(dir),
+        dirs: Arc::default(),
         _cleanup: cleanup,
+        made: true,
     }
 }
 
@@ -547,7 +584,7 @@ fn host_with_board() -> TestHost {
     let wt = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeHost::new(None, wt.path().to_path_buf()));
     h.engine = Some(TicketEngine::new(Db::open_in_memory().unwrap(), fake));
-    std::mem::forget(wt);
+    h.dirs.lock().unwrap().push(wt);
     h
 }
 
@@ -761,14 +798,29 @@ fn ticket_start_reports_started_as_null() {
         json!({"workspaceId": "p", "title": "T", "description": "", "acceptance": ""}),
     )
     .unwrap();
-    // Not a git project: starting is refused, not a panic.
-    let err = dispatch(
+    let eng = h.engine.as_ref().unwrap();
+    // The board's own start fails first (not a git project): back to Backlog.
+    eng.idle();
+    let out = dispatch(
         &h,
         "ticket_start",
         json!({"workspaceId": "p", "id": t["id"]}),
     )
-    .unwrap_err();
-    assert_eq!(err.code, "failed");
+    .unwrap();
+    assert_eq!(out, Value::Null);
+    // The owner's start fails the same way, and leaves it in Backlog again.
+    eng.idle();
+    let id = t["id"].as_u64().unwrap() as u32;
+    let back = eng.with_db(|db| db.ticket("p", id)).unwrap().unwrap();
+    assert_eq!(back.state, crate::tickets::TicketState::Backlog);
+    assert!(
+        back.blocked_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("needs a git repo"),
+        "{:?}",
+        back.blocked_reason
+    );
 }
 
 #[test]
@@ -803,7 +855,9 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 
 /// A workspace on a fresh git repo with one commit; its id.
 fn repo_workspace(h: &TestHost) -> (String, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
+    h.dirs.lock().unwrap().push(tmp);
     git(&dir, &["init", "-q", "-b", "main"]);
     // Commands under test run a plain `git commit`: give the repo its own identity
     // so they do not depend on the machine's global one (CI has none).
@@ -5186,4 +5240,111 @@ mod waiting_plans {
         assert_eq!(r.rt.state(&agent), AcpTabState::Starting);
         assert_eq!(r.b.keys().len(), 1);
     }
+}
+
+/// [`host`] whose store saves fail as on a full disk.
+fn host_disk_full() -> TestHost {
+    let h = host();
+    h.state
+        .store
+        .lock()
+        .unwrap()
+        .fail_saves(Some(std::io::ErrorKind::StorageFull));
+    h
+}
+
+fn saved_agents(h: &TestHost) -> usize {
+    let s = Store::load(&h.state.paths.store).unwrap();
+    s.workspaces.iter().map(|w| w.agents.len()).sum()
+}
+
+#[test]
+fn a_terminal_opens_and_runs_while_saving_fails() {
+    let h = host_disk_full();
+    let ws = first_ws_id(&h);
+    let a = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell", "name": "sh"}),
+    )
+    .expect("opens although nothing can be saved");
+    let id = a["id"].as_str().unwrap().to_string();
+    let session = {
+        let store = h.state.store.lock().unwrap();
+        store
+            .agent(&hmux_core::ids::AgentId(id.clone()))
+            .unwrap()
+            .session
+            .clone()
+    };
+    assert!(
+        h.state.tmux.has_session(&session).unwrap(),
+        "its shell runs"
+    );
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert_eq!(st["unsaved"], true);
+    let agents = st["workspaces"][0]["agents"].as_array().unwrap();
+    assert!(agents.iter().any(|x| x["id"] == id.as_str()));
+    assert_eq!(saved_agents(&h), 0);
+}
+
+#[test]
+fn rename_select_stop_restart_and_close_work_too() {
+    let h = host_disk_full();
+    let ws = first_ws_id(&h);
+    let id = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell", "name": "sh"}),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    dispatch(&h, "rename_agent", json!({"agentId": id, "name": "r"})).unwrap();
+    dispatch(
+        &h,
+        "rename_workspace",
+        json!({"workspaceId": ws, "name": "W"}),
+    )
+    .unwrap();
+    dispatch(&h, "select_workspace", json!({"workspaceId": ws})).unwrap();
+    dispatch(&h, "stop_agent", json!({"agentId": id})).unwrap();
+    dispatch(&h, "restart_agent", json!({"agentId": id})).unwrap();
+    dispatch(&h, "remove_agent", json!({"agentId": id})).unwrap();
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert_eq!(st["workspaces"][0]["name"], "W");
+    assert!(st["workspaces"][0]["agents"].as_array().unwrap().is_empty());
+    assert_eq!(st["unsaved"], true);
+}
+
+#[test]
+fn one_event_when_it_starts_and_one_when_saved() {
+    let h = host_disk_full();
+    let ws = first_ws_id(&h);
+    dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell", "name": "sh"}),
+    )
+    .unwrap();
+    crate::unsaved::tick(&h);
+    crate::unsaved::tick(&h);
+    assert_eq!(emitted(&h, crate::unsaved::EVENT), 1);
+    h.state.store.lock().unwrap().fail_saves(None);
+    crate::unsaved::tick(&h);
+    crate::unsaved::tick(&h);
+    assert_eq!(emitted(&h, crate::unsaved::EVENT), 2);
+    let saved: Vec<Value> = h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(e, _)| e == crate::unsaved::EVENT)
+        .map(|(_, v)| v["saved"].clone())
+        .collect();
+    assert_eq!(saved, vec![json!(false), json!(true)]);
+    assert_eq!(saved_agents(&h), 1, "the tab is in store.json now");
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert!(st.get("unsaved").is_none(), "left out when saved");
 }

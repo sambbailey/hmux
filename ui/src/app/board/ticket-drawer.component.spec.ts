@@ -105,6 +105,39 @@ describe('TicketDrawerComponent', () => {
     expect(el.querySelector('.desc strong')?.textContent).toBe('bold');
   });
 
+  it('a Backlog ticket whose start failed shows the whole reason', async () => {
+    const reason = 'setup failed: npm ERR! code ENOENT\nnpm ci';
+    const { el } = await setup(ticket({ state: 'backlog', agentId: null, blockedKind: 'start', blockedDetail: reason }));
+    const sec = el.querySelector('section.blocked.start-failed');
+    expect(sec?.querySelector('.sec-title')?.textContent).toBe('Couldn’t start');
+    expect(sec?.querySelector('.q')?.textContent).toBe(reason);
+    expect(sec?.querySelector('textarea')).toBeNull();
+  });
+
+  it('a Backlog ticket held by a full disk says so with the reason', async () => {
+    const reason = 'git worktree failed: No space left on device';
+    const { el } = await setup(ticket({ state: 'backlog', agentId: null, blockedKind: 'disk', blockedDetail: reason }));
+    const sec = el.querySelector('section.start-failed');
+    expect(sec?.querySelector('.sec-title')?.textContent).toBe('Waiting for disk space');
+    expect(sec?.querySelector('.q')?.textContent).toBe(reason);
+    TestBed.resetTestingModule();
+    const plain = await setup(ticket({ state: 'backlog', agentId: null }));
+    expect(plain.el.querySelector('section.start-failed')).toBeNull();
+  });
+
+  it('an answered ticket waiting for a slot says so and starts now on purpose', async () => {
+    const { f, el, api } = await setup(ticket({ subStatus: 'waiting for slot' }));
+    const line = [...el.querySelectorAll('section.waiting')].find((s) => s.textContent?.includes('Answered, waiting for a slot'));
+    expect(line).toBeTruthy();
+    const start = [...line!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Start now')!;
+    start.click();
+    await flush(f);
+    expect(api.ticketStart).toHaveBeenCalledWith('w1', 4);
+    TestBed.resetTestingModule();
+    const running = await setup(ticket());
+    expect(running.el.textContent).not.toContain('Answered, waiting for a slot');
+  });
+
   it('answer box only when blocked by ask', async () => {
     const asked = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Which db?' }));
     expect(asked.el.querySelector('textarea.answer')).toBeTruthy();

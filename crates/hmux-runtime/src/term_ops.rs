@@ -862,9 +862,9 @@ mod tests {
         assert_eq!(r.id, 9);
         assert_eq!(ok(r)[0]["name"], "boss");
         // The server thread keeps its Arc clone for the life of the process,
-        // so `Fx::drop` never runs: stop tmux (and remember the data dir
-        // is a TempDir that would be dropped with it) explicitly.
+        // so `Fx::drop` never runs: stop tmux and remove the data dir here.
         state.state.tmux.kill_server().unwrap();
+        hmux_test_util::remove_for_good(state.dir.path());
     }
 
     #[test]

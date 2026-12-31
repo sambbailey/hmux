@@ -35,7 +35,7 @@ impl Notifier for NoNotify {
 /// What outlives hmux: the folders, the tmux server and what the adapters were sent.
 struct World {
     tmux: Tmux,
-    dir: tempfile::TempDir,
+    dir: hmux_test_util::GoneDir,
     ws: WorkspaceId,
     /// (agent, text) of every prompt.
     prompts: Arc<Mutex<Vec<(String, String)>>>,
@@ -46,7 +46,6 @@ impl Drop for World {
     }
 }
 
-#[derive(Clone)]
 struct TestHost {
     state: Arc<AppState>,
     engine: Arc<OnceLock<TicketEngine>>,
@@ -55,7 +54,37 @@ struct TestHost {
     panics: Arc<AtomicBool>,
     /// This server was killed: its session watch ends.
     dead: Arc<AtomicBool>,
-    world: Arc<World>,
+    world: std::sync::Weak<World>,
+    ws: String,
+    /// Held by the host the test made, not by its clones: the runtime's sink
+    /// and the session watch keep clones for good, and would keep the world's
+    /// folder and tmux server with them.
+    made: Option<Arc<World>>,
+}
+
+impl Clone for TestHost {
+    fn clone(&self) -> Self {
+        TestHost {
+            state: self.state.clone(),
+            engine: self.engine.clone(),
+            poller: self.poller.clone(),
+            events: self.events.clone(),
+            panics: self.panics.clone(),
+            dead: self.dead.clone(),
+            world: self.world.clone(),
+            ws: self.ws.clone(),
+            made: None,
+        }
+    }
+}
+
+/// The test is done with this server: its session watch ends.
+impl Drop for TestHost {
+    fn drop(&mut self) {
+        if self.made.is_some() {
+            self.dead.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 impl Host for TestHost {
@@ -122,7 +151,7 @@ fn world(cfg: Value) -> Arc<World> {
     config::save_override(&mut db, Some(&ws.0), &cfg).unwrap();
     Arc::new(World {
         tmux,
-        dir,
+        dir: hmux_test_util::GoneDir(dir),
         ws,
         prompts: Arc::default(),
     })
@@ -208,7 +237,9 @@ fn start(w: &Arc<World>) -> TestHost {
         events: Arc::default(),
         panics: Arc::default(),
         dead: Arc::default(),
-        world: w.clone(),
+        world: Arc::downgrade(w),
+        ws: w.ws.0.clone(),
+        made: Some(w.clone()),
     };
     let rt = AcpRuntime::with_home(
         core,
@@ -268,8 +299,11 @@ impl TestHost {
     fn eng(&self) -> &TicketEngine {
         self.engine.get().unwrap()
     }
+    fn world(&self) -> Arc<World> {
+        self.world.upgrade().expect("the test holds the world")
+    }
     fn ws(&self) -> &str {
-        &self.world.ws.0
+        &self.ws
     }
     fn mark_file(&self) -> std::path::PathBuf {
         self.state.paths.data_dir.join("stopped.json")
@@ -278,14 +312,14 @@ impl TestHost {
         let cmd = Some(vec!["sleep".into(), "300".into()]);
         let id = self
             .state
-            .spawn_agent_kind(&self.world.ws, None, kind, cmd)
+            .spawn_agent_kind(&self.world().ws, None, kind, cmd)
             .unwrap();
         id.0
     }
     fn chat(&self) -> String {
         let id = self
             .state
-            .spawn_acp_agent(&self.world.ws, None, "claude")
+            .spawn_acp_agent(&self.world().ws, None, "claude")
             .unwrap();
         id.0
     }
@@ -331,7 +365,8 @@ impl TestHost {
         a.acp.as_ref().unwrap().pending_wakes.len()
     }
     fn prompts_with(&self, text: &str) -> usize {
-        let all = lock(&self.world.prompts);
+        let world = self.world();
+        let all = lock(&world.prompts);
         all.iter().filter(|(_, t)| t.contains(text)).count()
     }
     fn add(&self, title: &str) -> u32 {
@@ -392,18 +427,18 @@ fn stopping_leaves_no_session_and_every_agent_stopped() {
     // One that hmux knows nothing about.
     let stray = SessionSpec {
         name: "stray".into(),
-        cwd: h.world.dir.path().into(),
+        cwd: h.world().dir.path().into(),
         env: vec![],
         command: vec!["sleep".into(), "300".into()],
     };
-    h.world.tmux.new_session(&stray).unwrap();
-    assert_eq!(h.world.tmux.live_sessions().unwrap().len(), 4);
+    h.world().tmux.new_session(&stray).unwrap();
+    assert_eq!(h.world().tmux.live_sessions().unwrap().len(), 4);
 
     let report = h.call("stop_all").unwrap();
     assert_eq!(report, json!({"stopped": 3, "failed": []}));
-    assert!(h.world.tmux.list_sessions().unwrap().is_empty());
+    assert!(h.world().tmux.list_sessions().unwrap().is_empty());
     // The next agent gets a new tmux server.
-    assert!(!h.world.tmux.socket_file().exists());
+    assert!(!h.world().tmux.socket_file().exists());
     for id in [&claude, &shell, &chat] {
         assert_eq!(h.status(id), Status::Stopped);
     }
@@ -421,14 +456,14 @@ fn stopping_leaves_no_session_and_every_agent_stopped() {
 #[test]
 fn only_a_tmux_that_says_it_is_empty_is_ended() {
     let h = start(&world(json!({})));
-    let tmux = &h.world.tmux;
+    let tmux = &h.world().tmux;
     h.terminal(AgentKind::Shell);
     super::end_empty_tmux(tmux);
     assert_eq!(tmux.live_sessions().unwrap().len(), 1, "one with sessions");
 
     tmux.kill_session_if_exists(&tmux.list_sessions().unwrap()[0])
         .unwrap();
-    let bin = h.world.dir.path().join("tmux-hung");
+    let bin = h.world().dir.path().join("tmux-hung");
     let real = tmux.bin().display();
     let script = format!(
         "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = list-sessions ] && exec sleep 30; done\nexec '{real}' \"$@\"\n"
@@ -670,7 +705,7 @@ fn nothing_can_be_started_while_stopped() {
         api::dispatch(&h, "acp_resume", json!({"agentId": chat})).unwrap(),
         false
     );
-    assert!(h.world.tmux.list_sessions().unwrap().is_empty());
+    assert!(h.world().tmux.list_sessions().unwrap().is_empty());
 }
 
 #[test]
@@ -985,7 +1020,7 @@ fn a_stop_waits_for_a_look_in_progress() {
         let stop = s.spawn(|| h.call("stop_all"));
         wait_for("the mark", || h.mark_file().exists());
         std::thread::sleep(Duration::from_millis(500));
-        let up = h.world.tmux.list_sessions().unwrap().len();
+        let up = h.world().tmux.list_sessions().unwrap().len();
         drop(look);
         stop.join().unwrap().unwrap();
         assert_eq!(up, 1, "stopped during the look");
@@ -1008,7 +1043,9 @@ fn only_a_local_server_can_be_stopped() {
         events: Arc::default(),
         panics: Arc::default(),
         dead: Arc::default(),
-        world: w,
+        world: Arc::downgrade(&w),
+        ws: w.ws.0.clone(),
+        made: Some(w),
     };
     for method in ["stop_all", "reopened"] {
         assert_eq!(h.call(method).unwrap_err().code, "failed");

@@ -7,7 +7,10 @@
 //! HMUX_CHECKS_NIGHT_START=23:00
 //! HMUX_CHECKS_NIGHT_END=07:00
 //! HMUX_FULL_RUNS=1
+//! HMUX_DISK_STOP_GB=20
 //! ```
+//!
+//! The disk limits it sets are read in [`crate::disk::limits`].
 
 use std::path::{Path, PathBuf};
 

@@ -4,7 +4,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRe
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto, AskOptionDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
-import { labelFor, reviewAndChecks, ticketDot, ticketLabel } from './ticket-card.component';
+import { ANSWERED_LINE, labelFor, reviewAndChecks, ticketDot, ticketLabel, waitsForSlot } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
@@ -280,6 +280,14 @@ export function stateLabel(state: string): string {
           }
         </section>
       }
+      @if (ticket().state === 'backlog' && (ticket().blockedKind === 'start' || ticket().blockedKind === 'disk')) {
+        <section class="blocked start-failed">
+          <h3 class="sec-title">{{ ticket().blockedKind === 'disk' ? 'Waiting for disk space' : 'Couldn’t start' }}</h3>
+          @if (ticket().blockedDetail; as d) {
+            <div class="q">{{ d }}</div>
+          }
+        </section>
+      }
       @if (ticket().state !== 'backlog') {
         <hmx-merge-result [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" />
         <hmx-proof-section [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" (openTicket)="openTicket.emit($event)" />
@@ -297,6 +305,12 @@ export function stateLabel(state: string): string {
         <section>
           <h3 class="sec-title">Starts on</h3>
           <hmx-model-pick [workspaceId]="workspaceId()" [ticket]="ticket()" />
+        </section>
+      }
+      @if (answeredWaiting()) {
+        <section class="waiting">
+          <span>{{ answeredLine }}</span>
+          <button type="button" class="btn" [disabled]="busy()" (click)="startNow()">Start now</button>
         </section>
       }
       @if (waitingFor(); as w) {
@@ -535,6 +549,9 @@ export class TicketDrawerComponent {
     return d === 'running' || d === 'needs_you' || d === 'limited' || d === 'checks' ? d : null;
   });
   protected readonly permission = signal<Extract<AcpTabState, { type: 'permission' }> | null>(null);
+  protected readonly answeredLine = ANSWERED_LINE;
+  /** Answered on a full board: it goes on when a slot frees, or now, over the limit. */
+  protected readonly answeredWaiting = computed(() => this.ticket().state === 'in_progress' && waitsForSlot(this.ticket()));
   /** Set once Start now succeeded, so the waiting line goes before the board refreshes. */
   private readonly released = signal(false);
   protected readonly waitingFor = computed(() => {
@@ -741,6 +758,11 @@ export class TicketDrawerComponent {
       }),
     );
     if (ok) this.editing.set(false);
+  }
+
+  /** As in Review: the owner starts a waiting ticket now, over the limit. */
+  protected startNow(): Promise<boolean> {
+    return this.act(() => this.api.ticketStart(this.workspaceId(), this.ticket().id));
   }
 
   /** Move to In Progress; the backend also clears "proposed". */

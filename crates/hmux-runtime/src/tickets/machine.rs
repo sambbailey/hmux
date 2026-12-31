@@ -19,6 +19,12 @@ pub const BLOCK_STOPPED: &str = "stopped";
 pub const BLOCK_CHECKS: &str = "checks";
 pub const BLOCK_ERROR: &str = "error";
 pub const BLOCK_MERGE: &str = "merge";
+/// A Backlog ticket whose start failed before it had an agent: it waits for
+/// the owner's Start.
+pub const BLOCK_START: &str = "start";
+/// A Backlog ticket whose start failed on a full disk: it starts again by
+/// itself once there is room.
+pub const BLOCK_DISK: &str = "disk";
 
 pub const NO_SUMMARY_NUDGE: &str = "Submit again with a summary: what changed and why, how you verified it, anything the reviewer should look at.";
 
@@ -144,6 +150,9 @@ pub enum Input {
     },
     Answered {
         answer: String,
+        /// The owner typed it in the agent's tab: it goes on at once, over
+        /// the limit if need be. From anywhere else it waits for a slot.
+        in_tab: bool,
     },
     Submit {
         summary: String,
@@ -211,10 +220,12 @@ pub enum Input {
     SendBack {
         notes: String,
     },
-    /// A waiting ticket takes its slot: the prompt it was held back from.
+    /// A waiting ticket takes its slot: the prompt it was held back from,
+    /// or the answer it was given while the board was full.
     SlotFree {
         prompt: String,
         extra: String,
+        answer: Option<String>,
     },
     /// The base branch moved past the ticket's branch. `conflicts` are the
     /// paths `git merge-tree` reports when merging the base in (empty: clean).
@@ -345,6 +356,9 @@ pub enum Effect {
     Merge,
     /// Start the read-only reviewer tab for the ticket in Review.
     StartReviewer,
+    /// Hand the kept answer to the agent's open `ticket_ask`, or send it as
+    /// a message when that call is gone.
+    DeliverAnswer(String),
     /// Stop and archive the ticket's reviewer tab (no-op without one).
     StopReviewer,
     /// Start Proof on the ticket in Review.
@@ -489,12 +503,15 @@ pub(super) fn checks_pending(t: &Ticket) -> bool {
 /// Whether the ticket counts against `max_concurrent`: it keeps its slot until
 /// its checks end, so a failed check goes straight back to the agent.
 pub(super) fn holds_slot(t: &Ticket) -> bool {
-    t.kind == TicketKind::Task && (t.state == TicketState::InProgress || checks_pending(t))
+    t.kind == TicketKind::Task
+        && (t.state == TicketState::InProgress || checks_pending(t))
+        && !waiting_for_slot(t)
 }
 
-/// Sent back, and waiting for a free slot.
+/// Sent back (Review) or answered (In Progress), and waiting for a free slot.
 pub(super) fn waiting_for_slot(t: &Ticket) -> bool {
-    t.state == TicketState::Review && t.sub_status.as_deref() == Some(SUB_WAITING_SLOT)
+    matches!(t.state, TicketState::Review | TicketState::InProgress)
+        && t.sub_status.as_deref() == Some(SUB_WAITING_SLOT)
 }
 
 /// Whether this ticket is proved before it merges. Sub-tasks are not: their
@@ -906,6 +923,17 @@ fn apply(
     // submits or asks, which proves it is alive.
     let agent_active = in_progress
         || (t.state == Blocked && matches!(reason_kind, Some(BLOCK_PERMISSION | BLOCK_STOPPED)));
+    // Answered and waiting for a slot: its agent waits too, so a turn that
+    // ends or a tab that goes changes nothing until the slot frees.
+    if in_progress
+        && waiting_for_slot(t)
+        && matches!(
+            input,
+            Input::TurnEnded | Input::WorkLost | Input::TabExited { .. }
+        )
+    {
+        return Ok("");
+    }
     match &input {
         Input::Start => {
             if t.state != Backlog {
@@ -1084,12 +1112,18 @@ fn apply(
             s.plan_step = step.clone();
             Ok("agent carried on")
         }
-        Input::Answered { answer } => {
+        Input::Answered { answer, .. } => {
             if t.state != Blocked || reason_kind != Some(BLOCK_ASK) {
                 return Err(not_allowed(t, &input));
             }
             s.go(InProgress);
             s.event("answer", json!({"answer": answer}));
+            if full {
+                // The answer is kept; the agent gets it when a slot frees.
+                s.sub_status = Some(SUB_WAITING_SLOT.into());
+                s.event(SLOT_WAIT_EVENT, json!({"answer": answer}));
+                return Ok("answered, waiting for a slot");
+            }
             Ok("question answered")
         }
         Input::Submit {
@@ -1665,13 +1699,24 @@ fn apply(
             s.event("caught_up", json!({"base": base}));
             Ok("")
         }
-        Input::SlotFree { prompt, extra } => {
+        Input::SlotFree {
+            prompt,
+            extra,
+            answer,
+        } => {
             if !waiting_for_slot(t) {
                 return Err(not_allowed(t, &input));
             }
-            s.resume_agent();
-            s.event("slot_taken", json!({}));
-            s.prompt(prompt, Some(extra));
+            if let Some(answer) = answer {
+                // Its work cycle goes on where the question left it.
+                s.go(InProgress);
+                s.event("slot_taken", json!({}));
+                s.effects.push(Effect::DeliverAnswer(answer.clone()));
+            } else {
+                s.resume_agent();
+                s.event("slot_taken", json!({}));
+                s.prompt(prompt, Some(extra));
+            }
             // A conflict that arrived during the wait is the agent's to settle now.
             let merger = cfg.merger_for != MergerFor::Off && t.parent_id.is_none();
             if !t.base_conflicts.is_empty() && cfg.auto_rebase_on_behind && !merger {
@@ -2748,6 +2793,7 @@ mod tests {
             &cfg(),
             Input::Answered {
                 answer: "pg".into(),
+                in_tab: false,
             },
         )
         .unwrap();
@@ -2760,7 +2806,10 @@ mod tests {
             &b,
             None,
             &cfg(),
-            Input::Answered { answer: "x".into() }
+            Input::Answered {
+                answer: "x".into(),
+                in_tab: false,
+            }
         )));
         assert!(not_allowed(step(
             &ticket(TicketState::Review),

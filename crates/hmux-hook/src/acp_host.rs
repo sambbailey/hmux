@@ -278,6 +278,15 @@ fn serve_with(dir: &Path, mut cmd: Command, write_timeout: Duration) -> std::io:
         .write(true)
         .truncate(true)
         .open(dir.join("log.jsonl"))?;
+    // Both logs before the adapter: a disk that takes neither ends here, with
+    // the io error as the tab's crash line. A write that fails later is only
+    // lost (see [`Log`]); it never ends the adapter.
+    let stderr_path = dir.join("stderr.log");
+    let stderr_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&stderr_path)?;
     let sock_path = dir.join("host.sock");
     let _ = std::fs::remove_file(&sock_path);
 
@@ -330,15 +339,10 @@ fn serve_with(dir: &Path, mut cmd: Command, write_timeout: Duration) -> std::io:
     // Adapter stderr -> stderr.log (tail) + live client.
     {
         let shared = shared.clone();
-        let path = dir.join("stderr.log");
+        let path = stderr_path;
         let done = done_tx;
         std::thread::spawn(move || {
-            let mut file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&path)
-                .ok();
+            let mut file = Some(stderr_file);
             let mut size = 0usize;
             let mut stderr = stderr;
             let mut buf = [0u8; 8192];
@@ -593,6 +597,17 @@ mod tests {
         std::fs::rename(&q, &p).unwrap();
         unlink_if_mine(&p, mine);
         assert!(p.exists());
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_made_ends_before_the_adapter() {
+        let d = tempfile::tempdir().unwrap();
+        // A folder where stderr.log goes: opening it fails, as on a full disk.
+        std::fs::create_dir(d.path().join("stderr.log")).unwrap();
+        let ran = d.path().join("ran");
+        let cmd = sh(&format!("touch '{}'", ran.display()));
+        assert!(serve_with(d.path(), cmd, CLIENT_WRITE_TIMEOUT).is_err());
+        assert!(!ran.exists(), "the adapter never started");
     }
 
     #[test]

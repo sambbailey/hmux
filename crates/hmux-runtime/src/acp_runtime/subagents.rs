@@ -395,9 +395,14 @@ impl AcpRuntime {
             .collect()
     }
 
-    /// Remove clean worktrees, keep changed ones. No locks held.
+    /// Remove clean worktrees, keep changed ones. No locks held. One with no
+    /// branch is a ticket's, shared by its tabs: the engine removes it, so it
+    /// is left alone without a word.
     pub fn release_worktrees(list: Vec<(PathBuf, AgentWorktree)>) {
         for (repo, wt) in list {
+            if wt.branch.is_empty() {
+                continue;
+            }
             if worktree::release(&repo, &wt) {
                 eventlog::log(format!("worktree kept {}", wt.path.display()));
             }

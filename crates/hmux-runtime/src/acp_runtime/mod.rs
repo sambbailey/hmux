@@ -921,6 +921,7 @@ impl AcpRuntime {
     }
 
     fn set_state(&self, agent_id: &str, tab: &mut Tab, state: AcpTabState) {
+        let state = disk_full_said(state);
         if tab.state.as_ref() != Some(&state) {
             let was_card = matches!(tab.state, Some(AcpTabState::Permission { .. }));
             let is_card = matches!(state, AcpTabState::Permission { .. });
@@ -1018,6 +1019,25 @@ impl AcpRuntime {
             });
         }
         store.workspace(&a.workspace_id).map(|w| w.path.clone())
+    }
+}
+
+/// Said before a crash on a full disk, which the adapter's own tail only hints at.
+pub const DISK_FULL_LINE: &str =
+    "This machine's disk is full, so the agent can't run. Free some space, then send your message again.";
+
+/// A crash whose tail says the disk is full, with [`DISK_FULL_LINE`] before it.
+fn disk_full_said(state: AcpTabState) -> AcpTabState {
+    match state {
+        AcpTabState::Crashed { stderr_tail }
+            if hmux_core::disk::is_full_text(&stderr_tail)
+                && !stderr_tail.starts_with(DISK_FULL_LINE) =>
+        {
+            AcpTabState::Crashed {
+                stderr_tail: format!("{DISK_FULL_LINE}\n\n{stderr_tail}"),
+            }
+        }
+        other => other,
     }
 }
 
