@@ -23,3 +23,6 @@ Stage 1 of `docs/superpowers/specs/2026-12-30-linked-terminal-design.md`.
 
 ## Automatic checks
 
+- Passed on 2026-12-31: the tests for the parts that changed. After the review's fixes, 207 runtime tests on terminals, waits and restarts, and 20 UI specs in `term-link`. Before that, on this branch, the specs for the pane, the ⋯ menu, the sidebar, Settings, simulators and remotes.
+- After the last merge of `master` only a compile check of everything was run, no tests.
+- **Not run:** the full checks (`scripts/ticket-checks.sh`), cancelled by the owner before the merge. Run `scripts/ticket-checks.sh --all` before a push.
