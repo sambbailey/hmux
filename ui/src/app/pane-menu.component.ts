@@ -7,8 +7,10 @@ import { PickerShortcuts } from './picker-shortcuts.service';
 import type { PickerCategory } from './picker-cycle';
 import { showsModel } from './model';
 import { showsEffort } from './effort';
+import { LinkAgentMenuComponent } from './term-link/link-agent-menu.component';
+import { TermLinks, isPlainTerminal } from './term-link/term-link-store';
 
-type RowId = 'login' | 'logout' | 'model' | 'thought_level' | 'mode' | 'rename' | 'reload' | 'restart' | 'stop' | 'remove';
+type RowId = 'link' | 'drive' | 'guide' | 'login' | 'logout' | 'model' | 'thought_level' | 'mode' | 'rename' | 'reload' | 'restart' | 'stop' | 'remove';
 
 interface Row {
   id: RowId;
@@ -33,6 +35,7 @@ function cap(s: string | null | undefined): string | undefined {
 @Component({
   selector: 'hmx-pane-menu',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [LinkAgentMenuComponent],
   host: { '(document:pointerdown)': 'onOutside($event)' },
   template: `
     <button
@@ -42,11 +45,14 @@ function cap(s: string | null | undefined): string | undefined {
       aria-label="More actions"
       title="More actions"
       aria-haspopup="menu"
-      [attr.aria-expanded]="open()"
+      [attr.aria-expanded]="open() || linking()"
       (click)="toggle()"
     >
       <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="2.5" cy="7" r="1.15" fill="currentColor"/><circle cx="7" cy="7" r="1.15" fill="currentColor"/><circle cx="11.5" cy="7" r="1.15" fill="currentColor"/></svg>
     </button>
+    @if (linking()) {
+      <hmx-link-agent-menu [agent]="agent()" (closed)="linkDone($event)" />
+    }
     @if (open()) {
       <div #pop class="hmx-pop pm" role="menu" aria-label="Agent actions" (keydown)="onKey($event)">
         @if (card()) {
@@ -73,6 +79,9 @@ function cap(s: string | null | undefined): string | undefined {
                   @case ('model') { <path d="M8 1.8 13.5 5v6L8 14.2 2.5 11V5z"/><path d="M2.5 5 8 8.2 13.5 5M8 8.2v6"/> }
                   @case ('thought_level') { <path d="M2.5 13.5V10M6.2 13.5V7.5M9.8 13.5V5M13.5 13.5V2.5"/> }
                   @case ('mode') { <rect x="2" y="4.5" width="12" height="7" rx="3.5"/><circle cx="10.5" cy="8" r="1.8"/> }
+                  @case ('link') { <path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.7.7M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.7-.7"/> }
+                  @case ('drive') { <path d="M2 4.5h12v7H2zM5 9h6M4.8 7h.01M8 7h.01M11.2 7h.01"/> }
+                  @case ('guide') { <path d="M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.8"/> }
                   @case ('rename') { <path d="M10.5 2.5 13.5 5.5 6 13H3v-3z"/> }
                   @case ('stop') { <rect x="3.5" y="3.5" width="9" height="9" rx="2"/> }
                   @case ('remove') { <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/> }
@@ -117,7 +126,7 @@ function cap(s: string | null | undefined): string | undefined {
       .mi:hover:not(:disabled) .ic, .mi:focus-visible .ic { color: var(--text-2); }
       .mi.danger .ic { color: var(--danger); }
       .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-      .v { flex: none; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+      .v { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
       .k { flex: none; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
     `,
   ],
@@ -132,7 +141,13 @@ export class PaneMenuComponent {
 
   readonly agent = input.required<AgentDto>();
 
+  /** A linked terminal whose status line has no room for Drive and Guide. */
+  readonly mode = input(false);
+  private readonly links = inject(TermLinks);
+
   protected readonly open = signal(false);
+  /** The agents to link to show in the menu's place. */
+  protected readonly linking = signal(false);
   private readonly auth = signal<AuthStatus | null>(null);
   /** An account action in flight: its rows are disabled. */
   private readonly acting = signal(false);
@@ -182,6 +197,13 @@ export class PaneMenuComponent {
     if (this.chat() || (this.code() && showsEffort(a))) config.push({ id: 'thought_level', label: 'Effort', value: cap(a.effort), hint: this.chat() ? '⌥E' : undefined, enabled: true });
     if (this.chat()) config.push({ id: 'mode', label: 'Mode', hint: '⌥M', enabled: true });
     if (config.length) out.push(config);
+    const link: Row[] = [];
+    if (a.link && this.mode()) {
+      link.push({ id: 'drive', label: 'Drive', value: a.link.guide ? undefined : '✓', enabled: true }, { id: 'guide', label: 'Guide', value: a.link.guide ? '✓' : undefined, enabled: true });
+    }
+    if (a.link) link.push({ id: 'link', label: 'Linked to', value: a.link.name, enabled: true });
+    else if (this.links.offers(a)) link.push({ id: 'link', label: 'Link to agent…', enabled: true });
+    if (link.length) out.push(link);
     out.push([
       { id: 'rename', label: 'Rename…', enabled: true },
       a.kind === 'acp'
@@ -204,11 +226,17 @@ export class PaneMenuComponent {
   protected toggle(): void {
     if (this.open()) return this.close(true);
     if (this.account()) void this.refreshAuth();
+    if (isPlainTerminal(this.agent())) void this.links.ask(this.agent());
     this.open.set(true);
   }
 
   private close(refocus: boolean): void {
     this.open.set(false);
+    if (refocus) this.btn()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  protected linkDone(refocus: boolean): void {
+    this.linking.set(false);
     if (refocus) this.btn()?.nativeElement.focus({ preventScroll: true });
   }
 
@@ -247,6 +275,12 @@ export class PaneMenuComponent {
       case 'thought_level':
       case 'mode':
         return this.pickers.ask(agent.id, id as PickerCategory);
+      case 'link':
+        return this.linking.set(true);
+      case 'drive':
+      case 'guide':
+        if (agent.link?.guide !== (id === 'guide')) await this.links.run((api) => api.setTerminalGuide(agent.id, id === 'guide'));
+        return;
       case 'login':
       case 'logout':
         return this.runAccount(id, agent);

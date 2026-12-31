@@ -1,5 +1,5 @@
 import { isClaudeTab } from './harness';
-import { Component, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { AgentDto, HmuxApi, SubagentDto } from './api.service';
 import { BgTasks } from './bg-tasks';
 import { isVoiceEligible } from './voice';
@@ -26,7 +26,14 @@ import { Findable, NO_MATCH } from './find';
 import { claimPaneFocus, releasePaneFocus } from './pane-focus';
 import { PaneMenuComponent } from './pane-menu.component';
 import { PickerShortcuts } from './picker-shortcuts.service';
+import { TermLinkLineComponent } from './term-link/term-link-line.component';
+import { TermLinks } from './term-link/term-link-store';
 import { MachineNameComponent } from './machine-name.component';
+
+/** Below this width a linked terminal's mode moves into ⋯. */
+const NARROW = 440;
+/** Below this one its folder goes. */
+const NO_PATH = 640;
 
 /**
  * One agent's area: status line, then its bg-task panel / subagent panel /
@@ -49,6 +56,7 @@ import { MachineNameComponent } from './machine-name.component';
     PaneMenuComponent,
     CommandEndComponent,
     FindBarComponent,
+    TermLinkLineComponent,
   ],
   host: {
     '[class.focused]': 'focused()',
@@ -61,7 +69,9 @@ import { MachineNameComponent } from './machine-name.component';
     } @else {
     <div class="status-line">
       <hmx-machine-name [tabId]="agent().id" />
-      <span class="st" [attr.data-status]="statusTone()">{{ statusText() }}</span>
+      @if (!linked() || !(narrow() || links.use(agent().id)?.secret)) {
+        <span class="st" [attr.data-status]="statusTone()">{{ statusText() }}</span>
+      }
       @if (checksFor(); as t) {
         <span class="st-time mono">· {{ t }}</span>
       } @else if (limitResets(); as t) {
@@ -74,9 +84,16 @@ import { MachineNameComponent } from './machine-name.component';
       @if (isClaudeTab(agent())) {
         <hmx-bg-tasks-menu [agentId]="agent().id" />
       }
-      <span class="sp"></span>
-      <ng-content />
-      <hmx-pane-menu [agent]="agent()" />
+      @if (linked()) {
+        <hmx-term-link-line [agent]="agent()" [narrow]="narrow()" (acted)="focus()" />
+      } @else {
+        <span class="sp"></span>
+      }
+      <!-- The folder: a linked terminal's own words come before it. -->
+      @if (!linked() || !(width() > 0 && width() < NO_PATH)) {
+        <ng-content />
+      }
+      <hmx-pane-menu [agent]="agent()" [mode]="linked() && narrow()" />
     </div>
     }
     @if (bgOpen(); as bt) {
@@ -151,6 +168,12 @@ export class AgentCellComponent {
   private readonly findBar = viewChild(FindBarComponent);
   private readonly api = inject(HmuxApi);
   private readonly injector = inject(Injector);
+  protected readonly links = inject(TermLinks);
+  protected readonly linked = computed(() => this.links.linked(this.agent()));
+  protected readonly NO_PATH = NO_PATH;
+  protected readonly width = signal(0);
+  /** A linked terminal's status line has no room for its state and mode. */
+  protected readonly narrow = computed(() => this.width() > 0 && this.width() < NARROW);
   /** What ⌘F searches: the chat or terminal showing now (not a subagent's or task's panel). */
   protected readonly target = computed(() => this.chat() ?? this.pane());
   /** The find bar stands in the status line's place. */
@@ -162,6 +185,13 @@ export class AgentCellComponent {
   private readonly effortPicker = viewChild(EffortPickerComponent);
 
   constructor() {
+    const el = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+    effect((stop) => {
+      if (!this.linked() || typeof ResizeObserver === 'undefined') return;
+      const o = new ResizeObserver(() => this.width.set(el.clientWidth));
+      o.observe(el);
+      stop(() => o.disconnect());
+    });
     // Another tab, a restarted pane or a panel in this cell: find was about what is gone.
     effect(() => {
       this.agent().id;

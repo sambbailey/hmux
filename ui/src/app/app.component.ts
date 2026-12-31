@@ -101,6 +101,7 @@ import { NotificationCenter, ago } from './notifications.service';
 import { Toasts, type AgentToast } from './toasts.service';
 import { WorkspaceStore } from './workspace-store';
 import { SimStore } from './sim/sim-store';
+import { TermLinks } from './term-link/term-link-store';
 import { SimPaneComponent } from './sim/sim-pane.component';
 import { OverviewViewService } from './overview/overview-view.service';
 import { OverviewComponent, type OverviewHost } from './overview/overview.component';
@@ -483,6 +484,7 @@ export class AppComponent implements OnInit, OnDestroy {
   });
   readonly selectedAgent = this.store.selectedAgent;
   protected readonly sims = inject(SimStore);
+  private readonly termLinks = inject(TermLinks);
   /** The workspace's simulator tabs, after its agents'; none while simulators are not shown. */
   protected readonly simTabs = computed(() => this.sims.tabs(this.workspace()));
   /** The selected tab when it is a simulator's that can be shown. */
@@ -711,6 +713,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const simAsks = [this.sims.settings$.subscribe(() => this.openSettingsAt('simulators')), this.sims.show$.subscribe((id) => this.pickAgent(id))];
     this.unlisteners.push(() => simAsks.forEach((s) => s.unsubscribe()));
     effect(() => this.sims.wanted.set(this.settings().showSimulators !== false));
+    effect(() => this.termLinks.wanted.set(this.settings().agentTerminals !== false));
     // Simulators went away (Xcode removed, switched off): their tabs hide, so show another.
     effect(() => {
       const hidden = this.store.selectedSim();
@@ -926,6 +929,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onUsageStatus((s) => this.usageStatus.set(s)),
       this.api.onUpdateAvailable((u) => this.update.set(u)),
       this.sims.start(),
+      this.termLinks.start(),
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
@@ -952,6 +956,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private loadRest(): void {
     void this.claudeModels.refresh();
     void this.sims.refresh();
+    void this.termLinks.refresh();
     this.loadOnce('version', () => this.api.appVersion(), (v) => this.version.set(v));
     this.loadOnce('flavor', () => this.api.appFlavor(), (f) => {
       this.productName.set(f === 'qa' ? 'hmux QA' : f === 'dev' ? 'hmux Dev' : 'hmux');
@@ -1204,7 +1209,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Tab tooltip: name, status, its ⌘N shortcut (first nine only) and the agent that opened it. */
   tabTitle(agent: AgentDto, _stripIndex: number): string {
-    return [`${agent.name} — ${this.statusText(agent)}`, ...this.tabHints(agent)].join(' · ');
+    return [`${agent.name} — ${this.statusText(agent)}`, this.useOf(agent), ...this.tabHints(agent)].filter(Boolean).join(' · ');
   }
 
   private tabHints(tab: TabDto): string[] {
@@ -1259,15 +1264,15 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.sims.device(s.udid)?.tablet ?? s.name.includes('iPad');
   }
 
-  /** Which agent is using a simulator, in words. */
-  private simUse(s: SimTabDto): string {
-    const agent = this.sims.agentOn(s.udid);
+  /** Which agent is using a simulator or a linked terminal, in words. */
+  private useOf(t: TabDto): string {
+    const agent = isSim(t) ? this.sims.agentOn(t.udid) : this.termLinks.agentOn(t.id);
     return agent ? `${agent} is using it` : '';
   }
 
   protected simTitle(s: SimTabDto): string {
     const state = this.simState(s);
-    return [state ? `${s.name} — ${state}` : s.name, this.simUse(s), ...this.tabHints(s)].filter(Boolean).join(' · ');
+    return [state ? `${s.name} — ${state}` : s.name, this.useOf(s), ...this.tabHints(s)].filter(Boolean).join(' · ');
   }
 
   protected openSimMenu(ev: MouseEvent, s: SimTabDto): void {
@@ -2316,7 +2321,7 @@ export class AppComponent implements OnInit, OnDestroy {
     rename: (a, name) => (name === null ? this.cancelRename() : void this.commitRename(a, name)),
     simState: (s) => this.simState(s),
     simTablet: (s) => this.simTablet(s),
-    railState: (t) => (isSim(t) ? { state: this.simUse(t) || this.simState(t), stopped: false } : { state: [this.statusText(t), this.reviewWords(t)].filter(Boolean).join(' · '), stopped: t.status === 'stopped' && commandState(t) !== 'done' }),
+    railState: (t) => (isSim(t) ? { state: this.useOf(t) || this.simState(t), stopped: false } : { state: [this.useOf(t) || this.statusText(t), this.reviewWords(t)].filter(Boolean).join(' · '), stopped: t.status === 'stopped' && commandState(t) !== 'done' }),
   };
 
   protected readonly overviewHost: OverviewHost = {

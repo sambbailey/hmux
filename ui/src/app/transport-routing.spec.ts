@@ -352,6 +352,12 @@ describe('RoutingTransport', () => {
       expect(local.calls.at(-1)).toEqual(['take_over_terminal', { terminalId: 'al' }]);
     });
 
+    it('terminal_uses asks one remote when it is named', async () => {
+      const { box, r } = setup();
+      box.results.set('terminal_uses', [use('ar')]);
+      expect(ids(await r.call('terminal_uses', { connectionId: 'box' }))).toEqual(['ar']);
+    });
+
     it('terminal_uses is the union, also in the event, and goes with a remote', async () => {
       const { local, box, r } = setup();
       local.results.set('terminal_uses', [use('al')]);

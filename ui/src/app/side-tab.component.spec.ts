@@ -1,8 +1,9 @@
 import { ticketLookups } from './board/ticket-tab-icon.testing';
 import { TestBed } from '@angular/core/testing';
-import type { AgentDto } from './api.service';
+import { type AgentDto, HmuxApi } from './api.service';
 import { SideTabComponent, type TabHost } from './side-tab.component';
 import { tabHost } from './side-tab.testing';
+import { TermLinks } from './term-link/term-link-store';
 
 const agent = (over: Partial<AgentDto> = {}): AgentDto => ({ id: 'a', name: 'Fix login', status: 'running', kind: 'acp', ...over });
 
@@ -136,5 +137,17 @@ describe('SideTabComponent', () => {
     const { el, time } = render({ sim: { id: 's', udid: 'u', name: 'iPhone', kind: 'simulator' }, name: 'iPhone' }, { simState: () => 'off' });
     expect(time()).toBe('off');
     expect(el.classList).toContain('off');
+  });
+
+  it('a terminal its agent is using wears the agent’s mark, open and collapsed, and says so', async () => {
+    TestBed.overrideProvider(HmuxApi, { useValue: { terminalUses: async () => [{ termId: 't', by: 'agent', agentId: 'a', name: 'Fix login', secret: false }] } });
+    await TestBed.inject(TermLinks).refresh();
+    const shell = agent({ id: 't', name: 'Sporerack', kind: 'shell', status: 'idle' });
+    for (const rail of [false, true]) {
+      const { el } = render({ agent: shell, name: 'Sporerack', rail });
+      expect(el.querySelector('.by hmx-claude-mark')).toBeTruthy();
+      expect(el.querySelector('.sr')!.textContent).toContain('Fix login is using it');
+    }
+    expect(render({ agent: agent({ id: 'u', kind: 'shell' }) }).el.querySelector('.by')).toBeNull();
   });
 });

@@ -1084,6 +1084,14 @@ body {
   .hmx-pop { animation: none; }
 }
 
+/* Who uses a pane, and the buttons beside it: Take over, Hand back (simulators and linked terminals). */
+.hmx-user { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-2); }
+.hmx-user span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hmx-hold { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; white-space: nowrap; }
+.hmx-hold.quiet { color: var(--text-2); }
+.hmx-hold:hover, .hmx-hold[aria-expanded='true'] { background: var(--hover); }
+.hmx-hold:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+
 /* A simulator pane's menus: the device picker and ⋯. */
 .hmx-sim-menu { position: relative; flex: none; display: flex; align-items: center; min-width: 0; }
 .hmx-sim-menu:has(.dev) { flex: 0 1 auto; }

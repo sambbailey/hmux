@@ -1481,8 +1481,9 @@ export class HmuxApi {
   terminalNotAPassword(terminalId: string): Promise<void> {
     return this.t.call('terminal_not_a_password', { terminalId });
   }
-  terminalUses(): Promise<TermUse[]> {
-    return this.t.call('terminal_uses');
+  /** Every machine's, or one remote's; fails on one from before linked terminals. */
+  terminalUses(connectionId?: string): Promise<TermUse[]> {
+    return this.t.call('terminal_uses', connectionId ? { connectionId } : undefined);
   }
   onTerminalsChanged(cb: (l: TermUse[]) => void): Promise<Unlisten> {
     return this.on<TermUse[]>('terminals-changed', cb);

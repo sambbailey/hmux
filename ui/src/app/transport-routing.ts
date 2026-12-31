@@ -158,7 +158,7 @@ export class RoutingTransport implements Transport {
   async call<T>(method: string, args?: object): Promise<T> {
     if (method === 'get_state') return (await this.mergedState()) as T;
     if (method === 'board_confirms') return (await this.mergedConfirms()) as T;
-    if (method === 'terminal_uses') return (await this.mergedTermUses()) as T;
+    if (method === 'terminal_uses' && !(args as { connectionId?: string } | undefined)?.connectionId) return (await this.mergedTermUses()) as T;
     if (method === 'board_confirm_respond') return this.respondConfirm<T>(args as { id: number; allow: boolean });
     const a = (args ?? {}) as Record<string, unknown>;
     let connection: string;
