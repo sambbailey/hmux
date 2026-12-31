@@ -4325,6 +4325,80 @@ fn new_agent_look_is_one_nobody_on_the_team_has() {
     assert!(new(&lead).is_err(), "not a teammate");
 }
 
+/// Saved servers whose connections are never made.
+fn with_servers(h: &TestHost) {
+    use crate::servers::{Servers, Ssh, Timing};
+    let ssh = Ssh {
+        // Ends at once; the tab stays as it was, for nothing looks at it here.
+        program: "true".into(),
+        run: Arc::new(|_, _| Ok((255, "x: Permission denied (password).".into()))),
+    };
+    let dir = &h.state.paths.data_dir;
+    let events = h.events.clone();
+    let s = Servers::start(dir, ssh, Timing::default(), true, move || {
+        let event = (crate::servers::EVENT.into(), json!({}));
+        events.lock().unwrap().push(event);
+    });
+    assert!(h.state.servers.set(s).is_ok());
+}
+
+fn server_input(name: &str, address: &str) -> Value {
+    json!({"name": name, "address": address, "stayConnected": "afterFirstUse"})
+}
+
+#[test]
+fn servers_are_empty_on_a_machine_without_them() {
+    let h = host();
+    assert_eq!(
+        dispatch(&h, "servers_list", json!({})).unwrap(),
+        json!({"servers": [], "available": []})
+    );
+    let input = server_input("a", "a");
+    let err = dispatch(&h, "servers_add", json!({ "input": input })).unwrap_err();
+    assert_eq!(err.message, "Servers are not available here.");
+}
+
+#[test]
+fn available_leaves_out_saved_hosts() {
+    let h = host();
+    with_servers(&h);
+    let input = server_input("Database", "me@db");
+    dispatch(&h, "servers_add", json!({ "input": input })).unwrap();
+    let saved = h.state.servers.get().unwrap().list().all();
+    let hosts = vec!["web".to_string(), "db".to_string()];
+    assert_eq!(super::servers::not_saved(hosts, &saved), ["web"]);
+}
+
+#[test]
+fn a_new_address_keeps_the_tabs_and_removing_closes_them() {
+    let h = host();
+    with_servers(&h);
+    let ws = dispatch(&h, "get_state", json!({})).unwrap()["workspaces"][0]["id"].clone();
+    let args = json!({"input": server_input("web-1", "web")});
+    let id = dispatch(&h, "servers_add", args).unwrap()["id"].clone();
+    assert!(emitted(&h, "servers-changed") > 0);
+    let args = json!({"workspaceId": ws, "id": id});
+    let tab = dispatch(&h, "servers_open", args).unwrap();
+    assert_eq!(tab["name"], "web-1");
+    assert_eq!(tab["server"], json!({"id": id}));
+
+    let args = json!({"id": id, "input": server_input("web-1", "other")});
+    dispatch(&h, "servers_edit", args).unwrap();
+    let agents = |h: &TestHost| {
+        dispatch(h, "get_state", json!({})).unwrap()["workspaces"][0]["agents"].clone()
+    };
+    assert_eq!(agents(&h)[0]["status"], "stopped");
+    let list = dispatch(&h, "servers_list", json!({})).unwrap();
+    assert_eq!(list["servers"][0]["host"], "other");
+    assert_eq!(list["servers"][0]["openTabs"], 0);
+    assert_eq!(list["servers"][0]["state"], json!({"kind": "idle"}));
+
+    dispatch(&h, "servers_remove", json!({ "id": id })).unwrap();
+    assert_eq!(agents(&h), json!([]));
+    let list = dispatch(&h, "servers_list", json!({})).unwrap();
+    assert_eq!(list["servers"], json!([]));
+}
+
 mod waiting_plans {
     use super::*;
     use crate::acp_runtime::app::AppAcpSink;

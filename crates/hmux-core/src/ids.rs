@@ -62,7 +62,7 @@ pub fn is_session_name(name: &str) -> bool {
 /// collisions are plausible over a few thousand IDs, so every ID issued by
 /// this process is remembered and never handed out twice. (Uniqueness
 /// against persisted IDs is the store's job.)
-fn unique_id(prefix: char) -> String {
+pub fn unique_id(prefix: char) -> String {
     static ISSUED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     let issued = ISSUED.get_or_init(|| Mutex::new(HashSet::new()));
     let mut issued = issued.lock().unwrap_or_else(|e| e.into_inner());

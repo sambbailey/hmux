@@ -372,6 +372,19 @@ pub struct Agent {
     /// The saved project command this Terminal tab runs; Restart reruns it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<CommandRun>,
+    /// The saved server this Terminal tab is on; Restart opens a new shell there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<ServerTab>,
+}
+
+/// A tab on a saved server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerTab {
+    pub id: String,
+    /// ssh's exit code once the shell ended (255: the connection was lost);
+    /// None while it runs, or when it was stopped from hmux.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
 }
 
 /// A saved project command as a tab runs it: what Restart reruns, also after
@@ -1124,6 +1137,7 @@ impl Store {
             lead_pane: None,
             acp: None,
             run: None,
+            server: None,
         });
         Ok(id)
     }
