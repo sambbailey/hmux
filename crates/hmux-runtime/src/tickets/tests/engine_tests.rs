@@ -5750,13 +5750,14 @@ fn checks_end_without_a_gap() {
 
 #[test]
 fn the_timeout_starts_when_the_check_does() {
-    let Some(e) = running(json!({"check_command": "true", "check_timeout_secs": 1}), 1) else {
+    let Some(e) = running(json!({"check_command": "true", "check_timeout_secs": 5}), 1) else {
         return;
     };
     let slot = crate::tickets::checks::slot("a test", || true);
     e.eng.input(P, 1, submit()).unwrap();
     wait_until("queued", || e.eng.checks_queued(P, 1));
-    std::thread::sleep(Duration::from_millis(1_300));
+    // Longer than the timeout, which leaves a loaded machine time to run it.
+    std::thread::sleep(Duration::from_millis(5_300));
     drop(slot);
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Review);
