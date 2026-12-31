@@ -150,7 +150,8 @@ pub struct BoardConfig {
     /// Tickets run and merge with nobody stepping in: agents decide up to at
     /// least 9,
     /// the reviewer is on and merges, and a restart resumes. Read live; what
-    /// is saved keeps its own values (see `resolved`).
+    /// is saved keeps its own values (see `resolved`). It can be saved
+    /// anywhere, and is in force only with a check command (`unattended_on`).
     pub unattended: bool,
     /// The merger agent settles clashes hmux can't combine. Every `merger_`
     /// key is read live, not from the run's snapshot.
@@ -384,8 +385,14 @@ impl BoardConfig {
         }
     }
 
+    /// Unattended is set, and there is a check command to test merges with.
+    pub fn unattended_on(&self) -> bool {
+        self.unattended && !self.check_command.trim().is_empty()
+    }
+
     /// The settings in force: with `unattended` on, it lays over what is saved.
     pub fn resolved(mut self) -> BoardConfig {
+        self.unattended = self.unattended_on();
         if self.unattended {
             self.agents_decide_up_to = self.agents_decide_up_to.max(9);
             self.reviewer_enabled = true;
@@ -405,7 +412,7 @@ impl BoardConfig {
     /// Every merger key (and `unattended`) is read live: a change reaches tickets already running.
     pub(super) fn take_live_merger(&mut self, live: &BoardConfig) {
         let l = live.clone();
-        self.unattended = l.unattended;
+        self.unattended = l.unattended_on();
         self.combine_local_edits = l.combine_local_edits;
         self.merger_for = l.merger_for;
         self.merger_model = l.merger_model;
@@ -502,12 +509,6 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
             "must be 0 to 10; must-ask questions (level 11) always come to you",
         );
     }
-    if c.unattended && c.check_command.trim().is_empty() {
-        bad(
-            "unattended",
-            "Set a check command first. Nothing would test a merge.",
-        );
-    }
     if c.ask_timeout_secs < 1 {
         bad("ask_timeout_secs", "must be at least 1");
     }
@@ -568,6 +569,11 @@ pub fn load(db: &Db, project: &str) -> Result<BoardConfig> {
     let g = db.config_raw(None)?;
     let p = db.config_raw(Some(project))?;
     effective(g.as_ref(), p.as_ref())
+}
+
+/// The project's settings in force (see `BoardConfig::resolved`).
+pub fn in_force(db: &Db, project: &str) -> Result<BoardConfig> {
+    Ok(load(db, project)?.resolved())
 }
 
 /// Why `save_override_checked` refused a change.
@@ -776,23 +782,44 @@ mod tests {
     }
 
     #[test]
-    fn it_needs_a_check_command() {
-        let c = effective(Some(&json!({"unattended": true})), None).unwrap();
-        let errs = validate(&c).unwrap_err();
-        assert_eq!(errs[0].0, "unattended");
-        assert_eq!(
-            errs[0].1,
-            "Set a check command first. Nothing would test a merge."
-        );
+    fn unattended_is_in_force_only_with_a_check_command() {
         let mut db = Db::open_in_memory().unwrap();
-        save_override(
+        let save = |db: &mut Db, p: Option<&str>, v: Value| save_override(db, p, &v).unwrap();
+        save(&mut db, None, json!({"unattended": true}));
+        save(&mut db, Some("p"), json!({"check_command": "t"}));
+        save(
             &mut db,
-            None,
-            &json!({"check_command": "t", "unattended": true}),
-        )
-        .unwrap();
-        let err = save_override(&mut db, None, &json!({"check_command": ""})).unwrap_err();
-        assert!(err.to_string().contains("unattended"), "{err}");
+            Some("r"),
+            json!({"check_command": "t", "unattended": false}),
+        );
+        let p = in_force(&db, "p").unwrap();
+        assert!(p.unattended && p.agents_decide_up_to >= 9);
+        let q = in_force(&db, "q").unwrap();
+        assert!(!q.unattended && !q.reviewer_auto_merge);
+        assert_eq!(q.agents_decide_up_to, 6);
+        assert!(!in_force(&db, "r").unwrap().unattended);
+        // Clearing the command is accepted and turns it off.
+        save(&mut db, Some("p"), json!({"check_command": null}));
+        assert!(!in_force(&db, "p").unwrap().unattended);
+        // One in the defaults is inherited.
+        save(&mut db, None, json!({"check_command": "t"}));
+        assert!(in_force(&db, "q").unwrap().unattended);
+    }
+
+    #[test]
+    fn a_run_without_its_own_check_command_stays_attended() {
+        let with = |command: &str| BoardConfig {
+            unattended: true,
+            check_command: command.into(),
+            ..BoardConfig::default()
+        };
+        let took = |mut snapshot: BoardConfig, live: &BoardConfig| {
+            snapshot.take_live_merger(live);
+            snapshot.resolved().unattended
+        };
+        assert!(took(with("t"), &with("t")));
+        assert!(!took(with(""), &with("t")));
+        assert!(!took(with("t"), &with("")));
     }
 
     #[test]
