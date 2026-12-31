@@ -530,6 +530,7 @@ pub fn run() {
             ticket_cmds::ticket_open_file,
             ticket_cmds::ticket_open_mock,
             ticket_cmds::ticket_mock_html,
+            ticket_cmds::open_mock_html,
             ticket_cmds::ticket_plan_change_approve,
             ticket_cmds::ticket_resume,
             ticket_cmds::ticket_send_back,

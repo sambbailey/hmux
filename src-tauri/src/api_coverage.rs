@@ -21,6 +21,8 @@ mod tests {
         "edit_commands_file",
         "ticket_open_file",
         "ticket_open_mock",
+        // A remote's mock, opened from a sandboxed copy on this Mac.
+        "open_mock_html",
         "qa_result",
         // Where this machine's server is, for the page to connect to.
         "server_connection",
