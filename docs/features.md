@@ -187,6 +187,7 @@ Needs Xcode.
 ## Linked terminals
 
 - Link a plain terminal to a Claude tab from its ⋯ menu. Claude sees what is on it and can type, press keys and wait for a command to end. Works for a local shell, an SSH session and full-screen programs.
+- Drag a terminal into a split with a Claude tab, or the tab onto the terminal, and it is linked by itself.
 - Drive: Claude types. Guide: you type and Claude watches.
 - Take over stops Claude until you hand back; typing in the terminal takes over too.
 - When it asks for a password, only you can type it. Claude goes on afterwards.
