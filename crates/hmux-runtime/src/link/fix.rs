@@ -1,5 +1,6 @@
-//! "Let Claude fix it": a ticket on the Mac whose branch merges the remote's
-//! work, through checks and review like any other.
+//! The ticket on the Mac whose branch merges the remote's work, through checks
+//! and review like any other. A Bring in that stops makes it by itself; "Let
+//! Claude fix it" makes it when that failed or the ticket was deleted.
 
 use super::state::Outcome;
 use super::{base_of, git, link_of};
@@ -11,6 +12,19 @@ use crate::tickets::{CreatedBy, NewTicket, TicketKind};
 
 /// The ticket that brings the fetched tip in: the open one, else a new one.
 pub fn fix<H: Host>(host: &H, workspace_id: &str, accept_rewritten: bool) -> Result<u32, String> {
+    let outcome = lock(&host.state().links)
+        .get(workspace_id)
+        .and_then(|r| r.outcome.clone());
+    fix_outcome(host, workspace_id, accept_rewritten, outcome.as_ref())
+}
+
+/// [`fix`] for a Bring in that ended in `outcome`.
+pub(super) fn fix_outcome<H: Host>(
+    host: &H,
+    workspace_id: &str,
+    accept_rewritten: bool,
+    outcome: Option<&Outcome>,
+) -> Result<u32, String> {
     let link = link_of(host, workspace_id).ok_or("this workspace is not linked")?;
     let (repo, base) = base_of(host, workspace_id)?;
     let engine = host.ticket_engine().ok_or("the board is not available")?;
@@ -38,9 +52,6 @@ pub fn fix<H: Host>(host: &H, workspace_id: &str, accept_rewritten: bool) -> Res
         "Run git merge {sha}. Resolve the conflicts so both sides' changes keep working, \
          commit the merge, and don't squash or rebase it."
     );
-    let outcome = lock(&host.state().links)
-        .get(workspace_id)
-        .and_then(|r| r.outcome.clone());
     match outcome {
         Some(Outcome::Clash { paths }) => {
             description.push_str("\n\nFiles that clash:\n");

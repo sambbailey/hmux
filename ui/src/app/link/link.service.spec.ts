@@ -91,6 +91,25 @@ describe('LinkService', () => {
     expect(named('link_fetch')).toHaveLength(before + 1);
   });
 
+  it('looks again when the board moves only while a fix ticket is open', async () => {
+    await start(linkState({ tip: 't1', otherCommits: 1 }));
+    const looks = () => named('link_state').length;
+    let before = looks();
+    events['board-changed']({ workspaceId: 'w1' });
+    await settle(1100);
+    expect(looks()).toBe(before);
+    answers['link_state'] = () => linkState({ tip: 't1', otherCommits: 1, fixing: { id: 49, label: 'T-49', state: 'review' } });
+    events['link-changed']({ workspaceId: 'w1' });
+    await settle();
+    before = looks();
+    const fetched = named('link_fetch').length;
+    events['board-changed']({ workspaceId: 'w1' });
+    events['board-changed']({ workspaceId: 'w1' });
+    await settle(1100);
+    expect(looks()).toBe(before + 1);
+    expect(named('link_fetch')).toHaveLength(fetched);
+  });
+
   it('says it is here every 60 seconds', async () => {
     await start();
     await settle(120_000);
@@ -169,6 +188,7 @@ describe('LinkService', () => {
       ['rewritten', { rewritten: true }],
       ['failed before', { outcome: { kind: 'checksFailed', outputTail: 'x' } }],
       ['nothing waiting', { otherCommits: 0 }],
+      ['being fixed on a ticket', { fixing: { id: 49, label: 'T-49', state: 'in_progress' } }],
     ])('does not when %s', async (_, over) => {
       auto();
       await start(waiting(over));
