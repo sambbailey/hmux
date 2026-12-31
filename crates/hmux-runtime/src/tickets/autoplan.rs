@@ -1,12 +1,15 @@
 //! Tickets agents make are planned before they start. This holds where each
 //! one stands and drives the planner chat.
 
+use std::collections::HashSet;
+
 use anyhow::{anyhow, Result};
 use hmux_core::must_ask::LEVEL_SCALE;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::config::{self, AgentTicketMode};
+use super::config::{self, AgentTicketMode, BoardConfig};
+use super::earlier_answers::earlier_answers;
 use super::engine::{AgentEvent, TicketEngine};
 use super::plan::{auto_approve, check_plan, open_planner};
 use super::plan_check::find_note;
@@ -25,6 +28,8 @@ pub(super) const ANSWER_EVENT: &str = "plan_answer";
 
 pub(super) const NEEDS_DESCRIPTION: &str = "Put what you and the user settled, or the path to the plan file, in the description: the agent builds from it.";
 const CARRY_ON: &str = "Carry on planning this ticket.";
+const SETTLED: &str =
+    "These were settled without the owner. Revise the design and steps to match, then end your turn:";
 const OWNER_JOINED: &str =
     "The owner joined. Plan with them in the chat from here and wait for them to approve.";
 const DENIED: &str = "Planning is read-only. Use another way, or plan_ask.";
@@ -201,20 +206,86 @@ fn since_answer(events: &[EventRow]) -> &[EventRow] {
     &events[from.map_or(0, |i| i + 1)..]
 }
 
+/// What a queued planner is told: with what was settled without the owner
+/// since their last answer.
+fn carry_on_text(events: &[EventRow]) -> String {
+    let lines: Vec<String> = since_answer(events)
+        .iter()
+        .filter(|e| {
+            e.kind == DECIDED_EVENT
+                && (e.payload["from"] == "check" || e.payload.get("settles").is_some())
+        })
+        .map(|e| {
+            let text = |k: &str| e.payload[k].as_str().unwrap_or_default();
+            format!("- {} -> {}", text("question"), text("decision"))
+        })
+        .collect();
+    if lines.is_empty() {
+        CARRY_ON.to_string()
+    } else {
+        format!("{CARRY_ON} {SETTLED}\n{}", lines.join("\n"))
+    }
+}
+
+/// The question events nothing has answered or settled.
+fn open_asks(events: &[EventRow]) -> Vec<&EventRow> {
+    let since = since_answer(events);
+    let settled: HashSet<i64> = since
+        .iter()
+        .filter(|e| e.kind == DECIDED_EVENT)
+        .filter_map(|e| e.payload["settles"].as_i64())
+        .collect();
+    since
+        .iter()
+        .filter(|e| e.kind == QUESTION_EVENT && !settled.contains(&e.id))
+        .collect()
+}
+
+fn asked_question(e: &EventRow) -> PlanQuestion {
+    let text = |k: &str| e.payload[k].as_str().unwrap_or_default().to_string();
+    PlanQuestion {
+        question: text("question"),
+        detail: text("detail"),
+        choices: serde_json::from_value(e.payload["choices"].clone()).unwrap_or_default(),
+    }
+}
+
+/// What a planner still waiting for the owner is told of the questions settled
+/// off its card.
+fn settled_note(decided: &[String], waiting: &str) -> String {
+    format!(
+        "{SETTLED} {}. Only these still wait for the owner: {waiting}",
+        decided.join("; ")
+    )
+}
+
 /// The questions put to the owner that have no answer.
 pub(super) fn unanswered(events: &[EventRow]) -> Vec<PlanQuestion> {
-    since_answer(events)
-        .iter()
-        .filter(|e| e.kind == QUESTION_EVENT)
-        .map(|e| {
-            let text = |k: &str| e.payload[k].as_str().unwrap_or_default().to_string();
-            PlanQuestion {
-                question: text("question"),
-                detail: text("detail"),
-                choices: serde_json::from_value(e.payload["choices"].clone()).unwrap_or_default(),
-            }
-        })
-        .collect()
+    open_asks(events).into_iter().map(asked_question).collect()
+}
+
+/// Whether an open question is now one agents decide. A checker's find also
+/// records what was in force when it was asked, since one already within the
+/// level is asked while attended: only a higher level or Unattended coming on
+/// settles that, not a restart or an unrelated change.
+fn now_decidable(payload: &Value, cfg: &BoardConfig) -> bool {
+    let level = payload["level"]
+        .as_u64()
+        .and_then(|l| u32::try_from(l).ok());
+    let within = level.is_some_and(|l| within_limit(l, cfg.agents_decide_up_to, LEVEL_SCALE));
+    let loosened = match payload["limit"].as_u64() {
+        Some(then) => {
+            u64::from(cfg.agents_decide_up_to) > then
+                || (cfg.unattended && payload["unattended"] == false)
+        }
+        None => true,
+    };
+    within
+        && loosened
+        && payload["must_ask_reason"].is_null()
+        && payload["decision"]
+            .as_str()
+            .is_some_and(|d| !d.trim().is_empty())
 }
 
 /// The planner changed the plan after the first unanswered question, so the
@@ -293,6 +364,24 @@ pub(super) fn ready_why(
         "This plan waits for you."
     };
     Some(why.to_string())
+}
+
+/// A finished plan goes to the check, not to the owner. `cfg` is the settings
+/// in force; a reviewer's ticket only qualifies when unattended.
+fn approves_itself(t: &Ticket, cfg: &BoardConfig, parked: bool) -> bool {
+    cfg.agent_ticket_mode == AgentTicketMode::Auto
+        && !parked
+        && match t.created_by {
+            CreatedBy::Chat | CreatedBy::Ticket(_) => true,
+            CreatedBy::Reviewer(_) => cfg.unattended,
+            _ => false,
+        }
+}
+
+fn parked(events: &[EventRow]) -> bool {
+    events
+        .iter()
+        .any(|e| e.kind == super::commands::PARKED_EVENT)
 }
 
 impl TicketEngine {
@@ -404,6 +493,7 @@ impl TicketEngine {
         if let Ok(Some(t)) = unchecked {
             self.start_plan_check(project, t.id);
         }
+        self.check_waiting_reviewer_plan(project, held);
         let next = self.with_db(|db| {
             let tickets = db.tickets(project)?;
             let mut plans = db.auto_plans(project)?;
@@ -433,12 +523,122 @@ impl TicketEngine {
                 .unwrap_or_else(|| AutoPlan::new(Phase::Queued));
             a.phase = Phase::Running;
             db.set_auto_plan(project, t.id, &a)?;
-            Ok(Some(t.id))
+            Ok(Some((t.id, carry_on_text(&db.events(project, t.id)?))))
         });
         match next {
-            Ok(Some(id)) => self.planner_worker(project, id, CARRY_ON.to_string()),
+            Ok(Some((id, again))) => self.planner_worker(project, id, again),
             Ok(None) => {}
             Err(e) => eventlog::log(format!("auto plan {project} failed: {e:#}")),
+        }
+    }
+
+    /// A reviewer's plan already waiting for the owner when unattended came
+    /// into force goes to the check: one at a time, like planners.
+    fn check_waiting_reviewer_plan(&self, project: &str, held: Option<u64>) {
+        let found = self.with_db(|db| {
+            let cfg = config::in_force(db, project)?;
+            if !cfg.unattended {
+                return Ok(None);
+            }
+            let tickets = db.tickets(project)?;
+            let plans = db.auto_plans(project)?;
+            let busy = tickets.iter().any(|t| {
+                let a = plans.get(&t.id);
+                unplanned(t, a) && a.is_some_and(|a| at_work(a.phase))
+            });
+            if busy {
+                return Ok(None);
+            }
+            for t in &tickets {
+                let a = plans.get(&t.id);
+                let waits = unplanned(t, a)
+                    && matches!(t.created_by, CreatedBy::Reviewer(_))
+                    && held.is_none_or(|at| t.created_ms > at)
+                    && a.is_some_and(|a| a.phase == Phase::Ready && a.check_failures <= 1);
+                if !waits {
+                    continue;
+                }
+                let events = db.events(project, t.id)?;
+                if unanswered(&events).is_empty() && approves_itself(t, &cfg, parked(&events)) {
+                    return Ok::<_, anyhow::Error>(Some(t.id));
+                }
+            }
+            Ok(None)
+        });
+        match found {
+            Ok(Some(id)) => self.start_plan_check(project, id),
+            Ok(None) => {}
+            Err(e) => eventlog::log(format!("auto plan {project} failed: {e:#}")),
+        }
+    }
+
+    /// Settle the open planning questions that are now within the level: the
+    /// planner is queued once none is left, else its card keeps the rest.
+    pub(super) fn settle_open_asks(&self, project: &str) {
+        let now = self.host().now_ms();
+        let done = self.with_db(|db| {
+            let cfg = config::in_force(db, project)?;
+            let mut changed = false;
+            let mut freed = Vec::new();
+            let mut told = Vec::new();
+            for (id, mut a) in db.auto_plans(project)? {
+                if a.phase != Phase::Asking
+                    || !db
+                        .ticket(project, id)?
+                        .is_some_and(|t| unplanned(&t, Some(&a)))
+                {
+                    continue;
+                }
+                let events = db.events(project, id)?;
+                let (settled, left): (Vec<&EventRow>, Vec<&EventRow>) = open_asks(&events)
+                    .into_iter()
+                    .partition(|e| now_decidable(&e.payload, &cfg));
+                if settled.is_empty() {
+                    continue;
+                }
+                let mut decided = Vec::new();
+                for e in settled {
+                    let p = &e.payload;
+                    let text = |k: &str| p[k].as_str().unwrap_or_default();
+                    decided.push(format!("{} -> {}", text("question"), text("decision")));
+                    let payload = json!({"question": p["question"], "detail": p["detail"],
+                                         "decision": p["decision"], "effects": p["effects"],
+                                         "level": p["level"], "settles": e.id});
+                    db.add_event(project, id, DECIDED_EVENT, &payload, now)?;
+                }
+                a.asks = left.into_iter().map(asked_question).collect();
+                if a.asks.is_empty() {
+                    a.phase = Phase::Queued;
+                    a.question = None;
+                    a.attempts = 0;
+                    freed.extend(db.plan_agent(project, id)?);
+                } else {
+                    let lines: Vec<&str> = a.asks.iter().map(|q| q.question.as_str()).collect();
+                    a.question = Some(lines.join("\n"));
+                    // Not resumed yet, and the owner's answer brings only their
+                    // own words: tell the planner now.
+                    if let Some(planner) = db.plan_agent(project, id)? {
+                        told.push((planner, settled_note(&decided, &lines.join(" "))));
+                    }
+                }
+                db.set_auto_plan(project, id, &a)?;
+                changed = true;
+            }
+            Ok::<_, anyhow::Error>((changed, freed, told))
+        });
+        match done {
+            Ok((changed, freed, told)) => {
+                for (planner, note) in told {
+                    self.host().note_agent(&planner, &note);
+                }
+                freed
+                    .iter()
+                    .for_each(|a| self.host().set_needs_you(a, false));
+                if changed {
+                    self.host().board_changed(project);
+                }
+            }
+            Err(e) => eventlog::log(format!("settle questions {project} failed: {e:#}")),
         }
     }
 
@@ -469,7 +669,14 @@ impl TicketEngine {
         if self.auto_phase(project, id) != Some(Phase::Running) {
             return Ok(());
         }
-        let brief = super::prompt::auto_plan_prompt();
+        let earlier = self.with_db(|db| {
+            let t = db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            let about = format!("{}\n{}\n{}", t.title, t.description, t.acceptance);
+            earlier_answers(db, project, id, &about)
+        })?;
+        let brief = super::prompt::auto_plan_prompt(&earlier);
         let (agent, new) = open_planner(self, project, id, StartPicks::default(), &brief, &[])?;
         if self.auto_phase(project, id) != Some(Phase::Running) {
             self.host().stop_agent(&agent);
@@ -707,11 +914,8 @@ impl TicketEngine {
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             let kids = db.children(project, id)?;
-            let parked = db
-                .events(project, id)?
-                .iter()
-                .any(|e| e.kind == super::commands::PARKED_EVENT);
-            Ok::<_, anyhow::Error>((t, kids, config::load(db, project)?, parked))
+            let parked = parked(&db.events(project, id)?);
+            Ok::<_, anyhow::Error>((t, kids, config::in_force(db, project)?, parked))
         });
         let (t, kids, cfg, parked) = match looked {
             Ok(x) => x,
@@ -720,10 +924,7 @@ impl TicketEngine {
         if let Err(e) = check_plan(&t, &kids) {
             return self.planner_failed(project, id, &format!("{e:#}"));
         }
-        let approves_itself = matches!(t.created_by, CreatedBy::Chat | CreatedBy::Ticket(_))
-            && cfg.agent_ticket_mode == AgentTicketMode::Auto
-            && !parked;
-        if approves_itself {
+        if approves_itself(&t, &cfg, parked) {
             self.start_plan_check(project, id);
             return;
         }
@@ -837,7 +1038,44 @@ impl TicketEngine {
         );
     }
 
+    /// A reviewer's plan that may no longer approve itself (unattended went
+    /// off, or agent tickets are held) waits for the owner. True when it does.
+    pub(super) fn set_reviewer_plan_aside(&self, project: &str, id: u32) -> bool {
+        let done = self.with_db(|db| {
+            let (Some(mut a), Some(t)) = (db.auto_plan(project, id)?, db.ticket(project, id)?)
+            else {
+                return Ok(None);
+            };
+            if !matches!(t.created_by, CreatedBy::Reviewer(_)) || !unplanned(&t, Some(&a)) {
+                return Ok(None);
+            }
+            let cfg = config::in_force(db, project)?;
+            if approves_itself(&t, &cfg, parked(&db.events(project, id)?)) {
+                return Ok(None);
+            }
+            a.phase = Phase::Ready;
+            let checker = a.checker.take();
+            db.set_auto_plan(project, id, &a)?;
+            Ok::<_, anyhow::Error>(Some(checker))
+        });
+        match done {
+            Ok(Some(checker)) => {
+                self.close_checker(checker);
+                self.after(project);
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                eventlog::log(format!("auto plan {project}/T-{id} failed: {e:#}"));
+                false
+            }
+        }
+    }
+
     pub(super) fn finish_auto_plan(&self, project: &str, id: u32) {
+        if self.set_reviewer_plan_aside(project, id) {
+            return;
+        }
         if let Err(e) = auto_approve(self, project, id) {
             // Refused: the planner's to put right, as a failed turn is.
             let back = self.with_db(|db| {
@@ -895,7 +1133,7 @@ impl TicketEngine {
             Ok((agents, checkers, reopened)) => {
                 // Unlike a live find, nothing has told these planners yet.
                 for (planner, found) in reopened {
-                    self.host().note_agent(&planner, &find_note(&found));
+                    self.host().note_agent(&planner, &find_note(&found, &[]));
                 }
                 agents
                     .iter()
@@ -906,6 +1144,7 @@ impl TicketEngine {
             }
             Err(e) => eventlog::log(format!("reconcile auto plans {project} failed: {e:#}")),
         }
+        self.settle_open_asks(project);
     }
 
     /// The owner opened the planner: the planning is theirs.

@@ -238,8 +238,9 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                   <div class="label">{{ f.label }}</div>
                   @if (f.kind === 'level') { <div class="note">{{ levelNote(f.key) }}</div> }
                   @if (f.note) { <div class="note">{{ f.key === 'max_concurrent' && link() ? 'Tickets running in parallel, on each machine.' : f.note }}</div> }
-                  @if (f.key === 'unattended' && stillWaits(); as w) { <div class="note">{{ w }}</div> }
-                  @if (f.key === 'unattended' && c['unattended'] && !c['proof_enabled']) { <div class="note">Proof is off: nobody sees the result before it merges.</div> }
+                  @if (f.key === 'unattended' && notInForce(); as n) { <div class="note">{{ n }}</div> }
+                  @if (f.key === 'unattended' && !offHere() && stillWaits(); as w) { <div class="note">{{ w }}</div> }
+                  @if (f.key === 'unattended' && !offHere() && c['unattended'] && !c['proof_enabled']) { <div class="note">Proof is off: nobody sees the result before it merges.</div> }
                   @if (f.key === 'proof_enabled') {
                     @if (browser(); as b) {
                       @switch (b.state) {
@@ -577,6 +578,18 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
       }
     }, 1000);
   }
+
+  /** With Unattended on and no check command, where it takes effect. */
+  protected readonly notInForce = computed(() => {
+    const c = this.cfg();
+    if (!c?.['unattended'] || String(c['check_command'] ?? '').trim()) return '';
+    return this.workspaceId()
+      ? 'Not in effect here: this workspace needs a check command. Without one, nothing would test a merge.'
+      : 'Takes effect in each workspace that has a check command.';
+  });
+
+  /** This workspace is not running unattended, whatever is saved. */
+  protected readonly offHere = computed(() => !!this.workspaceId() && !!this.notInForce());
 
   /** With Unattended on, why a conflict can still wait for the owner. */
   protected readonly stillWaits = computed(() => {

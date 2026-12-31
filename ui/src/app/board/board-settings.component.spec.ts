@@ -73,11 +73,32 @@ describe('BoardSettingsComponent', () => {
     expect(row(quiet.el, 'unattended').textContent).not.toContain('can still wait');
     TestBed.resetTestingModule();
     const { el, f } = await setup(undefined, [], EFFECTIVE, async () => {
-      throw { errors: [{ key: 'unattended', message: 'Set a check command first. Nothing would test a merge.' }] };
+      throw { errors: [{ key: 'unattended', message: 'must be true or false' }] };
     });
     row(el, 'unattended').querySelector<HTMLButtonElement>('[role="switch"]')!.click();
     await settle(f);
-    expect(row(el, 'unattended').textContent).toContain('Set a check command first. Nothing would test a merge.');
+    expect(row(el, 'unattended').textContent).toContain('must be true or false');
+  });
+
+  it('the unattended switch says when it is not in effect', async () => {
+    const here = 'Not in effect here: this workspace needs a check command. Without one, nothing would test a merge.';
+    const each = 'Takes effect in each workspace that has a check command.';
+    const on = { ...EFFECTIVE, unattended: true, check_command: ' ', merger_for: 'off' };
+    const ws = await setup('w', [], on);
+    const text = row(ws.el, 'unattended').textContent;
+    expect(text).toContain(here);
+    expect(text).not.toContain(each);
+    expect(text).not.toContain('can still wait');
+    expect(text).not.toContain('Proof is off');
+    TestBed.resetTestingModule();
+    const defaults = await setup(undefined, [], on);
+    const shared = row(defaults.el, 'unattended').textContent;
+    expect(shared).toContain(each);
+    expect(shared).toContain('can still wait');
+    expect(shared).toContain('Proof is off');
+    TestBed.resetTestingModule();
+    const set = await setup('w', [], { ...on, check_command: 'make test' });
+    expect(row(set.el, 'unattended').textContent).not.toContain('check command');
   });
 
   it('has a Merger section after Reviewer and Proof', async () => {
