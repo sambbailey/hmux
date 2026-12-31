@@ -854,18 +854,30 @@ fn send_now_on_a_held_chat_sends_the_message() {
 
 #[test]
 fn a_stop_alerts_about_nothing() {
-    let w = world(json!({"max_concurrent": 5, "blocked_after_secs": 1}));
+    let w = world(json!({"max_concurrent": 6, "blocked_after_secs": 1}));
     let h = start(&w);
     let (working, checked, reviewed) = (h.add("one"), h.add("two"), h.add("three"));
+    // Submitted, with its checks and its reviewer both going.
+    let both = h.add("both");
     // Blocked on a card that closes as its agent ends.
     let permission = h.add("needs a permission");
     wait_for("the block", || {
         let reason = h.ticket(permission).blocked_reason;
         reason.is_some_and(|r| block_kind(&r) == BLOCK_PERMISSION)
     });
-    for id in [working, checked, reviewed] {
+    for id in [working, checked, reviewed, both] {
         h.at_work(id);
     }
+    let second_reviewer = h.chat();
+    h.say(&second_reviewer, "wait");
+    h.edit(both, |t| {
+        t.state = TicketState::Review;
+        t.sub_status = Some("checking and reviewing".into());
+    });
+    let set = h
+        .eng()
+        .with_db(|db| db.set_review_agent(h.ws(), both, Some(&second_reviewer)));
+    set.unwrap();
     h.edit(checked, |t| t.sub_status = Some("running checks".into()));
     let reviewer = h.chat();
     h.say(&reviewer, "wait");
@@ -878,7 +890,7 @@ fn a_stop_alerts_about_nothing() {
         .with_db(|db| db.set_review_agent(h.ws(), reviewed, Some(&reviewer)));
     set.unwrap();
     // One whose agent is not there yet when everything stops.
-    let slow = json!({"max_concurrent": 5, "setup_command": "sleep 1"});
+    let slow = json!({"max_concurrent": 6, "setup_command": "sleep 1"});
     let saved = h
         .eng()
         .with_db(|db| config::save_override(db, Some(h.ws()), &slow));
@@ -889,7 +901,7 @@ fn a_stop_alerts_about_nothing() {
     h.call("stop_all").unwrap();
     settle();
     h.eng().idle();
-    for id in [working, checked, permission, starting] {
+    for id in [working, checked, permission, starting, both] {
         h.stopped_by_owner(id);
     }
     assert_eq!(h.ticket(reviewed).state, TicketState::Review);

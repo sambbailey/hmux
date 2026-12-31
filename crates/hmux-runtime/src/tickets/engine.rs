@@ -23,7 +23,7 @@ use super::db::Db;
 use super::host::TicketHost;
 use super::live_checks::{self, ChecksDto, ChecksState};
 use super::machine::{self, block_kind, Input, BLOCK_ASK, BLOCK_ERROR};
-use super::machine::{SUB_MERGING, SUB_RUNNING_CHECKS};
+use super::machine::{SUB_CHECKING_AND_REVIEWING, SUB_MERGING, SUB_RUNNING_CHECKS};
 use super::stops::{self, EndedBy, StopKind};
 use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
 use crate::eventlog;
@@ -126,10 +126,7 @@ pub(super) struct Inner {
 
 /// How many tickets hold a running slot.
 fn running_tasks(tickets: &[Ticket]) -> usize {
-    tickets
-        .iter()
-        .filter(|t| t.state == TicketState::InProgress && t.kind == TicketKind::Task)
-        .count()
+    tickets.iter().filter(|t| machine::holds_slot(t)).count()
 }
 
 struct SlotWait {
@@ -168,7 +165,7 @@ pub(super) fn parent_ready(db: &Db, project: &str, parent: u32) -> Result<bool> 
 pub(super) fn is_at_checks(t: &Ticket, live: Option<&Run>, id: i64) -> bool {
     matches!(
         t.sub_status.as_deref(),
-        Some(SUB_RUNNING_CHECKS | SUB_MERGING)
+        Some(SUB_RUNNING_CHECKS | SUB_CHECKING_AND_REVIEWING | SUB_MERGING)
     ) && live.is_some_and(|r| r.id == id)
 }
 
@@ -501,15 +498,21 @@ impl TicketEngine {
             let mut open = Vec::new();
             for p in db.projects()? {
                 let tickets = db.tickets(&p)?;
-                let at_work = |t: &&Ticket| t.state == TicketState::InProgress;
-                open.extend(tickets.iter().filter(at_work).map(|t| (p.clone(), t.id)));
+                let at_work =
+                    |t: &&Ticket| t.state == TicketState::InProgress || machine::checks_pending(t);
+                open.extend(
+                    tickets
+                        .iter()
+                        .filter(at_work)
+                        .map(|t| (p.clone(), t.id, t.state)),
+                );
             }
             Ok::<_, anyhow::Error>(open)
         });
         match found {
             Ok(open) => {
-                for (project, id) in open {
-                    self.block_stopped(&project, id, TicketState::InProgress);
+                for (project, id, from) in open {
+                    self.block_stopped(&project, id, from);
                     self.host().board_changed(&project);
                 }
             }
@@ -521,8 +524,12 @@ impl TicketEngine {
     /// the owner did it.
     pub(super) fn block_stopped(&self, project: &str, id: u32, from: TicketState) {
         let now = self.host().now_ms();
+        let mut reviewed = false;
         let done = self.with_db(|db| {
             let before = db.ticket(project, id)?;
+            reviewed = before
+                .as_ref()
+                .is_some_and(|t| t.state == from && machine::under_review(t));
             let after = db.transition(project, id, |t| {
                 if t.state != from {
                     return Ok(vec![]);
@@ -542,6 +549,8 @@ impl TicketEngine {
         });
         if let Err(e) = done {
             eventlog::log(format!("ticket {project}/T-{id} not blocked: {e:#}"));
+        } else if reviewed {
+            self.stop_reviewer(project, id);
         }
         self.wake_waiters();
     }
@@ -739,6 +748,7 @@ impl TicketEngine {
                     input,
                     Input::Approve
                         | Input::ReviewPass { .. }
+                        | Input::ChecksPassed
                         | Input::ManualMove {
                             to: TicketState::Done
                         }
@@ -764,9 +774,13 @@ impl TicketEngine {
                     summary,
                     open_children,
                 },
+                Input::ChecksPassed if open_children > 0 => {
+                    Input::ChecksPassedHeld { open_children }
+                }
                 other => other,
             };
-            let full = takes_slot && {
+            // A ticket that still holds its slot needs no other.
+            let full = takes_slot && !machine::holds_slot(&prev) && {
                 let max = config::load(&db, project)?.max_concurrent as usize;
                 running_tasks(&db.tickets(project)?) >= max
             };
@@ -982,12 +996,14 @@ impl TicketEngine {
     /// and the notification. `msg` goes in the event log.
     pub(super) fn block_directly(&self, project: &str, id: u32, reason: &str, msg: &str) {
         let now = self.host().now_ms();
+        let mut reviewed = false;
         let res = self.with_db(|db| {
             let run = db.active_run(project, id)?;
             let cfg = config::load(db, project)?;
             let mut was_blocked = false;
             let mut changed = false;
             let before = db.ticket(project, id)?;
+            reviewed = before.as_ref().is_some_and(machine::under_review);
             let t = db.transition(project, id, |t| {
                 if matches!(t.state, TicketState::Backlog | TicketState::Done) {
                     return Ok(vec![]);
