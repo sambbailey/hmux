@@ -6905,6 +6905,54 @@ describe('split groups', () => {
       f.destroy();
     });
 
+    describe('a terminal', () => {
+      const withTerminal = (link?: object, groups: unknown[] = []): StateDto => {
+        const s = solo();
+        s.workspaces[0].agents.push({ id: 't1', name: 'Terminal', status: 'idle', kind: 'shell', ...(link ? { link } : {}) } as any);
+        s.workspaces[0].groups = groups as any;
+        return s;
+      };
+      const pair = (a: string, b: string) => ({ type: 'split', dir: 'row', ratio: 0.5, a: leaf(a), b: leaf(b) });
+      const drop = async (s: StateDto, drag: string, target: any, save?: () => Promise<void>) => {
+        const h = setup(s);
+        const linkTerminal = vi.fn(async (_t: string, _a: string) => {});
+        (h.api as any).linkTerminal = linkTerminal;
+        if (save) h.api.setGroups.mockImplementation(save as any);
+        const f = await render();
+        dropper().onDrop(drag, target);
+        await settle(f);
+        f.destroy();
+        return { h, linkTerminal };
+      };
+
+      it('dropped beside an agent is linked to it, once the split is saved', async () => {
+        const { h, linkTerminal } = await drop(withTerminal(), 't1', { kind: 'cell', agentId: 'a1', zone: 'left' });
+        expect(linkTerminal.mock.calls).toEqual([['t1', 'a1']]);
+        expect(h.api.setGroups.mock.invocationCallOrder[0]).toBeLessThan(linkTerminal.mock.invocationCallOrder[0]);
+      });
+
+      it('is linked too when the agent is dropped on it', async () => {
+        const { linkTerminal } = await drop(withTerminal(), 'a2', { kind: 'tab', agentId: 't1' });
+        expect(linkTerminal.mock.calls).toEqual([['t1', 'a2']]);
+      });
+
+      it('keeps the agent it is linked to', async () => {
+        const { linkTerminal } = await drop(withTerminal({ agentId: 'a2', name: 'agent 2', guide: false, opened: false }), 't1', { kind: 'cell', agentId: 'a1', zone: 'left' });
+        expect(linkTerminal).not.toHaveBeenCalled();
+      });
+
+      it('unlinked by hand stays so when moved inside its split', async () => {
+        const { h, linkTerminal } = await drop(withTerminal(undefined, [{ id: 'g1', tree: pair('a1', 't1') }]), 't1', { kind: 'cell', agentId: 'a1', zone: 'left' });
+        expect(h.api.setGroups).toHaveBeenCalled();
+        expect(linkTerminal).not.toHaveBeenCalled();
+      });
+
+      it('is not linked when the split could not be saved', async () => {
+        const { linkTerminal } = await drop(withTerminal(), 't1', { kind: 'cell', agentId: 'a1', zone: 'left' }, async () => Promise.reject(new Error('no')));
+        expect(linkTerminal).not.toHaveBeenCalled();
+      });
+    });
+
     it('dropping on a cell edge splits that side', async () => {
       const h = setup(solo());
       const f = await render();

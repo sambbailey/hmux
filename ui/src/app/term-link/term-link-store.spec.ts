@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
-import { AgentDto, HmuxApi, TermUse, WorkspaceDto } from '../api.service';
+import { AgentDto, HmuxApi, TermUse, WorkspaceDto, GroupDto } from '../api.service';
 import { WorkspaceStore } from '../workspace-store';
 import { TermLinks } from './term-link-store';
 
@@ -75,5 +75,42 @@ describe('TermLinks', () => {
     expect(store.offers(shell)).toBe(true);
     store.wanted.set(false); // this Mac's switch, not the remote's
     expect(store.offers(shell)).toBe(true);
+  });
+
+  describe('a drop', () => {
+    const agent = (id: string, over: Partial<AgentDto> = {}): AgentDto => ({ id, name: id, status: 'idle', ...over });
+    const leaf = (agentId: string) => ({ type: 'leaf' as const, agentId });
+    const group = (first: string, ...rest: string[]): GroupDto => ({
+      id: 'g1',
+      tree: rest.reduce<GroupDto['tree']>((a, id) => ({ type: 'split', dir: 'row', ratio: 0.5, a, b: leaf(id) }), leaf(first)),
+    });
+    const agents = [shell, { ...shell, id: 't2' }, agent('c1'), agent('c2')];
+
+    it('on another terminal links to the split’s only agent, and to none of several', async () => {
+      const { store } = await make(undefined, ws({ agents }));
+      expect(store.dropped('t1', 't2', [group('c1', 't2')], [group('c1', 't2', 't1')])?.agentId).toBe('c1');
+      expect(store.dropped('t1', 't2', [group('c1', 'c2', 't2')], [group('c1', 'c2', 't2', 't1')])).toBeNull();
+      expect(store.dropped('t1', 'c2', [group('c1', 'c2')], [group('c1', 'c2', 't1')])?.agentId).toBe('c2');
+    });
+
+    it('of two agents or two terminals links nothing', async () => {
+      const { store } = await make(undefined, ws({ agents }));
+      expect(store.dropped('c1', 'c2', [], [group('c1', 'c2')])).toBeNull();
+      expect(store.dropped('t1', 't2', [], [group('t1', 't2')])).toBeNull();
+    });
+
+    it('links nothing with the switch off or on a remote that can’t', async () => {
+      const linkTerminal = vi.fn(async () => {});
+      const { store } = await make(async (c) => (c === 'old' ? Promise.reject(new Error('unknown command')) : []), ws({ connectionId: 'old' }));
+      Object.assign(TestBed.inject(HmuxApi), { linkTerminal });
+      await store.linkDropped(shell, 'c1');
+      TestBed.inject(WorkspaceStore).workspaces.set([ws()]);
+      store.wanted.set(false);
+      await store.linkDropped(shell, 'c1');
+      expect(linkTerminal).not.toHaveBeenCalled();
+      store.wanted.set(true);
+      await store.linkDropped(shell, 'c1');
+      expect(linkTerminal).toHaveBeenCalledWith('t1', 'c1');
+    });
   });
 });
