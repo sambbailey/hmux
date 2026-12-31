@@ -115,7 +115,7 @@ import { ProofChecksViewComponent } from './proof-checks-view.component';
                     @for (c of visible(i); track c.key) {
                       @let t = c.t;
                       <hmx-ticket-card
-                        [attr.data-id]="t.id" [attr.data-key]="c.key" [ticket]="t" [waitsFor]="waitsFor(c)" [planning]="planningIds().has(c.key)" [now]="now()" [maxRetries]="maxRetries()"
+                        [attr.data-id]="t.id" [attr.data-key]="c.key" [ticket]="t" [planning]="planningIds().has(c.key)" [now]="now()" [maxRetries]="maxRetries()"
                         [machine]="machineOf(c)" [away]="c.away" [unbrought]="unbroughtOf(c)"
                         [agentSinceMs]="t.agentId ? (agentSince()[t.agentId] ?? null) : null"
                         [agentLimitMs]="t.agentId ? (agentLimits()[t.agentId] ?? null) : null"
@@ -377,9 +377,6 @@ export class BoardComponent implements OnInit {
     return cols;
   });
   private readonly byKey = computed(() => new Map(this.cards().map((c) => [c.key, c.t])));
-  protected waitsFor(c: Card): TicketDto | null {
-    return c.t.startsAfter != null ? (this.byKey().get(cardKey(c.ws, c.t.startsAfter)) ?? null) : null;
-  }
   protected readonly hasEpics = computed(() => this.cards().some((c) => c.t.kind === 'epic'));
   /** Epics whose compact sub-task list is open. */
   protected readonly expandedEpics = signal<ReadonlySet<string>>(new Set());

@@ -67,7 +67,7 @@ impl Box_ {
             created_by: CreatedBy::User,
             proposed: false,
             screenshots: Vec::new(),
-            starts_after: None,
+            starts_after: Vec::new(),
             kind: TicketKind::Task,
             parent_id: None,
         };
@@ -196,7 +196,7 @@ fn an_epic_arrives_with_its_subtasks_and_their_ties() {
     let a = mac.add("a", |n| n.parent_id = Some(epic));
     let b = mac.add("b", |n| {
         n.parent_id = Some(epic);
-        n.starts_after = Some(a);
+        n.starts_after = vec![crate::tickets::Wait::Ticket(a)];
     });
     mac.eng
         .with_db(|db| db.set_plan(P, epic, &[step(1, Some(a)), step(2, Some(b))]))
@@ -206,7 +206,10 @@ fn an_epic_arrives_with_its_subtasks_and_their_ties() {
     let kids = devbox.eng.with_db(|db| db.children(P, there)).unwrap();
     let titles: Vec<_> = kids.iter().map(|t| t.title.as_str()).collect();
     assert_eq!(titles, ["a", "b"]);
-    assert_eq!(kids[1].starts_after, Some(kids[0].id));
+    assert_eq!(
+        kids[1].starts_after,
+        [crate::tickets::Wait::Ticket(kids[0].id)]
+    );
     let subs: Vec<_> = devbox.ticket(there).plan.iter().map(|s| s.sub).collect();
     assert_eq!(subs, [Some(kids[0].id), Some(kids[1].id)]);
 }
@@ -246,11 +249,13 @@ fn only_a_ticket_that_has_not_started_and_is_not_being_planned_moves() {
 fn a_ticket_that_loses_its_start_after_arrives_as_a_draft() {
     let (mac, devbox) = (machine(), machine());
     let first = mac.add("first", |_| {});
-    let second = mac.add("second", |n| n.starts_after = Some(first));
+    let second = mac.add("second", |n| {
+        n.starts_after = vec![crate::tickets::Wait::Ticket(first)]
+    });
     let (pkg, there) = carry(&mac, &devbox, second);
     assert!(pkg.tickets[0].park);
     let t = devbox.ticket(there);
-    assert_eq!((t.starts_after, t.proposed), (None, true));
+    assert_eq!((t.starts_after, t.proposed), (vec![], true));
 }
 
 #[test]
@@ -417,7 +422,7 @@ fn a_held_ticket_does_nothing() {
             created_by: CreatedBy::User,
             proposed: false,
             screenshots: vec![],
-            starts_after: None,
+            starts_after: Vec::new(),
             kind: TicketKind::Task,
             parent_id: Some(id),
         };
@@ -473,8 +478,26 @@ fn keeping_it_on_the_source_drops_the_other_copy() {
 fn what_waited_for_a_moved_ticket_waits_as_a_draft() {
     let (mac, devbox) = (machine(), machine());
     let id = mac.add("first", |_| {});
-    let a = mac.add("a", |n| n.starts_after = Some(id));
-    let b = mac.add("b", |n| n.starts_after = Some(id));
+    let a = mac.add("a", |n| {
+        n.starts_after = vec![crate::tickets::Wait::Ticket(id)]
+    });
+    let b = mac.add("b", |n| {
+        n.starts_after = vec![crate::tickets::Wait::Ticket(id)]
+    });
+    let other = mac.add("other", |_| {});
+    let side = crate::tickets::Wait::Branch(crate::tickets::BranchWait {
+        name: "side".into(),
+        tip: Some("abc".into()),
+        own: true,
+        state: crate::tickets::BranchState::Open,
+    });
+    let c = mac.add("c", |n| {
+        n.starts_after = vec![
+            crate::tickets::Wait::Ticket(other),
+            crate::tickets::Wait::Ticket(id),
+            side.clone(),
+        ]
+    });
     let (pkg, _) = carry(&mac, &devbox, id);
     for _ in 0..2 {
         move_end(&mac.eng, P, &pkg.key, MoveEnd::Remove).unwrap();
@@ -482,8 +505,11 @@ fn what_waited_for_a_moved_ticket_waits_as_a_draft() {
     }
     for id in [a, b] {
         let t = mac.ticket(id);
-        assert_eq!((t.starts_after, t.proposed), (None, true));
+        assert_eq!((t.starts_after, t.proposed), (vec![], true));
     }
+    let t = mac.ticket(c);
+    assert!(t.proposed);
+    assert_eq!(t.starts_after, [crate::tickets::Wait::Ticket(other), side]);
     assert!(move_end(&mac.eng, P, "nothing", MoveEnd::Remove).is_err());
 }
 

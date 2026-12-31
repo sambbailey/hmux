@@ -1961,10 +1961,19 @@ export class MockHmuxApi implements Api {
     const child: TicketDto = {
       ...base, id: this.nextTicket++, title: 'Document the export button', state: 'backlog', position: 0, agentId: null,
       createdByLabel: `T-${parent.id}`, startsAfter: parent.id, waiting: true,
+      waitsFor: [
+        { label: `T-${parent.id}`, ticketId: parent.id, status: 'In progress', done: false, problem: null },
+        { label: 'export-docs', ticketId: null, status: 'Not merged yet', done: false, problem: null },
+        { label: 'T-3', ticketId: 3, status: 'Done', done: true, problem: null },
+      ],
+    };
+    const gone: TicketDto = {
+      ...base, id: this.nextTicket++, title: 'Translate the export button', state: 'backlog', position: 1, agentId: null, waiting: true,
+      waitsFor: [{ label: 'translations', ticketId: null, status: 'Needs you', done: false, problem: 'translations was deleted without being merged into master.' }],
     };
     const proved: TicketDto = { ...base, id: 41, title: PROOF_TITLE, state: 'done', position: 0, agentId: null, proof: 'partly' };
     const sentBack: TicketDto = { ...base, id: 42, title: PROOF_TITLE, state: 'in_progress', position: 1, agentId: null };
-    const tickets = [parent, child, ...this.seedPlanTickets(base), proved, sentBack];
+    const tickets = [parent, child, gone, ...this.seedPlanTickets(base), proved, sentBack];
     if (this.limited) {
       parent.agentId = 'a13';
       for (const t of tickets) if (t.state === 'backlog' && t.kind !== 'epic' && !t.waiting) t.limitedUntil = MOCK_LIMIT_S;
@@ -2164,6 +2173,7 @@ export class MockHmuxApi implements Api {
     const t = this.ticketOf(workspaceId, id);
     t.state = 'in_progress';
     t.startsAfter = null;
+    t.waitsFor = [];
     t.waiting = false;
     this.boardChanged(workspaceId);
     return null;

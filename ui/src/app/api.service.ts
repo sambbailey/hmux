@@ -1074,6 +1074,18 @@ export interface ModelPickDto {
   stronger: string;
 }
 
+/** One thing a ticket starts after. */
+export interface WaitDto {
+  /** `T-5`, `T-18.1` or a branch's name. */
+  label: string;
+  /** Null for a branch. */
+  ticketId: number | null;
+  status: string;
+  done: boolean;
+  /** Why the owner is needed. */
+  problem: string | null;
+}
+
 export interface TicketDto {
   /** Held while it moves between the two machines of a linked workspace. */
   moving?: { machine: string; out: boolean } | null;
@@ -1089,10 +1101,12 @@ export interface TicketDto {
   /** `T-n` when an agent working on ticket n created it; `review of T-n` when its reviewer raised it. */
   createdByLabel: string | null;
   proposed: boolean;
-  /** Ticket this one starts after; it is not auto-started until that ticket is Done. */
+  /** The first ticket this one starts after. An older server sends only this. */
   startsAfter?: number | null;
-  /** `startsAfter` is set and that ticket is not Done yet. */
+  /** Something it starts after is unfinished; it is not auto-started meanwhile. */
   waiting?: boolean;
+  /** Backlog only: everything it starts after. Absent from an older server. */
+  waitsFor?: WaitDto[];
   progress: string | null;
   /** Branch lacks the base tip. Quiet: the board merges the base in on approve. */
   behindBase: boolean;

@@ -17,9 +17,12 @@ use super::config::{self, AgentTicketMode};
 use super::confirm::{ConfirmAction, ConfirmRequest, Decision};
 use super::db::Db;
 use super::engine::{StartOutcome, TicketEngine};
+use super::git;
 use super::machine::{block_kind, BLOCK_ASK};
 use super::machine::{SUB_CHECKING_AND_REVIEWING, SUB_RUNNING_CHECKS};
-use super::{CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
+use super::{
+    wait_done, BranchState, BranchWait, CreatedBy, NewTicket, Ticket, TicketKind, TicketState, Wait,
+};
 use crate::eventlog;
 
 const ID_HELP: &str = "give the ticket number, e.g. 4 or T-4 (a sub-task: T-18.1)";
@@ -99,36 +102,80 @@ pub(crate) fn parse_ref(v: Option<&Value>) -> Result<TicketRef, String> {
 /// sub-task takes the previous sibling unless told otherwise.
 #[derive(Debug, Default)]
 pub(crate) struct Order {
-    after: Option<TicketRef>,
+    after: Vec<AfterRef>,
     parallel: bool,
+}
+
+/// One entry of `after`. A branch is filled in by [`TicketEngine::look_up`].
+#[derive(Debug, PartialEq)]
+enum AfterRef {
+    Ticket(TicketRef),
+    Branch(BranchWait),
+}
+
+const NONE_IN_LIST: &str = "\"none\" stands alone, not in a list";
+
+/// One value of `after`: a ticket, or else the name of a local branch.
+fn after_ref(v: &Value) -> Result<AfterRef, String> {
+    match parse_ref(Some(v)) {
+        Ok(r) => Ok(AfterRef::Ticket(r)),
+        Err(e) => match v.as_str().map(str::trim) {
+            Some("none") => Err(NONE_IN_LIST.into()),
+            Some(name) if !name.is_empty() => Ok(AfterRef::Branch(BranchWait {
+                name: name.to_string(),
+                tip: None,
+                own: false,
+                state: BranchState::Open,
+            })),
+            _ => Err(e),
+        },
+    }
+}
+
+/// `after` as sent: one value or a list of them. Empty when there is none.
+fn after_refs(v: Option<&Value>) -> Result<Vec<AfterRef>, String> {
+    let values = match v {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::String(s)) if matches!(s.trim(), "" | "none") => return Ok(Vec::new()),
+        Some(Value::Array(a)) => a.as_slice(),
+        Some(v) => std::slice::from_ref(v),
+    };
+    let mut refs = Vec::new();
+    for v in values {
+        let r = after_ref(v)?;
+        if !refs.contains(&r) {
+            refs.push(r);
+        }
+    }
+    Ok(refs)
+}
+
+/// "A", "A and B", "A, B and C".
+pub(crate) fn wait_names(names: &[String]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 impl Order {
     pub(crate) fn from_args(args: &Value) -> Result<Self, String> {
-        let after = match args.get("after") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if s.trim().is_empty() => None,
-            v => Some(parse_ref(v)?),
-        };
+        let after = after_refs(args.get("after"))?;
         let parallel = args
             .get("parallel")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if parallel && after.is_some() {
+        if parallel && !after.is_empty() {
             return Err("give after or parallel, not both".into());
         }
         Ok(Self { after, parallel })
     }
 
     /// The `starts_after` of a new ticket under `parent` (None: top level).
-    pub(crate) fn resolve(
-        &self,
-        db: &Db,
-        project: &str,
-        parent: Option<u32>,
-    ) -> Result<Option<u32>> {
-        let Some(r) = &self.after else {
-            return Ok(match parent {
+    pub(crate) fn resolve(&self, db: &Db, project: &str, parent: Option<u32>) -> Result<Vec<Wait>> {
+        if self.after.is_empty() {
+            let sibling = match parent {
                 Some(epic) if !self.parallel => db
                     .children(project, epic)?
                     .into_iter()
@@ -137,50 +184,149 @@ impl Order {
                     .find(|c| !(c.proposed && matches!(c.created_by, CreatedBy::Reviewer(_))))
                     .map(|c| c.id),
                 _ => None,
-            });
-        };
-        let (found, name) = match *r {
-            TicketRef::Id(n) => (db.ticket(project, n)?, format!("T-{n}")),
-            TicketRef::Sub(p, n) => (db.subtask(project, p, n)?, format!("T-{p}.{n}")),
-        };
-        let found = found.ok_or_else(|| anyhow!("There is no {name} on this board."))?;
-        if let Some(epic) = parent {
-            if found.parent_id != Some(epic) {
-                bail!(
-                    "{} is not a sub-task of T-{epic}; a sub-task can only wait for a sibling.",
-                    found.label()
-                );
+            };
+            return Ok(sibling.map(Wait::Ticket).into_iter().collect());
+        }
+        let mut waits: Vec<Wait> = Vec::new();
+        for r in &self.after {
+            let wait = match r {
+                AfterRef::Branch(b) => {
+                    if parent.is_some() {
+                        bail!(
+                            "A sub-task can only wait for its siblings; let the epic wait for {}.",
+                            b.name
+                        );
+                    }
+                    Wait::Branch(b.clone())
+                }
+                AfterRef::Ticket(r) => {
+                    let (found, name) = match *r {
+                        TicketRef::Id(n) => (db.ticket(project, n)?, format!("T-{n}")),
+                        TicketRef::Sub(p, n) => (db.subtask(project, p, n)?, format!("T-{p}.{n}")),
+                    };
+                    let found =
+                        found.ok_or_else(|| anyhow!("There is no {name} on this board."))?;
+                    if let Some(epic) = parent {
+                        if found.parent_id != Some(epic) {
+                            bail!(
+                                "{} is not a sub-task of T-{epic}; a sub-task can only wait for a sibling.",
+                                found.label()
+                            );
+                        }
+                    }
+                    Wait::Ticket(found.id)
+                }
+            };
+            // Two spellings may name one ticket.
+            if !waits.iter().any(|w| w.same(&wait)) {
+                waits.push(wait);
             }
         }
-        Ok(Some(found.id))
+        Ok(waits)
     }
 
-    /// The order an edit asks for: None leaves it alone, an empty string or
-    /// "none" clears it.
+    /// The order an edit asks for: None leaves it alone; an empty string, an
+    /// empty list or "none" clears it.
     pub(crate) fn from_edit(args: &Value) -> Result<Option<Self>, String> {
         match args.get("after") {
             None | Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) if matches!(s.trim(), "" | "none") => Ok(Some(Self {
-                after: None,
-                parallel: true,
-            })),
-            v => Ok(Some(Self {
-                after: Some(parse_ref(v)?),
-                parallel: false,
-            })),
+            v => {
+                let after = after_refs(v)?;
+                let parallel = after.is_empty();
+                Ok(Some(Self { after, parallel }))
+            }
         }
     }
 
     /// `resolve` for a ticket that already exists, which could close a loop.
-    pub(crate) fn resolve_edit(&self, db: &Db, project: &str, id: u32) -> Result<Option<u32>> {
+    pub(crate) fn resolve_edit(&self, db: &Db, project: &str, id: u32) -> Result<Vec<Wait>> {
         let t = db
             .ticket(project, id)?
             .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
-        let after = self.resolve(db, project, t.parent_id)?;
-        if let Some(after) = after {
+        let mut waits = self.resolve(db, project, t.parent_id)?;
+        for w in &mut waits {
+            // What is already known about a branch that stays in the list.
+            if let Some(kept) = t.starts_after.iter().find(|k| k.same(w)) {
+                *w = kept.clone();
+            }
+        }
+        for after in waits.iter().filter_map(Wait::ticket) {
             refuse_loop(db, project, &t, after)?;
         }
-        Ok(after)
+        Ok(waits)
+    }
+}
+
+impl TicketEngine {
+    /// Fill in the branches `order` names, from git. A branch of a ticket at
+    /// work becomes a wait for that ticket, so that the loop check covers it.
+    /// A branch already in the list of `edited` needs no look: it may be
+    /// deleted by now. Runs git: call it before taking the database lock.
+    pub(crate) fn look_up(
+        &self,
+        project: &str,
+        mut order: Order,
+        edited: Option<u32>,
+    ) -> Result<Order, String> {
+        if !order.after.iter().any(|r| matches!(r, AfterRef::Branch(_))) {
+            return Ok(order);
+        }
+        let repo = self.repo_of(project);
+        let tips = match &repo {
+            Some(repo) => git::branch_tips(repo).map_err(err)?,
+            None => Default::default(),
+        };
+        let cfg = self.with_db(|db| config::load(db, project)).map_err(err)?;
+        let working = self
+            .with_db(|db| {
+                let mut working = Vec::new();
+                for t in db.tickets(project)? {
+                    if let Some(run) = db.active_run(project, t.id)? {
+                        working.push((run.branch, t.parent_id.unwrap_or(t.id)));
+                    }
+                }
+                Ok::<_, anyhow::Error>(working)
+            })
+            .map_err(err)?;
+        let listed = match edited {
+            Some(id) => self.with_db(|db| db.ticket(project, id)).map_err(err)?,
+            None => None,
+        };
+        let listed = listed.map(|t| t.starts_after).unwrap_or_default();
+        for r in &mut order.after {
+            let AfterRef::Branch(b) = r else { continue };
+            // `resolve_edit` takes what is saved for it.
+            if listed
+                .iter()
+                .any(|w| matches!(w, Wait::Branch(k) if k.name == b.name))
+            {
+                continue;
+            }
+            let unknown = || format!("There is no ticket or local branch \"{}\".", b.name);
+            let repo = repo.as_deref().ok_or_else(unknown)?;
+            let tip = tips.get(&b.name).ok_or_else(unknown)?;
+            let base = cfg
+                .base_branch
+                .clone()
+                .or_else(|| git::current_branch(repo))
+                .ok_or("cannot pick a base branch (detached HEAD)")?;
+            if b.name == base {
+                return Err(format!(
+                    "{base} is the base branch; there is nothing to wait for."
+                ));
+            }
+            if let Some((_, id)) = working.iter().find(|(branch, _)| *branch == b.name) {
+                *r = AfterRef::Ticket(TicketRef::Id(*id));
+                continue;
+            }
+            b.tip = Some(tip.clone());
+            b.own = !git::contains(repo, &format!("refs/heads/{base}"), tip)
+                || git::has_commit_entry(repo, &b.name);
+            if b.own && git::is_merged(repo, &base, tip) {
+                b.state = BranchState::Merged;
+            }
+        }
+        Ok(order)
     }
 }
 
@@ -213,7 +359,7 @@ pub(crate) fn refuse_loop(db: &Db, project: &str, t: &Ticket, after: u32) -> Res
                 .into_iter()
                 .flatten()
                 .filter(|w| w.state == TicketState::Backlog)
-                .filter_map(|w| w.starts_after),
+                .flat_map(|w| w.starts_after.iter().filter_map(Wait::ticket)),
         );
         next.extend(all.iter().filter(|c| c.parent_id == Some(id)).map(|c| c.id));
     }
@@ -306,7 +452,13 @@ fn ticket_line(t: &TicketDto, now_ms: u64) -> String {
     if let Some(p) = t.progress.as_deref().filter(|p| !p.trim().is_empty()) {
         line.push_str(&format!(" ({})", p.trim()));
     }
-    let f = flags(t);
+    let mut f = flags(t);
+    f.extend(
+        t.waits_for
+            .iter()
+            .filter_map(|w| w.problem.as_ref())
+            .map(|p| format!("needs the user: {p}")),
+    );
     if !f.is_empty() {
         line.push_str(&format!(" {{{}}}", f.join(", ")));
     }
@@ -354,7 +506,9 @@ impl TicketEngine {
             }),
             "board_create" => self.board_create(agent_id, project, args),
             "board_update" => id().and_then(|id| {
-                let order = Order::from_edit(args)?;
+                let order = Order::from_edit(args)?
+                    .map(|o| self.look_up(project, o, Some(id)))
+                    .transpose()?;
                 let description = opt(args, "description");
                 let planned = says_planned(args)
                     && self.check_planned_with_user(project, id, description.as_deref())?;
@@ -558,11 +712,16 @@ impl TicketEngine {
                 }
             }
         }
-        if let Some(after) = t.starts_after.filter(|_| t.waiting) {
-            out.push_str(&format!(
-                "Starts after: {}\n",
-                self.label_of(project, after)
-            ));
+        if t.waiting {
+            let waits: Vec<String> = t
+                .waits_for
+                .iter()
+                .map(|w| format!("{} ({})", w.label, w.status))
+                .collect();
+            out.push_str(&format!("Starts after: {}\n", waits.join(", ")));
+            for problem in t.waits_for.iter().filter_map(|w| w.problem.as_ref()) {
+                out.push_str(&format!("Needs the user: {problem}\n"));
+            }
         }
         if let Some(p) = &t.progress {
             out.push_str(&format!("Progress: {p}\n"));
@@ -649,7 +808,7 @@ impl TicketEngine {
             None | Some(Value::Null) => None,
             v => Some(parse_id(v)?),
         };
-        let order = Order::from_args(args)?;
+        let order = self.look_up(project, Order::from_args(args)?, None)?;
         // A sub-task is never planned on its own.
         let planned = says_planned(args) && parent_id.is_none();
         if planned && kind == TicketKind::Epic {
@@ -736,7 +895,7 @@ impl TicketEngine {
                 created_by: CreatedBy::Chat,
                 proposed,
                 screenshots: Vec::new(),
-                starts_after: None,
+                starts_after: Vec::new(),
                 kind,
                 parent_id,
             },
@@ -746,17 +905,43 @@ impl TicketEngine {
         )
     }
 
+    /// The entries `t` still waits for, as the user names them.
+    pub(crate) fn open_waits(&self, project: &str, t: &Ticket) -> Vec<(String, Wait)> {
+        if t.starts_after.is_empty() {
+            return Vec::new();
+        }
+        let Ok(all) = self.tickets(project) else {
+            return Vec::new();
+        };
+        t.starts_after
+            .iter()
+            .filter(|w| !wait_done(w, project, &all))
+            .map(|w| {
+                let name = match w {
+                    Wait::Ticket(n) => self.label_of(project, *n),
+                    Wait::Branch(b) => b.name.clone(),
+                };
+                (name, w.clone())
+            })
+            .collect()
+    }
+
     /// "T-20.2 starts after T-20.1.", if `t` has something to wait for.
     pub(crate) fn waits_note(&self, project: &str, t: &Ticket) -> Option<String> {
-        let after = t.starts_after?;
-        let all = self.tickets(project).ok()?;
-        super::is_waiting(t, &all).then(|| {
-            format!(
-                "{} starts after {}.",
-                t.label(),
-                self.label_of(project, after)
-            )
-        })
+        let open = self.open_waits(project, t);
+        if open.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = open.iter().map(|(n, _)| n.clone()).collect();
+        let mut note = format!("{} starts after {}.", t.label(), wait_names(&names));
+        for (name, w) in &open {
+            if matches!(w, Wait::Branch(b) if !b.own && b.state == BranchState::Open) {
+                note.push_str(&format!(
+                    " {name} has no commits of its own yet; it counts once it has some and they are merged."
+                ));
+            }
+        }
+        Some(note)
     }
 
     /// What an edit's reply says about the order it set, if it set one.

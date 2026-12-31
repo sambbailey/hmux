@@ -861,8 +861,9 @@ impl TicketEngine {
             text = format!("{}\n\n{}", text.trim_end(), prompt::SCHEDULED_NOTE);
         }
         text = format!(
-            "{}\n\n{}",
+            "{}\n\n{}\n\n{}",
             text.trim_end(),
+            prompt::PROGRESS_NOTE,
             prompt::full_run_note(prompt::TestRunner::Agent, &cfg.check_command)
         );
         // The owner's screenshots ride along as images on the first prompt.

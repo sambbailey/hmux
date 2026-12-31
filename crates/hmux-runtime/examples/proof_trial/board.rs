@@ -116,7 +116,7 @@ impl Board {
             created_by: CreatedBy::User,
             proposed: false,
             screenshots: Vec::new(),
-            starts_after: None,
+            starts_after: Vec::new(),
             kind: TicketKind::Task,
             parent_id: None,
         };

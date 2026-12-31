@@ -74,7 +74,7 @@ pub(super) fn fix_outcome<H: Host>(
         // A draft until the commit is recorded, so it can't start without it.
         proposed: true,
         screenshots: Vec::new(),
-        starts_after: None,
+        starts_after: Vec::new(),
         kind: TicketKind::Task,
         parent_id: None,
     };

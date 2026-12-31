@@ -4,6 +4,7 @@ import { AutoPlanState, TicketDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
 import { formatWhen } from '../usage';
 import { ClaudeMarkComponent } from '../claude-mark.component';
+import { joinNames, waitProblem, waitsOf } from './waits';
 
 /** Sent back on a full board: it goes on when a slot frees. */
 export const SENT_BACK_LINE = 'Sent back, waiting for a slot';
@@ -33,19 +34,21 @@ export const AUTO_PLAN_WORDS: Record<AutoPlanState, string> = {
 /** Planning waits for the owner. */
 const planStuck = (s: AutoPlanState | null | undefined) => s === 'asking' || s === 'ready' || s === 'failed';
 
-/** An unplanned ticket held back by the one it starts after, not by the planner's queue. */
-const waitsToBePlanned = (t: Pick<TicketDto, 'autoPlan' | 'waiting' | 'startsAfter'>) =>
-  t.autoPlan === 'queued' && !!t.waiting && t.startsAfter != null;
+/** The names of what a ticket still waits for. */
+const openWaits = (t: TicketDto) => (t.waiting ? waitsOf(t).filter((w) => !w.done).map((w) => w.label) : []);
+
+/** An unplanned ticket held back by what it starts after, not by the planner's queue. */
+const waitsToBePlanned = (t: TicketDto) => t.autoPlan === 'queued' && openWaits(t).length > 0;
 
 /** What the card and page say about hmux's planning; '' when it isn't hmux's to plan. */
-export function autoPlanWords(t: Pick<TicketDto, 'autoPlan' | 'waiting' | 'startsAfter'>, after: TicketDto | null | undefined): string {
-  if (waitsToBePlanned(t)) return `Waiting for ${labelFor(t.startsAfter!, after)}`;
+export function autoPlanWords(t: TicketDto): string {
+  if (waitsToBePlanned(t)) return `Waiting for ${joinNames(openWaits(t))}`;
   return t.autoPlan ? AUTO_PLAN_WORDS[t.autoPlan] : '';
 }
 
 /** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
-export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan' | 'checks'> & { subStatus?: string | null }): string {
-  if (planStuck(t.autoPlan)) return 'needs_you';
+export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan' | 'checks' | 'waitsFor'> & { subStatus?: string | null }): string {
+  if (planStuck(t.autoPlan) || waitProblem(t)) return 'needs_you';
   if (t.checks && t.state !== 'blocked') return t.checks.state === 'running' ? 'checks' : 'limited';
   switch (t.state) {
     case 'in_progress': return t.subStatus === 'waiting for slot' ? 'idle' : 'running';
@@ -100,7 +103,7 @@ export function labelFor(id: number, t: TicketDto | null | undefined): string {
   selector: 'hmx-ticket-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ClaudeMarkComponent],
-  host: { '[class.blocked]': 'ticket().state === "blocked" || stuck()', '[class.planning]': 'open()', '[class.away]': 'away()' },
+  host: { '[class.blocked]': 'ticket().state === "blocked" || stuck() || !!problem()', '[class.planning]': 'open()', '[class.away]': 'away()' },
   template: `
     @if (ticket().naming) { <div class="title naming" [title]="ticket().title">Naming…</div> } @else { <div class="title">{{ ticket().title }}</div> }
     <div class="row">
@@ -180,8 +183,6 @@ export class TicketCardComponent {
   readonly away = input(false);
   /** The remote's name while its merged work is not on this Mac yet. */
   readonly unbrought = input('');
-  /** The ticket `startsAfter` names, for its label. */
-  readonly waitsFor = input<TicketDto | null>(null);
   /** Claude is planning it (a planner is open and the plan isn't approved). */
   readonly planning = input(false);
   /** Wall clock (ms), ticked by the board, for the running timer. */
@@ -215,12 +216,14 @@ export class TicketCardComponent {
   /** Merged, but only on the remote so far. */
   protected readonly there = computed(() => this.ticket().state === 'done' && !!this.unbrought() && !this.ticket().moving);
   protected readonly stuck = computed(() => planStuck(this.ticket().autoPlan));
+  /** A wait that will not finish by itself: why the owner is needed. */
+  protected readonly problem = computed(() => waitProblem(this.ticket()));
   /** A planning chat is at work on it; one that only waits or has finished doesn't count. */
   protected readonly open = computed(() => this.planning() && (this.ticket().autoPlan ?? 'planning') === 'planning');
   /** The question it waits on. */
   protected readonly ask = computed(() => {
     const t = this.ticket();
-    return t.state === 'blocked' ? t.blockedDetail : t.autoPlanQuestion;
+    return t.state === 'blocked' ? t.blockedDetail : (this.problem() ?? t.autoPlanQuestion);
   });
   protected readonly isEpic = computed(() => this.ticket().kind === 'epic');
   /** `T-90`, or `T-90.1` for the first sub-task of epic 90. */
@@ -244,8 +247,8 @@ export class TicketCardComponent {
   protected readonly status = computed<CardStatus | null>(() => {
     const t = this.ticket();
     if (t.moving) return { text: `${t.moving.out ? 'Moving to' : 'Arriving from'} ${t.moving.machine}`, kind: 'plain' };
-    if (t.state === 'blocked') return { text: 'Needs you', kind: 'needs' };
-    if (t.autoPlan && this.stuck()) return { text: autoPlanWords(t, this.waitsFor()), kind: 'needs' };
+    if (t.state === 'blocked' || this.problem()) return { text: 'Needs you', kind: 'needs' };
+    if (t.autoPlan && this.stuck()) return { text: autoPlanWords(t), kind: 'needs' };
     // Before the problems: an earlier failure or retry must not hide what happens now.
     const both = reviewAndChecks(t);
     if (both) {
@@ -343,8 +346,13 @@ export class TicketCardComponent {
   protected readonly tags = computed(() => {
     const t = this.ticket();
     const out: string[] = [];
-    if (t.autoPlan) out.push(autoPlanWords(t, this.waitsFor()));
-    if (t.waiting && t.startsAfter != null && !waitsToBePlanned(t)) out.push(`After ${labelFor(t.startsAfter, this.waitsFor())}`);
+    if (t.autoPlan) out.push(autoPlanWords(t));
+    const open = openWaits(t);
+    if (open.length && !waitsToBePlanned(t)) {
+      out.push(`After ${joinNames(open)}`);
+      const done = waitsOf(t).filter((w) => w.done).map((w) => w.label);
+      if (done.length) out.push(`${joinNames(done)} finished`);
+    }
     if (t.state === 'review' && t.reviewVerdict === 'pass') out.push('Reviewer passed');
     if (t.state === 'review' && t.reviewVerdict === 'gave_up') out.push('Reviewer gave up');
     if (t.state === 'review' && t.reviewVerdict === 'failed') out.push('Reviewer failed');

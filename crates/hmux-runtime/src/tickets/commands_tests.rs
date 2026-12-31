@@ -48,7 +48,7 @@ fn new_ticket(title: &str) -> NewTicket {
         created_by: CreatedBy::User,
         proposed: false,
         screenshots: Vec::new(),
-        starts_after: None,
+        starts_after: Vec::new(),
         kind: crate::tickets::TicketKind::Task,
         parent_id: None,
     }
@@ -427,11 +427,14 @@ fn dto_maps_blocked_kind_and_creator() {
         created_by: CreatedBy::Ticket(2),
         proposed: true,
         progress: None,
+        progress_ms: None,
+        progress_tip: None,
+        progress_commit: None,
         behind_base: false,
         created_ms: 1,
         updated_ms: 2,
         screenshots: Vec::new(),
-        starts_after: None,
+        starts_after: Vec::new(),
         base_conflicts: Vec::new(),
         rebase_status: None,
         rebase_at: None,
@@ -482,7 +485,7 @@ fn start_clears_proposed_and_move_rejects_unknown_state() {
             NewTicket {
                 proposed: true,
                 screenshots: Vec::new(),
-                starts_after: None,
+                starts_after: Vec::new(),
                 ..new_ticket("p")
             },
         )
@@ -507,7 +510,7 @@ fn failed_start_keeps_proposed() {
             NewTicket {
                 proposed: true,
                 screenshots: Vec::new(),
-                starts_after: None,
+                starts_after: Vec::new(),
                 ..new_ticket("p")
             },
         )
@@ -710,7 +713,7 @@ fn ticket_dto_marks_waiting() {
     let (eng, _wt) = engine(None);
     let parent = eng.create(P, new_ticket("parent")).unwrap();
     let mut c = new_ticket("child");
-    c.starts_after = Some(parent.id);
+    c.starts_after = vec![crate::tickets::Wait::Ticket(parent.id)];
     let child = eng.create(P, c).unwrap();
     let find = |b: &BoardDto, id| b.tickets.iter().find(|t| t.id == id).cloned().unwrap();
     let b = board_state(&eng, P).unwrap();
@@ -985,11 +988,14 @@ fn ticket_dto_carries_review_round_and_cap() {
         created_by: CreatedBy::Reviewer(4),
         proposed: false,
         progress: None,
+        progress_ms: None,
+        progress_tip: None,
+        progress_commit: None,
         behind_base: false,
         created_ms: 0,
         updated_ms: 0,
         screenshots: Vec::new(),
-        starts_after: None,
+        starts_after: Vec::new(),
         base_conflicts: Vec::new(),
         rebase_status: None,
         rebase_at: None,
@@ -1310,7 +1316,8 @@ mod plan_edits {
         let (c, _) = add(order(serde_json::json!({"parallel": true}))).unwrap();
         let (d, _) = add(order(serde_json::json!({"after": a}))).unwrap();
         let after: Vec<_> = [a, b, c, d].map(|n| get(&eng, n).starts_after).into();
-        assert_eq!(after, [None, Some(a), None, Some(a)]);
+        let a = vec![crate::tickets::Wait::Ticket(a)];
+        assert_eq!(after, [vec![], a.clone(), vec![], a]);
     }
 
     #[test]
@@ -1491,7 +1498,10 @@ mod plan_edits {
         let after = json!({"after": format!("T-{first}")});
         let out = call(&eng, "plan_ticket_update", after).unwrap();
         assert!(out.contains(&format!("starts after T-{first}.")), "{out}");
-        assert_eq!(get(&eng, id).starts_after, Some(first));
+        assert_eq!(
+            get(&eng, id).starts_after,
+            [crate::tickets::Wait::Ticket(first)]
+        );
         let got = call(&eng, "plan_ticket_get", json!({})).unwrap();
         assert!(got.contains(&format!("starts after T-{first}.")), "{got}");
         let ev = eng
@@ -1502,7 +1512,7 @@ mod plan_edits {
             .unwrap()
             .id;
         ticket_plan_undo(&eng, P, id, ev).unwrap();
-        assert_eq!(get(&eng, id).starts_after, None);
+        assert_eq!(get(&eng, id).starts_after, []);
     }
 
     #[test]
@@ -2249,7 +2259,7 @@ mod plan_steps {
         let a = eng.create(P, a).unwrap().id;
         let mut b = new_ticket("B");
         b.parent_id = Some(id);
-        b.starts_after = Some(a);
+        b.starts_after = vec![crate::tickets::Wait::Ticket(a)];
         let b = eng.create(P, b).unwrap().id;
         ready(&eng, b);
         ticket_plan_approve(&eng, P, b).unwrap();
@@ -2266,7 +2276,7 @@ mod plan_steps {
         let t = get(&eng, b);
         assert_eq!(t.state, TicketState::Backlog);
         assert!(!t.proposed);
-        assert_eq!(t.starts_after, Some(a));
+        assert_eq!(t.starts_after, [crate::tickets::Wait::Ticket(a)]);
         assert_eq!(eng.with_db(|db| db.events(P, b)).unwrap(), events);
     }
 
@@ -2878,7 +2888,7 @@ mod plan_steps {
                 .id;
             eng.with_db(|db| {
                 db.transition(P, id, |t| {
-                    t.starts_after = Some(first);
+                    t.starts_after = vec![crate::tickets::Wait::Ticket(first)];
                     t.proposed = true;
                     Ok(vec![])
                 })
@@ -2894,7 +2904,10 @@ mod plan_steps {
             let t = get(&eng, id);
             assert_eq!(
                 (t.state, t.starts_after),
-                (TicketState::Backlog, Some(first))
+                (
+                    TicketState::Backlog,
+                    vec![crate::tickets::Wait::Ticket(first)]
+                )
             );
             if again {
                 // Approving again starts it without waiting.
@@ -3543,4 +3556,65 @@ fn board_settings_carry_the_must_ask_note() {
         let dto = board_config_get(&eng, project).unwrap();
         assert_eq!(dto.must_ask_note, hmux_core::must_ask::settings_note());
     }
+}
+
+#[test]
+fn waits_for_lists_every_entry_and_what_is_finished() {
+    use crate::tickets::{BranchState, BranchWait, Wait};
+    let (eng, _wt) = engine(None);
+    let first = eng.create(P, new_ticket("first")).unwrap();
+    let branch = |name: &str, own, state| {
+        Wait::Branch(BranchWait {
+            name: name.into(),
+            tip: None,
+            own,
+            state,
+        })
+    };
+    let mut c = new_ticket("waits");
+    c.starts_after = vec![
+        Wait::Ticket(first.id),
+        Wait::Ticket(99),
+        branch("merged", true, BranchState::Merged),
+        branch("open", true, BranchState::Open),
+        branch("fresh", false, BranchState::Open),
+        branch("gone", true, BranchState::Gone),
+    ];
+    let child = eng.create(P, c).unwrap();
+    let b = board_state(&eng, P).unwrap();
+    let d = b.tickets.iter().find(|t| t.id == child.id).unwrap();
+    let got: Vec<(&str, &str, bool)> = d
+        .waits_for
+        .iter()
+        .map(|w| (w.label.as_str(), w.status.as_str(), w.done))
+        .collect();
+    let state = crate::tickets::overview::state_word(
+        eng.with_db(|db| db.ticket(P, first.id))
+            .unwrap()
+            .unwrap()
+            .state,
+    );
+    assert_eq!(
+        got,
+        [
+            ("T-1", state, false),
+            ("T-99", "Done", true),
+            ("merged", "Merged", true),
+            ("open", "Not merged yet", false),
+            ("fresh", "No commits yet", false),
+            ("gone", "Needs you", false),
+        ]
+    );
+    assert_eq!(d.waits_for[0].ticket_id, Some(first.id));
+    assert_eq!(d.waits_for[2].ticket_id, None);
+    assert!(d.waits_for[5]
+        .problem
+        .as_deref()
+        .unwrap()
+        .starts_with("gone was deleted without being merged into "));
+    let detail = ticket_detail(&eng, P, child.id).unwrap().ticket;
+    assert_eq!(detail.waits_for, d.waits_for);
+    let v = serde_json::to_value(d).unwrap();
+    assert_eq!(v["waitsFor"][0]["ticketId"], first.id);
+    assert!(b.tickets[0].waits_for.is_empty());
 }

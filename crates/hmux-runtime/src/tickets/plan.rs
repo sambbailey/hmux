@@ -7,11 +7,11 @@ use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::board_tools::{refuse_loop, Order};
+use super::board_tools::{refuse_loop, wait_names, Order};
 use super::engine::{StartOutcome, TicketEngine};
 use super::{
     CreatedBy, ModelPick, ModelTier, NewTicket, PickedBy, PlanStep, StepStatus, Ticket, TicketKind,
-    TicketState,
+    TicketState, Wait,
 };
 use crate::acp_runtime::subagents::StartPicks;
 
@@ -261,7 +261,7 @@ pub(crate) fn plan_add_subtask(
             created_by: CreatedBy::User,
             proposed: false,
             screenshots: Vec::new(),
-            starts_after: None,
+            starts_after: Vec::new(),
             kind: TicketKind::Task,
             parent_id: Some(parent),
         },
@@ -756,6 +756,25 @@ pub fn plan_remove_step(eng: &TicketEngine, project: &str, id: u32, n: u32) -> R
     })
 }
 
+/// The order a `plan_edit` event saved: a list, or from before it was one, a
+/// single ticket number or nothing.
+fn saved_waits(v: &Value) -> Vec<Wait> {
+    match &v["starts_after"] {
+        Value::Number(n) => n
+            .as_u64()
+            .map(|n| Wait::Ticket(n as u32))
+            .into_iter()
+            .collect(),
+        list => serde_json::from_value(list.clone()).unwrap_or_default(),
+    }
+}
+
+/// The same tickets and branches. What has since been seen of a branch is not
+/// an edit of the list.
+fn same_waits(a: &[Wait], b: &[Wait]) -> bool {
+    a.len() == b.len() && a.iter().all(|x| b.iter().any(|y| x.same(y)))
+}
+
 /// Reverse one planner edit (`plan_edit` or `plan_subtask`) on a ticket.
 pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) -> Result<()> {
     eng.with_db(|db| super::moves::not_moving(db, project, id))?;
@@ -775,14 +794,16 @@ pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) 
         "plan_edit" => {
             let (before, after) = (ev.payload["before"].clone(), ev.payload["after"].clone());
             // Absent (an edit from before order was recorded) reads as unchanged.
-            let waited = |v: &Value| v["starts_after"].as_u64().map(|n| n as u32);
-            let reordered = waited(&before) != waited(&after);
+            let (old, new) = (saved_waits(&before), saved_waits(&after));
+            let reordered = !same_waits(&old, &new);
             eng.with_db(|db| {
-                if let Some(old) = waited(&before).filter(|_| reordered) {
+                if reordered {
                     let t = db
                         .ticket(project, id)?
                         .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
-                    refuse_loop(db, project, &t, old)?;
+                    for after in old.iter().filter_map(Wait::ticket) {
+                        refuse_loop(db, project, &t, after)?;
+                    }
                 }
                 db.transition(project, id, |t| {
                     require_backlog(t)?;
@@ -800,12 +821,12 @@ pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) 
                         .filter(|k| s(&before, k) != s(&after, k))
                         .collect();
                     if keys.iter().any(|k| s(&after, k) != field(t, k))
-                        || (reordered && t.starts_after != waited(&after))
+                        || (reordered && !same_waits(&t.starts_after, &new))
                     {
                         bail!("{} changed since; undo it by hand", t.label());
                     }
                     if reordered {
-                        t.starts_after = waited(&before);
+                        t.starts_after = old.clone();
                     }
                     for k in keys {
                         let v = s(&before, k);
@@ -1010,12 +1031,15 @@ pub(super) fn reset_plan(db: &mut super::db::Db, project: &str, id: u32) -> Resu
         db.set_plan(project, id, &plan)?;
     }
     db.set_plan_change(project, id, None)?;
-    if t.plan_approved_ms.is_some() {
-        db.transition(project, id, |t| {
-            t.plan_approved_ms = None;
-            Ok(vec![])
-        })?;
-    }
+    // The next run does not begin with this one's progress line.
+    db.transition(project, id, |t| {
+        t.plan_approved_ms = None;
+        t.progress = None;
+        t.progress_ms = None;
+        t.progress_tip = None;
+        t.progress_commit = None;
+        Ok(vec![])
+    })?;
     Ok(())
 }
 
@@ -1045,24 +1069,28 @@ pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result
                 Ok(vec![])
             })?;
         }
-        Ok::<_, anyhow::Error>((
-            db.plan_agent(project, id)?,
-            t.starts_after.filter(|_| waits),
-        ))
+        Ok::<_, anyhow::Error>((db.plan_agent(project, id)?, waits.then_some(t)))
     })?;
     // Done before the planner is stopped: its cancelled turn is not the owner's.
     eng.end_auto_plan(project, id)?;
     if let Some(p) = planner {
         eng.host().stop_agent(&p);
     }
-    if let Some(after) = waits_for {
+    if let Some(t) = waits_for {
         eng.after(project);
-        let after = eng.label_of(project, after);
+        let open = eng.open_waits(project, &t);
+        let names: Vec<String> = open.iter().map(|(n, _)| n.clone()).collect();
+        let after = wait_names(&names);
+        // One ticket is "done"; a branch or several things are just named.
+        let done = match open.as_slice() {
+            [(_, Wait::Ticket(_))] => " is done",
+            _ => "",
+        };
         let auto = eng
             .with_db(|db| super::config::load(db, project))?
             .auto_start;
         return Ok(StartOutcome::Queued(if auto {
-            format!("Approved. Starts after {after} is done")
+            format!("Approved. Starts after {after}{done}")
         } else {
             format!("Approved. Waits for {after}; auto-start is off, so start it yourself")
         }));

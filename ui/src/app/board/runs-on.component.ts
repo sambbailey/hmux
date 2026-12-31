@@ -190,13 +190,19 @@ export class RunsOnComponent {
     // An epic takes its sub-tasks along: ties among them stay.
     const goes = (x: TicketDto): boolean => x.id === id || x.parentId === id;
     const open = all.filter((x) => x.state !== 'done');
-    const waitsFor = open.filter((x) => !goes(x) && open.some((m) => goes(m) && m.startsAfter === x.id));
-    const waiting = open.filter((x) => !goes(x) && x.startsAfter != null && all.some((m) => goes(m) && m.id === x.startsAfter));
+    // What a ticket still waits for. An older server names one ticket at most.
+    const ties = (m: TicketDto): { id: number | null; label: string }[] =>
+      m.waitsFor
+        ? m.waitsFor.filter((w) => !w.done).map((w) => ({ id: w.ticketId, label: w.label }))
+        : open.filter((x) => x.id === m.startsAfter).map((x) => ({ id: x.id, label: ticketLabel(x) }));
+    const moves = (other: number | null): boolean => all.some((m) => goes(m) && m.id === other);
+    const waitsFor = [...new Set(open.filter(goes).flatMap(ties).filter((w) => !moves(w.id)).map((w) => w.label))];
+    const waiting = open.filter((x) => !goes(x) && ties(x).some((w) => moves(w.id)));
     const chat = this.planningChat(id);
     if (!chat && !waitsFor.length && !waiting.length) return null;
     const body = ['It gets a new number there.'];
     if (chat) body.push('Its planning chat is closed.');
-    if (waitsFor.length) body.push(`It waits for ${listed(waitsFor.map(ticketLabel))} and becomes a draft.`);
+    if (waitsFor.length) body.push(`It waits for ${listed(waitsFor)} and becomes a draft.`);
     if (waiting.length) {
       body.push(`${listed(waiting.map(ticketLabel))} ${waiting.length === 1 ? 'waits for it and becomes a draft' : 'wait for it and become drafts'}.`);
     }

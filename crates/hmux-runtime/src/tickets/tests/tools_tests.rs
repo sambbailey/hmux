@@ -91,7 +91,7 @@ fn new_ticket(title: &str, proposed: bool, parent: Option<u32>) -> NewTicket {
         created_by: CreatedBy::User,
         proposed,
         screenshots: Vec::new(),
-        starts_after: None,
+        starts_after: Vec::new(),
         kind: crate::tickets::TicketKind::Task,
         parent_id: parent,
     }
@@ -309,7 +309,7 @@ fn create_with_after_this_records_the_parent() {
     assert!(out.contains("It will start after T-1 is done."), "{out}");
     e.eng.idle();
     let t = ticket(&e, 2);
-    assert_eq!(t.starts_after, Some(1));
+    assert_eq!(t.starts_after, [crate::tickets::Wait::Ticket(1)]);
     assert_eq!(t.state, TicketState::Backlog, "waits for T-1");
 }
 
@@ -330,8 +330,8 @@ fn create_without_flag_is_unchanged() {
     );
     call(&e, "ticket_create", json!({"title": "other"})).unwrap();
     approve_plans(&e);
-    assert_eq!(ticket(&e, 2).starts_after, None);
-    assert_eq!(ticket(&e, 3).starts_after, None);
+    assert_eq!(ticket(&e, 2).starts_after, []);
+    assert_eq!(ticket(&e, 3).starts_after, []);
     assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
 }
 
@@ -350,7 +350,7 @@ fn create_with_after_this_in_hold_mode_is_still_proposed_and_waiting() {
     assert!(out.contains("It will start after T-1 is done."), "{out}");
     let t = ticket(&e, 2);
     assert!(t.proposed);
-    assert_eq!(t.starts_after, Some(1));
+    assert_eq!(t.starts_after, [crate::tickets::Wait::Ticket(1)]);
 }
 
 #[test]
@@ -1642,7 +1642,7 @@ fn epic_add_subtask_respects_cap() {
     let t = ticket(&e, 4);
     assert_eq!((t.parent_id, t.kind), (Some(1), TicketKind::Task));
     assert!(!t.proposed);
-    assert_eq!(t.starts_after, Some(2));
+    assert_eq!(t.starts_after, [crate::tickets::Wait::Ticket(2)]);
     assert_eq!(
         ecall(&e, "epic_add_subtask", json!({"title": "D"})).unwrap(),
         "T-1.4"

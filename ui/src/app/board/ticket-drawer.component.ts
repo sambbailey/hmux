@@ -4,7 +4,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRe
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto, AskOptionDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
-import { ANSWERED_LINE, labelFor, reviewAndChecks, ticketDot, ticketLabel, waitsForSlot } from './ticket-card.component';
+import { ANSWERED_LINE, reviewAndChecks, ticketDot, ticketLabel, waitsForSlot } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
@@ -12,6 +12,7 @@ import { MergeResultComponent } from './merge-result.component';
 import { ProofSectionComponent } from './proof-section.component';
 import { CopyReportComponent } from './copy-report.component';
 import { PlanStepsComponent } from './plan-steps.component';
+import { joinNames, nameGap, waitsOf } from './waits';
 import { ModelPickComponent, modelName } from './model-pick.component';
 import { NeedsYouComponent } from './needs-you.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
@@ -55,6 +56,8 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
   switch (e.kind) {
     case 'state': return { label: `${str(p, 'from')} → ${str(p, 'to')}`, detail: str(p, 'reason') };
     case 'progress': return { label: 'Progress', detail: str(p, 'text') };
+    case 'wait_merged': return { label: 'Branch merged', detail: str(p, 'branch') };
+    case 'wait_gone': return { label: 'Branch deleted', detail: str(p, 'reason') };
     case 'ask': return { label: str(p, 'must_ask_label') ? `Must ask · ${str(p, 'must_ask_label')}` : 'Asked', detail: str(p, 'question') };
     case 'answer': return { label: 'Answered', detail: str(p, 'answer') };
     case 'decided': return { label: `Agent decided (level ${num(p, 'level')})`, detail: `${str(p, 'question')}\n${str(p, 'decision')}` };
@@ -315,7 +318,7 @@ export function stateLabel(state: string): string {
       }
       @if (waitingFor(); as w) {
         <section class="waiting">
-          <span>Starts after <button type="button" class="link mono" (click)="openTicket.emit(w.id)">{{ w.label }}</button></span>
+          <span class="names" [title]="w.title">Starts after @for (n of w.names; track n.wait.label) {{{ n.gap }}@if (n.wait.ticketId; as id) {<button type="button" class="link mono" (click)="openTicket.emit(id)">{{ n.wait.label }}</button>} @else {<span class="mono">{{ n.wait.label }}</span>}}</span>
           <button type="button" class="btn" [disabled]="busy()" (click)="start()">Start now</button>
         </section>
       }
@@ -456,6 +459,8 @@ export function stateLabel(state: string): string {
     }
     .edit .sec-title:not(:first-child) { margin-top: 10px; }
     .waiting { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-2); }
+    .waiting .names { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .waiting .btn { flex: none; }
     .part-of { margin: -8px 0 -8px; }
     .sub-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
     .sub-row { display: flex; align-items: baseline; gap: 8px; }
@@ -556,9 +561,13 @@ export class TicketDrawerComponent {
   private readonly released = signal(false);
   protected readonly waitingFor = computed(() => {
     const t = this.ticket();
-    const id = t.startsAfter;
-    if (!t.waiting || this.released() || id == null) return null;
-    return { id, label: labelFor(id, this.board.board()?.tickets.find((x) => x.id === id)) };
+    if (!t.waiting || this.released()) return null;
+    const open = waitsOf(t).filter((w) => !w.done);
+    if (!open.length) return null;
+    return {
+      title: `Starts after ${joinNames(open.map((w) => w.label))}`,
+      names: open.map((wait, i) => ({ wait, gap: nameGap(i, open.length) })),
+    };
   });
   /** Rail's Time: how long it has run (from the run's start), or how long it took once Done. */
   protected readonly runTime = computed(() => {

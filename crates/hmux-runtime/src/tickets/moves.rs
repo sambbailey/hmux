@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::autoplan::Phase;
 use super::db::{Db, MoveRow, MovedRow};
 use super::engine::TicketEngine;
-use super::{machine, plan, screenshots};
+use super::{machine, plan, screenshots, Wait};
 use super::{CreatedBy, ModelPick, NewTicket, PlanStep, Ticket, TicketKind, TicketState};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +41,10 @@ pub struct MovedTicket {
     pub parent_id: Option<u32>,
     #[serde(default)]
     pub starts_after: Option<u32>,
+    /// The other tickets it starts after. Apart from `starts_after` so that an
+    /// older hmux still reads the first. Branches are local and stay behind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_after: Vec<u32>,
     #[serde(default)]
     pub proposed: bool,
     /// It waits as a draft there.
@@ -158,8 +162,14 @@ pub fn move_out(eng: &TicketEngine, project: &str, id: u32, machine: &str) -> Re
         .into_iter()
         .map(|(t, phase, owner_parked)| {
             // A tie to a ticket that stays behind is lost.
-            let inside = t.starts_after.filter(|a| ids.contains(a));
-            let lost = t.starts_after.is_some() && inside.is_none() && is_open(eng, project, &t);
+            let lost = loses_a_wait(eng, project, &t, &ids);
+            let mut inside = t
+                .starts_after
+                .iter()
+                .filter_map(Wait::ticket)
+                .filter(|a| ids.contains(a));
+            let first = inside.next();
+            let rest: Vec<u32> = inside.collect();
             let shots = t
                 .screenshots
                 .iter()
@@ -178,7 +188,8 @@ pub fn move_out(eng: &TicketEngine, project: &str, id: u32, machine: &str) -> Re
                 acceptance: t.acceptance,
                 kind: t.kind,
                 parent_id: t.parent_id,
-                starts_after: inside,
+                starts_after: first,
+                also_after: rest,
                 proposed: t.proposed,
                 park: lost || (t.proposed && owner_parked),
                 by_agent: t.created_by != CreatedBy::User,
@@ -197,10 +208,13 @@ pub fn move_out(eng: &TicketEngine, project: &str, id: u32, machine: &str) -> Re
     Ok(MovePackage { key, tickets })
 }
 
-/// The ticket `t` starts after is not Done yet.
-fn is_open(eng: &TicketEngine, project: &str, t: &Ticket) -> bool {
-    eng.tickets(project)
-        .is_ok_and(|all| super::is_waiting(t, &all))
+/// `t` waits for something unfinished that does not move with it.
+fn loses_a_wait(eng: &TicketEngine, project: &str, t: &Ticket, moving: &[u32]) -> bool {
+    eng.tickets(project).is_ok_and(|all| {
+        t.starts_after.iter().any(|w| {
+            !w.ticket().is_some_and(|n| moving.contains(&n)) && !super::wait_done(w, project, &all)
+        })
+    })
 }
 
 fn file_name(p: &Path) -> String {
@@ -319,7 +333,12 @@ pub fn move_in(eng: &TicketEngine, project: &str, machine: &str, pkg: &MovePacka
                     },
                     proposed: t.proposed || t.park,
                     screenshots: copies,
-                    starts_after: t.starts_after,
+                    starts_after: t
+                        .starts_after
+                        .iter()
+                        .chain(&t.also_after)
+                        .map(|&n| Wait::Ticket(n))
+                        .collect(),
                     kind: t.kind,
                     parent_id: t.parent_id,
                 },
@@ -478,12 +497,18 @@ fn remove_moved(eng: &TicketEngine, project: &str, row: &MoveRow) -> Result<()> 
             .tickets(project)?
             .into_iter()
             .filter(|t| !ids.contains(&t.id) && t.state == TicketState::Backlog)
-            .filter(|t| t.starts_after.is_some_and(|a| ids.contains(&a)))
+            .filter(|t| {
+                t.starts_after
+                    .iter()
+                    .any(|w| w.ticket().is_some_and(|a| ids.contains(&a)))
+            })
             .map(|t| t.id)
             .collect();
         for w in waiting {
             db.transition(project, w, |t| {
-                t.starts_after = None;
+                // Only the moved tickets: what else it waits for stays.
+                t.starts_after
+                    .retain(|w| !w.ticket().is_some_and(|a| ids.contains(&a)));
                 t.proposed = true;
                 t.updated_ms = now;
                 Ok(vec![(

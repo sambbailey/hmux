@@ -6,7 +6,7 @@ use anyhow::{anyhow, Result};
 use super::engine::TicketEngine;
 use super::{Ticket, TicketState};
 
-fn state_word(s: TicketState) -> &'static str {
+pub(super) fn state_word(s: TicketState) -> &'static str {
     match s {
         TicketState::Backlog => "Backlog",
         TicketState::InProgress => "In progress",
@@ -117,12 +117,15 @@ mod tests {
             created_by: CreatedBy::User,
             proposed: false,
             progress: None,
+            progress_ms: None,
+            progress_tip: None,
+            progress_commit: None,
             behind_base: false,
             created_ms: 0,
             updated_ms: 0,
             screenshots: Vec::new(),
             base_conflicts: Vec::new(),
-            starts_after: None,
+            starts_after: Vec::new(),
             rebase_status: None,
             rebase_at: None,
             kind: TicketKind::Task,

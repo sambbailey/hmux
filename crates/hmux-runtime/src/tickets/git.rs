@@ -6,7 +6,7 @@
 //! (see [`retry_locked`]) and reports it as `Locked`. Lock files are never
 //! removed here.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -160,6 +160,116 @@ pub fn contains(repo: &Path, branch: &str, commit: &str) -> bool {
     raw(repo, &["merge-base", "--is-ancestor", commit, branch])
         .map(|o| o.status.success())
         .unwrap_or(false)
+}
+
+/// Every local branch and its commit. An Err when git fails, never an empty
+/// map: a branch missing from it counts as deleted.
+pub fn branch_tips(repo: &Path) -> Result<BTreeMap<String, String>> {
+    let out = git(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname:lstrip=2) %(objectname)",
+            "refs/heads",
+        ],
+    )?;
+    Ok(out
+        .lines()
+        .filter_map(|l| l.rsplit_once(' '))
+        .map(|(name, sha)| (name.to_string(), sha.to_string()))
+        .collect())
+}
+
+/// A commit was made on the local branch `branch`, as far as its reflog tells.
+pub fn has_commit_entry(repo: &Path, branch: &str) -> bool {
+    let r = format!("refs/heads/{branch}");
+    git(repo, &["reflog", "show", "--format=%gs", &r, "--"]).is_ok_and(|log| {
+        log.lines()
+            .any(|l| l.starts_with("commit") || l.starts_with("cherry-pick"))
+    })
+}
+
+/// The work of `commit` is in the branch `base`: it is an ancestor, or (a
+/// squash merge) it changed something and merging it would change nothing.
+pub fn is_merged(repo: &Path, base: &str, commit: &str) -> bool {
+    let base = format!("refs/heads/{base}");
+    if contains(repo, &base, commit) {
+        return true;
+    }
+    let tree = |r: &str| git(repo, &["rev-parse", "--verify", &format!("{r}^{{tree}}")]).ok();
+    let Some(fork) = merge_base(repo, &base, commit) else {
+        return false;
+    };
+    let (Some(before), Some(after), Some(now)) = (tree(&fork), tree(commit), tree(&base)) else {
+        return false;
+    };
+    before != after && matches!(merge_tree(repo, &base, commit), Ok(Ok(t)) if t == now)
+}
+
+/// `base` took a merge commit for `branch` on its own line after `since`,
+/// bringing in something newer than `since`: a merge of what `since` already
+/// held is an older merge of the same branch.
+pub fn merged_by_name(repo: &Path, base: &str, branch: &str, since: &str) -> bool {
+    let range = format!("{since}..refs/heads/{base}");
+    let subject = format!("Merge branch '{branch}'");
+    let Ok(log) = git(
+        repo,
+        &[
+            "log",
+            "--first-parent",
+            "--merges",
+            "--format=%P%x09%s",
+            &range,
+            "--",
+        ],
+    ) else {
+        return false;
+    };
+    log.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(_, s)| s.starts_with(&subject))
+        .any(|(parents, _)| {
+            parents
+                .split(' ')
+                .nth(1)
+                .is_some_and(|merged| !contains(repo, since, merged))
+        })
+}
+
+/// The subject of the newest commit of `branch`'s own line that is not a
+/// merge, not in `base` or `after`, and was written no earlier than `since_ms`.
+/// The author date outlives a rebase, so old commits rebased onto the base are
+/// not new work.
+pub fn newest_own_commit(
+    repo: &Path,
+    branch: &str,
+    base: &str,
+    after: Option<&str>,
+    since_ms: u64,
+) -> Result<Option<String>> {
+    let branch = format!("refs/heads/{branch}");
+    let not_base = format!("^refs/heads/{base}");
+    // A commit git no longer has cannot be left out.
+    let not_after = after
+        .filter(|a| rev(repo, a).is_ok())
+        .map(|a| format!("^{a}"));
+    let mut args = vec![
+        "log",
+        "--first-parent",
+        "--no-merges",
+        "--max-count=50",
+        "--format=%at %s",
+        &branch,
+        &not_base,
+    ];
+    args.extend(not_after.as_deref());
+    args.push("--");
+    let log = git(repo, &args)?;
+    Ok(log
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .find(|(at, _)| at.parse::<u64>().is_ok_and(|at| at >= since_ms / 1000))
+        .map(|(_, subject)| subject.to_string()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2172,5 +2282,76 @@ mod tests {
             "not an ancestor"
         );
         assert!(!only_catch_ups_since(d, &tip(), "nope", "main"));
+    }
+
+    fn tip(d: &Path, r: &str) -> String {
+        out(d, &["rev-parse", r])
+    }
+
+    #[test]
+    fn is_merged_sees_a_merge_a_fast_forward_and_a_squash() {
+        for how in [
+            &["merge", "--no-ff"][..],
+            &["merge", "--ff-only"],
+            &["merge", "--squash"],
+        ] {
+            let Some(d) = init() else { return };
+            let d = d.path();
+            with_topic(d, false);
+            let work = tip(d, "topic");
+            assert!(!is_merged(d, "main", &work), "{how:?}: before");
+            let mut args = how.to_vec();
+            args.extend(["-q", "topic"]);
+            run(d, &args);
+            if how[1] == "--squash" {
+                run(d, &["commit", "-q", "-m", "squashed"]);
+                commit_file(d, "c.txt", "c\n", "later work");
+            }
+            assert!(is_merged(d, "main", &work), "{how:?}");
+            assert_eq!(branch_tips(d).unwrap()["topic"], work);
+        }
+    }
+
+    #[test]
+    fn is_merged_is_false_for_open_and_for_empty_commits() {
+        let Some(d) = init() else { return };
+        let d = d.path();
+        with_topic(d, false);
+        commit_file(d, "c.txt", "c\n", "main moves");
+        assert!(!is_merged(d, "main", &tip(d, "topic")));
+        run(d, &["checkout", "-q", "-b", "empty"]);
+        run(d, &["commit", "-q", "--allow-empty", "-m", "nothing"]);
+        run(d, &["checkout", "-q", "main"]);
+        commit_file(d, "e.txt", "e\n", "main moves again");
+        assert!(!is_merged(d, "main", &tip(d, "empty")));
+    }
+
+    #[test]
+    fn is_merged_is_false_for_a_missing_commit() {
+        let Some(d) = init() else { return };
+        assert!(!is_merged(d.path(), "main", &"1".repeat(40)));
+    }
+
+    #[test]
+    fn commit_entry_only_after_a_commit() {
+        let Some(d) = init() else { return };
+        let d = d.path();
+        run(d, &["checkout", "-q", "-b", "fresh"]);
+        assert!(!has_commit_entry(d, "fresh"));
+        commit_file(d, "b.txt", "b\n", "work");
+        assert!(has_commit_entry(d, "fresh"));
+        assert!(!has_commit_entry(d, "nope"));
+    }
+
+    #[test]
+    fn merged_by_name_finds_only_that_branch() {
+        let Some(d) = init() else { return };
+        let d = d.path();
+        let start = tip(d, "main");
+        with_topic(d, false);
+        run(d, &["merge", "-q", "--no-ff", "--no-edit", "topic"]);
+        assert!(merged_by_name(d, "main", "topic", &start));
+        assert!(!merged_by_name(d, "main", "top", &start));
+        assert!(!merged_by_name(d, "main", "topic", &tip(d, "main")));
     }
 }

@@ -21,8 +21,9 @@ use super::screenshots;
 use super::stops::Stop;
 use super::trigger::{next_due, Schedule, Trigger, TriggerInput};
 use super::{
-    is_waiting, plan_stage, CheckRecord, CreatedBy, EventRow, ModelTier, NewTicket, PickedBy,
-    PlanChange, PlanStep, Run, StepStatus, Ticket, TicketKind, TicketState,
+    is_waiting, plan_stage, wait_done, BranchState, CheckRecord, CreatedBy, EventRow, ModelTier,
+    NewTicket, PickedBy, PlanChange, PlanStep, Run, StepStatus, Ticket, TicketKind, TicketState,
+    Wait,
 };
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
@@ -70,6 +71,68 @@ fn model_pick_dto(cfg: &config::BoardConfig, t: &Ticket) -> Option<ModelPickDto>
     })
 }
 
+/// One thing a ticket starts after, ready to show.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitDto {
+    /// `T-5`, `T-18.1` or the branch's name.
+    pub label: String,
+    /// None for a branch.
+    pub ticket_id: Option<u32>,
+    /// Where it stands, in words.
+    pub status: String,
+    pub done: bool,
+    /// Why the owner is needed, if they are.
+    pub problem: Option<String>,
+}
+
+/// What `t` of the board's tickets `all` starts after. `base` names the base
+/// branch in a problem.
+fn waits_of(db: &Db, t: &Ticket, all: &[Ticket], base: &str) -> anyhow::Result<Vec<WaitDto>> {
+    if t.state != TicketState::Backlog {
+        return Ok(Vec::new());
+    }
+    t.starts_after
+        .iter()
+        .map(|w| {
+            let done = wait_done(w, &t.project_id, all);
+            Ok(match w {
+                Wait::Ticket(n) => {
+                    // An archived ticket still has its own label.
+                    let found = db.ticket(&t.project_id, *n)?;
+                    let listed = all.iter().find(|p| p.id == *n);
+                    WaitDto {
+                        label: found.map_or_else(|| format!("T-{n}"), |f| f.label()),
+                        ticket_id: Some(*n),
+                        status: listed
+                            .map_or("Done", |p| super::overview::state_word(p.state))
+                            .to_string(),
+                        done,
+                        problem: None,
+                    }
+                }
+                Wait::Branch(b) => WaitDto {
+                    label: b.name.clone(),
+                    ticket_id: None,
+                    status: match b.state {
+                        BranchState::Merged => "Merged",
+                        BranchState::Gone => "Needs you",
+                        BranchState::Open if !b.own => "No commits yet",
+                        BranchState::Open => "Not merged yet",
+                    }
+                    .to_string(),
+                    done,
+                    problem: b.problem(base),
+                },
+            })
+        })
+        .collect()
+}
+
+fn base_name(cfg: &config::BoardConfig) -> &str {
+    cfg.base_branch.as_deref().unwrap_or("the base branch")
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketDto {
@@ -88,8 +151,10 @@ pub struct TicketDto {
     pub proposed: bool,
     /// Ticket this one starts after (see `Ticket::starts_after`).
     pub starts_after: Option<u32>,
-    /// `starts_after` is set and that ticket is not Done yet.
+    /// Something in `waits_for` is unfinished.
     pub waiting: bool,
+    /// Backlog only: everything it starts after, finished or not.
+    pub waits_for: Vec<WaitDto>,
     pub progress: Option<String>,
     /// The branch lacks the base tip. Quiet: the board catches up on approve.
     pub behind_base: bool,
@@ -361,9 +426,10 @@ fn ticket_dto(
             CreatedBy::Trigger(_) => Some("schedule".to_string()),
         },
         proposed: t.proposed,
-        starts_after: t.starts_after,
+        starts_after: t.starts_after.iter().find_map(Wait::ticket),
         waiting: false,
-        progress: t.progress.clone(),
+        waits_for: Vec::new(),
+        progress: t.progress_line(),
         behind_base: t.behind_base,
         base_conflicts: t.base_conflicts.clone(),
         rebase_status: t.rebase_status.clone(),
@@ -648,7 +714,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         .host()
         .project_dir(project)
         .is_some_and(|d| worktree::in_repo(&d));
-    let (cfg, rows) = eng.with_db(|db| -> Result<_> {
+    let (cfg, rows, mut waits) = eng.with_db(|db| -> Result<_> {
         let cfg = config::load(db, project)?;
         let mut rows = Vec::new();
         let all = db.tickets(project)?;
@@ -656,8 +722,10 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         let edited = db.planner_edited_ids(project)?;
         let namings = db.naming_titles(project)?;
         let mut autos = db.auto_plans(project)?;
+        let mut waits = std::collections::HashMap::new();
         for t in all.iter().cloned() {
             let waiting = is_waiting(&t, &all);
+            waits.insert(t.id, waits_of(db, &t, &all, base_name(&cfg))?);
             let run = db.active_run(project, t.id)?;
             let failing = match &run {
                 Some(r) => last_check_failed(&db.checks(r.id)?),
@@ -709,7 +777,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 diff,
             ));
         }
-        Ok((cfg, rows))
+        Ok((cfg, rows, waits))
     })?;
     let limited = eng.host().limited_until();
     let disk_low = eng.disk_low_now(project);
@@ -740,6 +808,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.review_verdict = last_error.1.clone();
                 dto.active_ms = *active;
                 dto.waiting = *waiting;
+                dto.waits_for = waits.remove(&t.id).unwrap_or_default();
                 dto.review_queue_position = *queue;
                 dto.proof = proof.clone();
                 dto.proof_progress = proof_progress(eng, t);
@@ -811,7 +880,7 @@ pub fn ticket_create(
                 // `ticket_ready` or Start.
                 proposed: draft,
                 screenshots: stored.clone(),
-                starts_after: None,
+                starts_after: Vec::new(),
                 kind,
                 parent_id,
             },
@@ -1074,17 +1143,30 @@ pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<StartO
     }
     let now = eng.host().now_ms();
     eng.with_db(|db| {
+        let all = db.tickets(project)?;
+        let label = |n: u32| {
+            all.iter()
+                .find(|t| t.id == n)
+                .map_or_else(|| format!("T-{n}"), Ticket::label)
+        };
         db.transition(project, id, |t| {
             let mut events = vec![];
             if t.proposed {
                 t.proposed = false;
                 t.updated_ms = now;
             }
-            if let Some(parent) = t.starts_after.take() {
+            let waited: Vec<String> = std::mem::take(&mut t.starts_after)
+                .iter()
+                .map(|w| match w {
+                    Wait::Ticket(n) => label(*n),
+                    Wait::Branch(b) => b.name.clone(),
+                })
+                .collect();
+            if !waited.is_empty() {
                 t.updated_ms = now;
                 events.push((
                     "start_after_cleared".to_string(),
-                    serde_json::json!({"after": parent}),
+                    serde_json::json!({"after": waited}),
                 ));
             }
             Ok(events)
@@ -1888,9 +1970,14 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
     let edited = d.events.iter().any(|e| e.kind == "plan_edit");
     ticket.plan_stage = plan_stage(&d.ticket, edited).to_string();
     ticket.naming = naming_from(&d.ticket, &d.events);
-    if d.ticket.starts_after.is_some() {
-        let all = eng.with_db(|db| db.tickets(project))?;
+    if !d.ticket.starts_after.is_empty() {
+        let (all, waits) = eng.with_db(|db| {
+            let all = db.tickets(project)?;
+            let waits = waits_of(db, &d.ticket, &all, base_name(&cfg))?;
+            Ok::<_, anyhow::Error>((all, waits))
+        })?;
         ticket.waiting = is_waiting(&d.ticket, &all);
+        ticket.waits_for = waits;
     }
     Ok(TicketDetailDto {
         ticket,

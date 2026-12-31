@@ -311,6 +311,8 @@ describe('TicketDrawerComponent', () => {
   it('shows a merge waiting for the main checkout', async () => {
     expect(eventLine(ev(1, 'review_raised', { ticket: 9, label: 'T-2.3' })).label).toBe('Reviewer raised T-2.3');
     expect(eventLine(ev(1, 'review_raised', { ticket: 9 })).label).toBe('Reviewer raised T-9');
+    expect(eventLine(ev(1, 'wait_merged', { branch: 'side' }))).toEqual({ label: 'Branch merged', detail: 'side' });
+    expect(eventLine(ev(1, 'wait_gone', { branch: 'side', reason: 'side was deleted.' }))).toEqual({ label: 'Branch deleted', detail: 'side was deleted.' });
     expect(eventLine(ev(1, 'merge_waiting', { error: 'commit or stash your changes to a.txt' }))).toEqual({
       label: 'Waiting for main checkout', detail: 'commit or stash your changes to a.txt',
     });
@@ -369,31 +371,51 @@ describe('TicketDrawerComponent', () => {
   });
 
   describe('waiting for a parent', () => {
-    const waiting = () => ticket({ state: 'backlog', agentId: null, startsAfter: 3, waiting: true });
+    const entry = (label: string, ticketId: number | null = null, done = false) => ({ label, ticketId, status: '', done, problem: null });
+    const waiting = (waitsFor = [entry('T-3', 3)]) =>
+      ticket({ state: 'backlog', agentId: null, startsAfter: waitsFor.find((w) => w.ticketId)?.ticketId ?? null, waiting: true, waitsFor });
+    const line = (el: Element) => el.querySelector('.waiting .names')?.textContent?.trim();
 
-    it('shows "Starts after T-N" with a link that opens the parent', async () => {
-      const { f, el } = await setup(waiting());
+    it('names one, two and three waits on one line', async () => {
+      for (const [list, words] of [
+        [[entry('T-37', 37)], 'Starts after T-37'],
+        [[entry('T-37', 37), entry('planning-page')], 'Starts after T-37 and planning-page'],
+        [[entry('T-37', 37), entry('T-1.1', 8), entry('side')], 'Starts after T-37, T-1.1 and side'],
+      ] as const) {
+        const { el } = await setup(waiting([...list]));
+        expect(line(el)).toBe(words);
+        expect(el.querySelector('.waiting .names')?.getAttribute('title')).toBe(words);
+        TestBed.resetTestingModule();
+      }
+    });
+
+    it('leaves out what is finished', async () => {
+      const { el } = await setup(waiting([entry('T-37', 37, true), entry('planning-page')]));
+      expect(line(el)).toBe('Starts after planning-page');
+    });
+
+    it('opens a waited-for ticket; a branch is plain text', async () => {
+      const { f, el } = await setup(waiting([entry('T-3', 3), entry('side')]));
       const opened: number[] = [];
       f.componentInstance.openTicket.subscribe((n: number) => opened.push(n));
-      expect(el.querySelector('.waiting')?.textContent).toContain('Starts after T-3');
-      click(el.querySelector('.waiting .link') as HTMLElement);
+      const links = el.querySelectorAll('.waiting .link');
+      expect(links.length).toBe(1);
+      click(links[0] as HTMLElement);
       expect(opened).toEqual([3]);
     });
 
-    it('names a waited-for sub-task T-<epic>.<n>', async () => {
-      const { f, el } = await setup(waiting());
-      const sub = ticket({ id: 3, parentId: 1, subtaskIndex: 1 });
-      TestBed.inject(BoardService).board.set({ isGit: true, columns: [], tickets: [sub], running: 0, maxConcurrent: 1 });
-      f.detectChanges();
-      expect(el.querySelector('.waiting')?.textContent).toContain('Starts after T-1.1');
-    });
-
-    it('Start now starts the ticket and the line disappears', async () => {
-      const { f, el, api } = await setup(waiting());
+    it('a branch alone still offers Start now, and the line disappears', async () => {
+      const { f, el, api } = await setup(waiting([entry('planning-page')]));
+      expect(line(el)).toBe('Starts after planning-page');
       click(btn(el, 'Start now'));
       await flush(f);
       expect(api.ticketStart).toHaveBeenCalledWith('w1', 4);
       expect(el.querySelector('.waiting')).toBeNull();
+    });
+
+    it('still names the one ticket an older server sends', async () => {
+      const { el } = await setup(ticket({ state: 'backlog', agentId: null, startsAfter: 3, waiting: true }));
+      expect(line(el)).toBe('Starts after T-3');
     });
 
     it('has no line for a non-waiting ticket', async () => {

@@ -73,12 +73,12 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}, providers:
 
 describe('BoardComponent', () => {
   beforeEach(() => localStorage.clear());
-  it('a card waiting for a hidden sub-task names it T-<epic>.<n>', async () => {
+  it('a card names a hidden sub-task it waits for by the label the server sends', async () => {
     localStorage.clear();
     const { el } = await setup(board([
       ticket(1, 'in_progress', { kind: 'epic', subtaskIds: [2] }),
       ticket(2, 'in_progress', { parentId: 1, subtaskIndex: 1 }),
-      ticket(3, 'backlog', { startsAfter: 2, waiting: true }),
+      ticket(3, 'backlog', { startsAfter: 2, waiting: true, waitsFor: [{ label: 'T-1.1', ticketId: 2, status: 'In progress', done: false, problem: null }] }),
     ]));
     expect(el.querySelector('hmx-ticket-card[data-id="3"] .line')?.textContent).toBe('After T-1.1');
   });

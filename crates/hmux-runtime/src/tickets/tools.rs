@@ -136,6 +136,14 @@ struct AskClaim {
     slot: Claimed,
 }
 
+/// The agent's new word on where it stands, over any commit subject.
+fn set_progress(t: &mut Ticket, text: &str, now: u64, tip: Option<String>) {
+    t.progress = Some(text.to_string());
+    t.progress_ms = Some(now);
+    t.progress_tip = tip;
+    t.progress_commit = None;
+}
+
 impl TicketEngine {
     /// Deliver the user's answer to a blocked ticket. The agent's open
     /// `ticket_ask` receives it directly; when that call already timed out the
@@ -600,7 +608,7 @@ impl TicketEngine {
                     created_by: CreatedBy::Ticket(id),
                     proposed: approved,
                     screenshots: Vec::new(),
-                    starts_after: after,
+                    starts_after: after.into_iter().map(super::Wait::Ticket).collect(),
                     kind: TicketKind::Task,
                     parent_id: Some(id),
                 },
@@ -753,7 +761,7 @@ impl TicketEngine {
                     created_by: CreatedBy::Reviewer(id),
                     proposed: true,
                     screenshots: Vec::new(),
-                    starts_after: None,
+                    starts_after: Vec::new(),
                     kind: crate::tickets::TicketKind::Task,
                     parent_id,
                 },
@@ -842,9 +850,10 @@ impl TicketEngine {
         }
         let (project, id) = (run.project_id.as_str(), run.ticket_id);
         let now = self.host().now_ms();
+        let tip = self.branch_tip(run);
         self.with_db(|db| {
             db.transition(project, id, |t| {
-                t.progress = Some(text.to_string());
+                set_progress(t, text, now, tip);
                 t.updated_ms = now;
                 Ok(vec![("progress".to_string(), json!({"text": text}))])
             })
@@ -852,6 +861,12 @@ impl TicketEngine {
         .map_err(|e| e.to_string())?;
         self.host().board_changed(project);
         Ok("Noted.".into())
+    }
+
+    /// The commit the run's branch is at. Runs git: not under the database lock.
+    fn branch_tip(&self, run: &Run) -> Option<String> {
+        let repo = self.repo_of(&run.project_id)?;
+        git::rev(&repo, &format!("refs/heads/{}", run.branch)).ok()
     }
 
     fn plan_approved(&self, run: &Run) -> bool {
@@ -866,6 +881,7 @@ impl TicketEngine {
         let n = args.get("n").and_then(Value::as_u64).unwrap_or(0) as u32;
         let note = arg(args, "note").trim().to_string();
         let now = self.host().now_ms();
+        let tip = self.branch_tip(run);
         let progress = self
             .with_db(|db| {
                 let t = db
@@ -887,7 +903,7 @@ impl TicketEngine {
                 }
                 db.set_plan(project, id, &plan)?;
                 db.transition(project, id, |t| {
-                    t.progress = Some(text.clone());
+                    set_progress(t, &text, now, tip);
                     t.updated_ms = now;
                     Ok(vec![(
                         "step_done".to_string(),
@@ -1094,7 +1110,10 @@ impl TicketEngine {
                     created_by: CreatedBy::Ticket(id),
                     proposed,
                     screenshots: Vec::new(),
-                    starts_after: after_this.then_some(id),
+                    starts_after: after_this
+                        .then_some(super::Wait::Ticket(id))
+                        .into_iter()
+                        .collect(),
                     kind: crate::tickets::TicketKind::Task,
                     parent_id: None,
                 },
@@ -1635,7 +1654,9 @@ impl TicketTools for TicketEngine {
                 let seen = lock(&self.inner.plan_seen).get(&key).cloned();
                 let (title, description, acceptance) =
                     (s("title"), s("description"), s("acceptance"));
-                let order = Order::from_edit(args)?;
+                let order = Order::from_edit(args)?
+                    .map(|o| self.look_up(&project, o, Some(id)))
+                    .transpose()?;
                 let edit = plan_ticket_edit(
                     self,
                     &project,
@@ -1680,7 +1701,7 @@ impl TicketTools for TicketEngine {
                     s("title").unwrap_or_default(),
                     s("description").unwrap_or_default(),
                     s("acceptance").unwrap_or_default(),
-                    &Order::from_args(args)?,
+                    &self.look_up(&project, Order::from_args(args)?, None)?,
                 )
                 .map_err(|e| e.to_string())?;
                 let t = self

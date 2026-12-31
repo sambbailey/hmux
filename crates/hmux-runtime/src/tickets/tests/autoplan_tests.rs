@@ -70,7 +70,7 @@ impl Env {
             created_by,
             proposed: false,
             screenshots: Vec::new(),
-            starts_after: None,
+            starts_after: Vec::new(),
             kind: TicketKind::Task,
             parent_id: None,
         };
@@ -258,7 +258,9 @@ fn autoplan_does_not_start_when_quiet_limited_or_held() {
 fn autoplan_waits_for_the_ticket_it_starts_after() {
     let e = env(json!({}));
     let first = e.add(CreatedBy::User, |n| n.proposed = true);
-    let t = e.add(CreatedBy::Chat, |n| n.starts_after = Some(first));
+    let t = e.add(CreatedBy::Chat, |n| {
+        n.starts_after = vec![crate::tickets::Wait::Ticket(first)]
+    });
     assert_eq!(e.planners_opened(), 0);
     e.eng
         .with_db(|db| {
@@ -976,7 +978,7 @@ mod plan_ask {
                         created_by: CreatedBy::Chat,
                         proposed: false,
                         screenshots: Vec::new(),
-                        starts_after: None,
+                        starts_after: Vec::new(),
                         kind: TicketKind::Task,
                         parent_id: None,
                     },
@@ -1306,7 +1308,10 @@ fn planned_with_user_ticket_still_waits_for_its_order_and_parking() {
     let t = e.ticket(2);
     assert_eq!(
         (t.state, t.starts_after),
-        (TicketState::Backlog, Some(first))
+        (
+            TicketState::Backlog,
+            vec![crate::tickets::Wait::Ticket(first)]
+        )
     );
 
     let e = env(json!({"agent_ticket_mode": "hold"}));
@@ -1329,7 +1334,10 @@ fn planned_with_user_on_an_edit_stops_the_planner_and_keeps_the_order() {
     let t = e.ticket(id);
     assert_eq!(
         (t.state, t.starts_after),
-        (TicketState::Backlog, Some(blocker))
+        (
+            TicketState::Backlog,
+            vec![crate::tickets::Wait::Ticket(blocker)]
+        )
     );
     assert_eq!(e.phase(id), Phase::Skipped);
     assert!(says_who(&e, id));

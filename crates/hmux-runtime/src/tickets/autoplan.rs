@@ -1206,7 +1206,7 @@ mod tests {
             created_by,
             proposed: false,
             screenshots: Vec::new(),
-            starts_after: None,
+            starts_after: Vec::new(),
             kind,
             parent_id,
         };

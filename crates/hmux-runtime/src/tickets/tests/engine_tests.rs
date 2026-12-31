@@ -105,7 +105,7 @@ fn nt(title: &str, proposed: bool) -> NewTicket {
         created_by: CreatedBy::User,
         proposed,
         screenshots: Vec::new(),
-        starts_after: None,
+        starts_after: Vec::new(),
         kind: crate::tickets::TicketKind::Task,
         parent_id: None,
     }
@@ -2693,7 +2693,7 @@ fn worktree_root_setting_is_honoured() {
 
 fn waiting(title: &str, parent: u32) -> NewTicket {
     let mut t = nt(title, false);
-    t.starts_after = Some(parent);
+    t.starts_after = vec![crate::tickets::Wait::Ticket(parent)];
     t
 }
 
@@ -2715,6 +2715,27 @@ fn waiting_ticket_is_not_auto_started() {
     e.eng.schedule(P);
     e.eng.idle();
     assert_eq!(state(&e, 2).state, TicketState::Backlog);
+}
+
+#[test]
+fn starts_only_when_both_tickets_are_done() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    let mut both = waiting("child", 1);
+    both.starts_after.push(crate::tickets::Wait::Ticket(2));
+    e.eng.create(P, both).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "one.txt", "1\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 3).state, TicketState::Backlog, "one of two");
+    to_review(&e, 2, "two.txt", "2\n");
+    e.eng.approve(P, 2).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 3).state, TicketState::InProgress);
 }
 
 #[test]
@@ -2848,7 +2869,7 @@ fn manual_start_overrides_and_clears_the_wait() {
     e.eng.idle();
     let d = e.eng.detail(P, 2).unwrap();
     assert_eq!(d.ticket.state, TicketState::InProgress);
-    assert_eq!(d.ticket.starts_after, None);
+    assert_eq!(d.ticket.starts_after, []);
     assert!(d.events.iter().any(|ev| ev.kind == "start_after_cleared"));
 }
 
@@ -3493,7 +3514,7 @@ fn refused_start_on_a_waiting_subtask_changes_nothing() {
     e.eng.create(P, nepic("Big", true)).unwrap();
     e.eng.create(P, nsub("A", 1)).unwrap();
     let mut b = nsub("B", 1);
-    b.starts_after = Some(2);
+    b.starts_after = vec![crate::tickets::Wait::Ticket(2)];
     e.eng.create(P, b).unwrap();
     e.eng.idle();
     let before = state(&e, 3);
@@ -3516,7 +3537,7 @@ fn refused_start_on_a_waiting_subtask_changes_nothing() {
     e.eng.idle();
     assert_eq!(state(&e, 2).state, TicketState::InProgress);
     assert_eq!(state(&e, 3).state, TicketState::Backlog);
-    assert_eq!(state(&e, 3).starts_after, Some(2));
+    assert_eq!(state(&e, 3).starts_after, [crate::tickets::Wait::Ticket(2)]);
 }
 
 #[test]
@@ -6383,6 +6404,19 @@ fn first_prompt(cfg: Value) -> Option<String> {
     e.eng.create(P, nt("x", false)).unwrap();
     e.eng.idle();
     Some(prompts(&e).remove(0))
+}
+
+#[test]
+fn first_prompt_asks_for_progress() {
+    for cfg in [json!({}), json!({"prompt_template": "Do {{label}}."})] {
+        let Some(text) = first_prompt(cfg) else {
+            return;
+        };
+        assert!(
+            text.contains(crate::tickets::prompt::PROGRESS_NOTE),
+            "{text}"
+        );
+    }
 }
 
 #[test]
