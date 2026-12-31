@@ -2454,6 +2454,32 @@ mod tests {
     }
 
     #[test]
+    fn a_fetch_waits_out_a_half_made_worktree() {
+        let Some((t, o)) = with_origin() else { return };
+        let other = clone_of(o.path());
+        commit_file(other.path(), "x.txt", "x\n");
+        g(other.path(), &["push"]);
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("half");
+        g(
+            t.path(),
+            &["worktree", "add", "-q", "--detach", at.to_str().unwrap()],
+        );
+        // What `git worktree add` writes first, for a moment.
+        let head = t.path().join(".git/worktrees/half/HEAD");
+        let whole = fs::read_to_string(&head).unwrap();
+        fs::write(&head, format!("{}\n", "0".repeat(40))).unwrap();
+        let made = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            fs::write(head, whole).unwrap();
+        });
+        let got = fetch(t.path());
+        made.join().unwrap();
+        assert_eq!(got, Ok(()));
+        assert_eq!(st(t.path()).behind, 1);
+    }
+
+    #[test]
     fn fetch_without_remote_is_a_no_op() {
         let Some(t) = repo() else { return };
         fetch(t.path()).unwrap();
