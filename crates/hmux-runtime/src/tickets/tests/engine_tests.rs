@@ -6638,13 +6638,10 @@ fn a_send_back_kills_the_checks() {
     });
     send_in(&e, 2, "c.txt");
     wait_until("second waits", || is(&e, 2, ChecksState::Waiting));
-    let pid: i32 = std::fs::read_to_string(dir.path().join("pids"))
-        .unwrap()
-        .lines()
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
+    // "Running" is said before the check's shell has written its pid.
+    let pids = || std::fs::read_to_string(dir.path().join("pids")).unwrap_or_default();
+    wait_until("first pid", || pids().contains('\n'));
+    let pid: i32 = pids().lines().next().unwrap().parse().unwrap();
     let before = agent_prompts(&e, &agent).len();
     review_sends_back(&e, 1);
     wait_until("second runs", || is(&e, 2, ChecksState::Running));
