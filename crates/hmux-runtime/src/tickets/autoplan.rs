@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config::{self, AgentTicketMode, BoardConfig};
+use super::earlier_answers::earlier_answers;
 use super::engine::{AgentEvent, TicketEngine};
 use super::plan::{auto_approve, check_plan, open_planner};
 use super::plan_check::find_note;
@@ -643,7 +644,14 @@ impl TicketEngine {
         if self.auto_phase(project, id) != Some(Phase::Running) {
             return Ok(());
         }
-        let brief = super::prompt::auto_plan_prompt();
+        let earlier = self.with_db(|db| {
+            let t = db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            let about = format!("{}\n{}\n{}", t.title, t.description, t.acceptance);
+            earlier_answers(db, project, id, &about)
+        })?;
+        let brief = super::prompt::auto_plan_prompt(&earlier);
         let (agent, new) = open_planner(self, project, id, StartPicks::default(), &brief, &[])?;
         if self.auto_phase(project, id) != Some(Phase::Running) {
             self.host().stop_agent(&agent);

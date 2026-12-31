@@ -20,6 +20,8 @@ use super::autoplan::{
     choices_arg, unplanned, Phase, PlanQuestion, ANSWER_EVENT, DECIDED_EVENT, QUESTION_EVENT,
 };
 use super::config;
+use super::db::Db;
+use super::earlier_answers::earlier_answers;
 use super::engine::{AgentEvent, TicketEngine};
 use super::tools::{level_arg, within_limit, NEEDS_DECISION_TEXT};
 use super::{EventRow, Ticket};
@@ -78,7 +80,7 @@ impl TicketEngine {
             let planner = db
                 .plan_agent(project, id)?
                 .ok_or_else(|| anyhow!("the plan has no planner"))?;
-            let text = check_text(&t, &db.events(project, id)?);
+            let text = checker_text(db, &t, project)?;
             Ok::<_, anyhow::Error>((t, planner, text))
         })?;
         let cwd = self
@@ -451,9 +453,29 @@ fn fixes_arg(args: &Value) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
+/// What a plan's checker is sent.
+fn checker_text(db: &Db, t: &Ticket, project: &str) -> Result<String> {
+    let steps: Vec<String> = t
+        .plan
+        .iter()
+        .map(|s| format!("{}\n{}\n{}", s.title, s.change, s.check))
+        .collect();
+    let about = [
+        &t.title,
+        &t.description,
+        &t.acceptance,
+        &t.design,
+        &steps.join("\n"),
+    ]
+    .map(String::as_str)
+    .join("\n");
+    let earlier = earlier_answers(db, project, t.id, &about)?;
+    Ok(check_text(t, &db.events(project, t.id)?, &earlier))
+}
+
 /// The checker's instructions, then everything it judges.
-fn check_text(t: &Ticket, events: &[super::EventRow]) -> String {
-    let mut out = CHECK_PROMPT.replace("{{must_ask}}", &must_ask::must_ask_text());
+fn check_text(t: &Ticket, events: &[EventRow], earlier: &str) -> String {
+    let mut out = CHECK_PROMPT.replace("{{level_scale}}", &must_ask::scale_text());
     out.push_str(&format!(
         "\n# Ticket {}: {}\n\nDescription:\n{}\n\nAcceptance criteria:\n{}\n\n# Design\n\n{}\n\n# Steps\n",
         t.label(),
@@ -489,6 +511,9 @@ fn check_text(t: &Ticket, events: &[super::EventRow]) -> String {
         let p = &p.payload;
         out.push_str(&format!("- {} -> {}\n", s(&p["question"]), s(&p["answer"])));
     }
+    out.push_str(&format!(
+        "\n# The owner's earlier answers on other tickets\n{earlier}\n"
+    ));
     out
 }
 

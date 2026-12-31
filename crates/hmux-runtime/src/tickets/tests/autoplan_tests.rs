@@ -992,6 +992,27 @@ mod plan_ask {
     }
 
     #[test]
+    fn autoplan_planner_is_given_earlier_answers() {
+        let e = env(json!({}));
+        e.eng
+            .with_db(|db| {
+                for (p, said) in [(P, "never quit it"), ("q", "restart nothing")] {
+                    let q = format!("Quit {p}?");
+                    let asked = json!({"question": q, "level": 11, "must_ask_reason": "interrupt"});
+                    db.add_event(p, 77, "plan_question", &asked, 1)?;
+                    let reply = json!({"question": q, "answer": said});
+                    db.add_event(p, 77, "plan_answer", &reply, 2)?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .unwrap();
+        let t = e.chat();
+        let brief = e.prompts(&e.planner(t).unwrap()).remove(0);
+        assert!(brief.contains("never quit it"), "{brief}");
+        assert!(!brief.contains("restart nothing"), "{brief}");
+    }
+
+    #[test]
     fn plan_ask_prompt_says_what_an_auto_planner_needs() {
         use crate::tickets::prompt::AUTO_PLAN_PROMPT;
         for s in [
@@ -1002,6 +1023,8 @@ mod plan_ask {
             "## Decided",
             "Do not use AskUserQuestion",
             "without opening or launching any app",
+            "never the app the owner is running",
+            "{{earlier_answers}}",
             "{{level_scale}}",
         ] {
             assert!(AUTO_PLAN_PROMPT.contains(s), "{s}");

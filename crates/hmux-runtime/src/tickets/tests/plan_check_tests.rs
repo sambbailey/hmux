@@ -644,3 +644,48 @@ fn plan_check_decided_round_survives_a_restart() {
     let told = e.prompts(&planner).pop().unwrap();
     assert!(told.contains("Which layout? -> a single line"), "{told}");
 }
+
+/// An answer on another ticket, in workspace `project`.
+fn answered_elsewhere(e: &Env, project: &str, question: &str, answer: &str) {
+    e.eng
+        .with_db(|db| {
+            let asked = json!({"question": question, "level": 11, "must_ask_reason": "interrupt"});
+            db.add_event(project, 77, "plan_question", &asked, 1)?;
+            let reply = json!({"question": question, "answer": answer});
+            db.add_event(project, 77, "plan_answer", &reply, 2)
+        })
+        .unwrap();
+}
+
+#[test]
+fn plan_check_prompt_carries_earlier_answers() {
+    let e = env(json!({}));
+    answered_elsewhere(&e, P, "Quit your hmux?", "never quit it");
+    answered_elsewhere(&e, "q", "Restart the other?", "restart nothing");
+    answered_elsewhere(&e, P, "Start containers?", "yes");
+    let t = e.chat();
+    e.save_plan(t, &[None]);
+    e.end_turn(t);
+    let text = e.prompts(&e.plan(t).checker.unwrap()).remove(0);
+    assert!(
+        text.contains("# The owner's earlier answers on other tickets"),
+        "{text}"
+    );
+    assert!(text.contains("never quit it"), "{text}");
+    assert!(!text.contains("restart nothing"), "{text}");
+    assert!(!text.contains("Start containers?"), "{text}");
+}
+
+#[test]
+fn plan_check_prompt_prefers_the_safe_way() {
+    for s in [
+        "`fixes`",
+        "never the app the owner is running",
+        "Never recommend interrupting the owner",
+        "An earlier \"yes\"",
+        "What was decided without the owner",
+        "{{level_scale}}",
+    ] {
+        assert!(CHECK_PROMPT.contains(s), "{s}");
+    }
+}

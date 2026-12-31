@@ -49,8 +49,10 @@ pub const MODEL_PICK_RULES: &str = "\
   - Risk counts for more than size. If unsure on a risky area pick stronger, otherwise base.";
 
 /// [`AUTO_PLAN_PROMPT`] with the level scale filled in.
-pub fn auto_plan_prompt() -> String {
-    AUTO_PLAN_PROMPT.replace("{{level_scale}}", &hmux_core::must_ask::scale_text())
+pub fn auto_plan_prompt(earlier: &str) -> String {
+    AUTO_PLAN_PROMPT
+        .replace("{{level_scale}}", &hmux_core::must_ask::scale_text())
+        .replace("{{earlier_answers}}", earlier)
 }
 
 /// Rides in a planned ticket's first prompt, before its steps (adapted from
