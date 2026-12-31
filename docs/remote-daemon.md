@@ -5,7 +5,7 @@
 new remotes are, stop when it is away. The desktop app connects to it as a **Remote**
 and shows its workspaces, tabs and terminals next to your local ones.
 
-With the lid open, the desktop app keeps a Mac awake while its local agents work.
+With the lid open, the desktop app keeps a Mac awake while its local agents or ticket board work.
 Closing the lid still puts it to sleep: for that, run them on a server.
 
 ```

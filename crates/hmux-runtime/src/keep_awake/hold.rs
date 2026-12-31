@@ -1,4 +1,4 @@
-//! Holds off the Mac's idle sleep while local agents work, or always (Settings › General). The decision is
+//! Holds off the Mac's idle sleep while local agents or the ticket board work, or always (Settings › General). The decision is
 //! [`super::wanted`]'s; the screen may still turn off, and closing the lid still
 //! sleeps. macOS drops the hold when this process exits, even a crash.
 //! Started by the process that runs the agents: the app, or its local server.

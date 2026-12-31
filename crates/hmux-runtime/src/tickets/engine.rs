@@ -6,7 +6,7 @@
 //! worker threads (see `effects.rs`) and report back through `apply`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -82,6 +82,8 @@ pub(super) struct Inner {
     pub(super) host: Arc<dyn TicketHost>,
     /// Running worker threads; `idle()` waits for zero.
     pub(super) workers: (Mutex<usize>, Condvar),
+    /// Workers that only wait (see `awake.rs`): they let the computer sleep.
+    pub(super) resting: AtomicUsize,
     /// Restarts over lost work that woke each agent since its last turn end.
     pub(super) lost_wakes: Mutex<HashMap<String, u32>>,
     /// Agents with an open permission prompt → generation of the open.
@@ -126,15 +128,24 @@ pub(super) struct Inner {
     pub(super) submit_wait: Mutex<Option<Duration>>,
 }
 
+/// What the scheduler reads of a project's board (see `queue`).
+pub(super) struct Queue {
+    pub(super) cfg: BoardConfig,
+    pub(super) tickets: Vec<Ticket>,
+    pub(super) plans: HashMap<u32, AutoPlan>,
+    /// When everything was stopped, while this project's older tickets wait.
+    pub(super) held: Option<u64>,
+}
+
 /// How many tickets hold a running slot.
-fn running_tasks(tickets: &[Ticket]) -> usize {
+pub(super) fn running_tasks(tickets: &[Ticket]) -> usize {
     tickets.iter().filter(|t| machine::holds_slot(t)).count()
 }
 
-struct SlotWait {
+pub(super) struct SlotWait {
     /// The `slot_wait` event's id: the order of the queue.
     event: i64,
-    since_ms: u64,
+    pub(super) since_ms: u64,
     input: Input,
 }
 
@@ -245,6 +256,7 @@ impl TicketEngine {
                 db: Mutex::new(db),
                 host,
                 workers: (Mutex::new(0), Condvar::new()),
+                resting: AtomicUsize::new(0),
                 lost_wakes: Mutex::default(),
                 perms: Mutex::new((0, HashMap::new())),
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
@@ -349,7 +361,7 @@ impl TicketEngine {
         })
     }
 
-    fn is_resetting(&self, project: &str, epic: u32) -> bool {
+    pub(super) fn is_resetting(&self, project: &str, epic: u32) -> bool {
         lock(&self.inner.resetting).contains(&(project.to_string(), epic))
     }
 
@@ -1088,16 +1100,8 @@ impl TicketEngine {
         if self.host().quiet() {
             return 0;
         }
-        // After a stop of everything only tickets made since start by themselves.
-        let held = self.host().holds_project(project);
-        let (cfg, tickets, plans) = match self.with_db(|db| {
-            Ok::<_, anyhow::Error>((
-                config::load(db, project)?,
-                db.tickets(project)?,
-                db.auto_plans(project)?,
-            ))
-        }) {
-            Ok(x) => x,
+        let q = match self.queue(project) {
+            Ok(q) => q,
             Err(e) => {
                 eventlog::log(format!("schedule {project} failed: {e:#}"));
                 return 0;
@@ -1106,15 +1110,15 @@ impl TicketEngine {
         if self.held_by_limit() {
             return 0;
         }
-        let mut running = running_tasks(&tickets);
+        let mut running = running_tasks(&q.tickets);
         let mut started = 0;
         // Tickets sent back go first, oldest wait first. They were started
         // before, so `auto_start` does not govern them.
-        for (id, wait) in self.slot_waits(project, &tickets) {
-            if running >= cfg.max_concurrent as usize {
+        for (id, wait) in self.slot_waits(project, &q.tickets) {
+            if running >= q.cfg.max_concurrent as usize {
                 break;
             }
-            if held.is_some_and(|at| wait.since_ms <= at) {
+            if q.held.is_some_and(|at| wait.since_ms <= at) {
                 continue;
             }
             match self.apply(project, id, wait.input) {
@@ -1125,51 +1129,15 @@ impl TicketEngine {
                 Err(e) => eventlog::log(format!("resume {project}/T-{id} failed: {e:#}")),
             }
         }
-        if !cfg.auto_start {
+        if !q.cfg.auto_start {
             return started;
         }
-        let mut open_epics = tickets.iter().filter(|t| super::is_open_epic(t)).count();
-        // In `auto` mode a chat-created ticket parked back when chat tickets
-        // were always held is released too. Other parked tickets (owner
-        // drafts, reviewer follow-ups, `hold`-mode tickets) stay parked.
-        let release_chat = cfg.agent_ticket_mode == AgentTicketMode::Auto;
-        // Except one the owner took out of the queue themselves.
-        let owner_parked = |id: u32| {
-            self.with_db(|db| db.events(project, id))
-                .is_ok_and(|evs| evs.iter().any(|e| e.kind == super::commands::PARKED_EVENT))
-        };
-        for t in tickets.iter().filter(|t| {
-            let parked = t.proposed
-                && !(release_chat && t.created_by == CreatedBy::Chat && !owner_parked(t.id));
-            // A plan the owner has not approved is not the scheduler's to start.
-            let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
-            t.state == TicketState::Backlog
-                && held.is_none_or(|at| t.created_ms > at)
-                && !parked
-                && !unapproved
-                // An agent's ticket needs an approved plan first.
-                && !super::autoplan::unplanned(t, plans.get(&t.id))
-                && !super::is_waiting(t, &tickets)
-        }) {
-            let is_epic = t.kind == TicketKind::Epic;
-            if is_epic {
-                // Epics take no running slot; they need sub-tasks and an epic slot.
-                let has_children = tickets.iter().any(|c| c.parent_id == Some(t.id));
-                if !has_children || open_epics >= cfg.epic_max_concurrent as usize {
-                    continue;
-                }
-            } else {
-                if running >= cfg.max_concurrent as usize {
-                    // Epics further down the board may still start.
-                    continue;
-                }
-                if let Some(pid) = t.parent_id {
-                    let ready = self.with_db(|db| parent_ready(db, project, pid));
-                    if self.is_resetting(project, pid) || !matches!(ready, Ok(true)) {
-                        continue;
-                    }
-                }
+        let mut open_epics = q.tickets.iter().filter(|t| super::is_open_epic(t)).count();
+        for t in q.tickets.iter().filter(|t| self.may_start(&q, t)) {
+            if !self.has_room(&q, t, running, open_epics) {
+                continue;
             }
+            let is_epic = t.kind == TicketKind::Epic;
             match self.apply(project, t.id, Input::Start) {
                 Ok(_) => {
                     if is_epic {
@@ -1183,6 +1151,79 @@ impl TicketEngine {
             }
         }
         started
+    }
+
+    /// What the scheduler reads of a project's board.
+    pub(super) fn queue(&self, project: &str) -> Result<Queue> {
+        // After a stop of everything only tickets made since start by themselves.
+        let held = self.host().holds_project(project);
+        let (cfg, tickets, plans) = self.with_db(|db| {
+            Ok::<_, anyhow::Error>((
+                config::load(db, project)?,
+                db.tickets(project)?,
+                db.auto_plans(project)?,
+            ))
+        })?;
+        Ok(Queue {
+            cfg,
+            tickets,
+            plans,
+            held,
+        })
+    }
+
+    /// Whether this Backlog ticket is the scheduler's to start (room aside):
+    /// not parked, not an unapproved plan, not waiting for another ticket.
+    pub(super) fn may_start(&self, q: &Queue, t: &Ticket) -> bool {
+        let project = t.project_id.as_str();
+        // In `auto` mode a chat-created ticket parked back when chat tickets
+        // were always held is released too. Other parked tickets (owner
+        // drafts, reviewer follow-ups, `hold`-mode tickets) stay parked.
+        let release_chat = q.cfg.agent_ticket_mode == AgentTicketMode::Auto;
+        // Except one the owner took out of the queue themselves.
+        let owner_parked = |id: u32| {
+            self.with_db(|db| db.events(project, id))
+                .is_ok_and(|evs| evs.iter().any(|e| e.kind == super::commands::PARKED_EVENT))
+        };
+        let parked =
+            t.proposed && !(release_chat && t.created_by == CreatedBy::Chat && !owner_parked(t.id));
+        // A plan the owner has not approved is not the scheduler's to start.
+        let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
+        t.state == TicketState::Backlog
+            && q.held.is_none_or(|at| t.created_ms > at)
+            && !parked
+            && !unapproved
+            // An agent's ticket needs an approved plan first.
+            && !super::autoplan::unplanned(t, q.plans.get(&t.id))
+            && !super::is_waiting(t, &q.tickets)
+    }
+
+    /// Whether there is room to start this ticket, with `running` tasks and
+    /// `open_epics` epics under way.
+    pub(super) fn has_room(
+        &self,
+        q: &Queue,
+        t: &Ticket,
+        running: usize,
+        open_epics: usize,
+    ) -> bool {
+        let project = t.project_id.as_str();
+        if t.kind == TicketKind::Epic {
+            // Epics take no running slot; they need sub-tasks and an epic slot.
+            let has_children = q.tickets.iter().any(|c| c.parent_id == Some(t.id));
+            return has_children && open_epics < q.cfg.epic_max_concurrent as usize;
+        }
+        if running >= q.cfg.max_concurrent as usize {
+            // Epics further down the board may still start.
+            return false;
+        }
+        if let Some(pid) = t.parent_id {
+            let ready = self.with_db(|db| parent_ready(db, project, pid));
+            if self.is_resetting(project, pid) || !matches!(ready, Ok(true)) {
+                return false;
+            }
+        }
+        true
     }
 
     /// The tickets waiting for a slot, oldest wait first. A sub-task of an
@@ -1208,7 +1249,7 @@ impl TicketEngine {
     }
 
     /// What a waiting ticket was held back from.
-    fn slot_wait(&self, project: &str, id: u32) -> Result<SlotWait> {
+    pub(super) fn slot_wait(&self, project: &str, id: u32) -> Result<SlotWait> {
         let events = self.with_db(|db| db.events(project, id))?;
         let e = events
             .iter()
