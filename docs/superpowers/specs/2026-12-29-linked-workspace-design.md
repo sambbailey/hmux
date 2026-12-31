@@ -135,6 +135,14 @@ As in the mocks. The rules behind them:
 - Files, the Git view and the branch pill follow the selected tab's machine, and name it when it is devbox. On the board they are the Mac's.
 - The "from devbox" pill is always about bringing work to the Mac, whichever tab is open.
 
+## Stage 3 as built
+
+- **Run at once** is one value per machine, set in two fields on the Mac's settings page.
+- A workspace **linked before** stage 3 copies no settings until "Use this Mac's settings", which first lists what would change.
+- The **base branch** and worktree folder are never copied.
+- A ticket that loses a **Start after** tie in a move waits as a draft; the move asks first.
+- **Holds:** a moving ticket is held on the side it leaves until the other side has it, so it never starts twice. "Keep it here" releases it while the other machine is away.
+
 ## Stages
 
 Each ships by itself.

@@ -1792,8 +1792,25 @@ export class MockHmuxApi implements Api {
   private nextTicket = 1;
   private boardOf(ws: string): TicketDto[] {
     let b = this.boards.get(ws);
-    if (!b) this.boards.set(ws, (b = this.seedBoard()));
+    if (!b) this.boards.set(ws, (b = ws === MOCK_LINK.remoteWorkspaceId ? this.seedRemoteBoard() : this.seedBoard()));
     return b;
+  }
+  /** devbox's side of the linked board: new numbers past the jump, two from before it, and two done. */
+  private seedRemoteBoard(): TicketDto[] {
+    const now = Date.now();
+    const ticket = (id: number, title: string, over: Partial<TicketDto> = {}): TicketDto => ({
+      id, title, description: '', acceptance: '', state: 'backlog', subStatus: null, position: id, blockedKind: null, blockedDetail: null,
+      createdByLabel: null, proposed: false, progress: null, behindBase: false, createdMs: now, updatedMs: now, agentId: null, branch: null,
+      diffStat: null, checksFailing: false, retries: 0, screenshots: [], design: '', plan: [], planApprovedMs: null, planChange: null, planStage: 'talk', ...over,
+    });
+    return [
+      ticket(1000, 'Read big files in parts', { state: 'in_progress', agentId: 'r1a', branch: 'hmux/t-1000' }),
+      ticket(1001, 'Accept day-first dates', { state: 'blocked', agentId: 'r1b', blockedKind: 'question', blockedDetail: 'Which wins when a date could be either?' }),
+      ticket(1002, 'Remember the last folder'),
+      ticket(42, 'Skip blank rows on import', { state: 'review', diffStat: [3, 38, 6] }),
+      ticket(44, 'Faster parse for big files', { state: 'done', updatedMs: now - 60_000 }),
+      ticket(45, 'Name the export after the month', { state: 'done', updatedMs: now - 3_600_000 }),
+    ];
   }
   /** A running ticket and a follow-up that waits for it, so the "after T-N" tag and Start now can be tried. */
   private seedBoard(): TicketDto[] {
@@ -2177,8 +2194,10 @@ export class MockHmuxApi implements Api {
     advisor_enabled: true, advisor_base_model: 'claude-sonnet-5-5', advisor_model: 'claude-opus-5-5', advisor_planner_picks: true,
     advisor_escalate_after_check_failures: 2, advisor_escalate_on_send_back: true, advisor_escalate_on_ask: false,
   };
-  async boardConfigGet(_workspaceId?: string): Promise<BoardConfigDto> {
-    return { effective: { ...this.boardConfig }, overridden: [], mustAskNote: MUST_ASK_NOTE };
+  async boardConfigGet(workspaceId?: string): Promise<BoardConfigDto> {
+    // devbox has no check command yet: Settings › Board warns about it.
+    const own = workspaceId === MOCK_LINK.remoteWorkspaceId ? { check_command: '' } : {};
+    return { effective: { ...this.boardConfig, ...own }, overridden: [], mustAskNote: MUST_ASK_NOTE };
   }
   async boardConfigSet(workspaceId: string | undefined, partial: Record<string, unknown>): Promise<BoardConfigDto> {
     Object.assign(this.boardConfig, partial);
@@ -2630,6 +2649,7 @@ export class MockTransport implements Transport {
       return { answered: true } as T;
     }
     if (method.startsWith('link_')) return this.linkCall(method) as T;
+    if (method === 'ticket_move_out') throw { code: 'refused', message: 'Not in the browser mock.' };
     const answers: Record<string, unknown> = {
       last_actions: [
         { agentId: 'c1', action: 'Edit session.rs' },
@@ -2639,6 +2659,8 @@ export class MockTransport implements Transport {
       open_questions: this.questions,
       // This Mac's part of the router's merged state: the page's own comes from MockHmuxApi.
       get_state: { workspaces: [] },
+      ticket_moves: [],
+      board_numbers: 1000,
     };
     if (!(method in answers)) throw { code: 'not_found', message: `no such method: ${method}` };
     return answers[method] as T;
