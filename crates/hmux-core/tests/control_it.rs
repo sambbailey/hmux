@@ -14,6 +14,10 @@ const S: &str = "hmx-wctl-a1";
 /// loaded machine is many times slower, so nothing here measures speed.
 const HANG: Duration = Duration::from_secs(120);
 
+/// The most spins or slow lines the program may print after a flood before its
+/// history shows. Counted by the program, so a slow machine does not matter.
+const HELD: u32 = 1_000;
+
 struct Guard {
     tmux: Tmux,
     socket: String,
@@ -85,6 +89,11 @@ impl Guard {
             buf,
             exited,
         }
+    }
+
+    /// What tmux itself shows, for failure messages.
+    fn screen(&self) -> String {
+        self.raw(&["capture-pane", "-p", "-t", S])
     }
 
     /// Let the program's `read` go on.
@@ -162,6 +171,16 @@ impl View {
             .lines()
             .filter_map(|l| l.strip_prefix('n')?.split(' ').next()?.parse().ok())
             .collect()
+    }
+
+    /// The count in the first "spin N" held.
+    fn first_spin(&self) -> Option<u32> {
+        let t = self.text();
+        let (_, rest) = t.split_once("spin ")?;
+        rest.split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
     }
 }
 
@@ -374,16 +393,21 @@ fn a_teammate_opened_during_a_flood_does_not_freeze_the_tab() {
 #[test]
 fn a_spinner_after_a_flood_does_not_hold_back_the_history() {
     let g = Guard::new(&format!(
-        "{COUNT} read x; count 1 200000; while :; do for c in a b c d; do printf \"\\rspin $c\"; sleep 0.04; done; done"
+        "{COUNT} read x; count 1 200000; i=1; while :; do printf \"\\rspin $i\"; i=$((i+1)); sleep 0.04; done"
     ));
     let v = g.view(80, 24);
     std::thread::sleep(Duration::from_millis(300));
     g.go();
     assert!(
-        until(|| v.numbers().last() == Some(&200_000)),
-        "last number {:?}",
-        v.numbers().last()
+        until(|| v.numbers().last() == Some(&200_000) && v.first_spin().is_some()),
+        "last number {:?}, first spin {:?}\ntmux's screen:\n{}",
+        v.numbers().last(),
+        v.first_spin(),
+        g.screen()
     );
+    // The first spin held is how far the spinner had got when the history came.
+    let spin = v.first_spin().unwrap();
+    assert!(spin <= HELD, "history held back until spin {spin}");
 }
 
 #[test]
@@ -400,12 +424,18 @@ fn slow_lines_after_a_flood_do_not_hold_back_the_history() {
     };
     assert!(
         until(live),
-        "last {:?}, gaps {:?}",
+        "last {:?}, gaps {:?}\ntmux's screen:\n{}",
         v.numbers().last(),
         v.numbers()
             .windows(2)
             .filter(|w| w[1] != w[0] + 1)
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>(),
+        g.screen()
+    );
+    let last = *v.numbers().last().unwrap();
+    assert!(
+        last <= 200_000 + HELD,
+        "history held back until line {last}"
     );
 }
 
