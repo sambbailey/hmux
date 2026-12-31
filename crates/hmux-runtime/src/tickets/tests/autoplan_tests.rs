@@ -317,6 +317,98 @@ fn autoplan_hold_reviewer_and_parked_tickets_wait_for_approve() {
     }
 }
 
+fn unattended() -> Value {
+    json!({"unattended": true, "check_command": "true"})
+}
+
+/// A reviewer's ticket whose planner has finished its plan.
+fn reviewer_planned(e: &Env) -> u32 {
+    let t = e.add(CreatedBy::Reviewer(9), |n| n.proposed = true);
+    e.save_plan(t, &[None]);
+    e.end_turn(t);
+    t
+}
+
+#[test]
+fn autoplan_reviewer_ticket_approves_itself_when_unattended() {
+    let e = env(unattended());
+    let t = reviewer_planned(&e);
+    assert_eq!(e.phase(t), Phase::Checking);
+    e.pass_check(t);
+    assert_eq!(e.ticket(t).state, TicketState::InProgress);
+
+    let mut cfg = unattended();
+    cfg["max_concurrent"] = json!(1);
+    let e = env(cfg);
+    let first = e.add(CreatedBy::User, |_| {});
+    let t = reviewer_planned(&e);
+    e.pass_check(t);
+    let waiting = e.ticket(t);
+    assert!(waiting.plan_approved_ms.is_some());
+    assert_eq!(waiting.state, TicketState::Backlog);
+    e.eng.delete(P, first).unwrap();
+    e.eng.idle();
+    assert_eq!(e.ticket(t).state, TicketState::InProgress);
+}
+
+#[test]
+fn autoplan_held_and_dequeued_reviewer_tickets_wait_when_unattended() {
+    for (hold, park) in [(true, false), (false, true)] {
+        let mut cfg = unattended();
+        if hold {
+            cfg["agent_ticket_mode"] = json!("hold");
+        }
+        let e = env(cfg);
+        let t = e.add(CreatedBy::Reviewer(9), |n| n.proposed = true);
+        if park {
+            log(&e, t, "parked", json!({}));
+        }
+        e.save_plan(t, &[None]);
+        e.end_turn(t);
+        e.eng.after(P);
+        e.eng.idle();
+        assert_eq!(e.phase(t), Phase::Ready, "{hold} {park}");
+        assert_eq!(e.ticket(t).plan_approved_ms, None);
+    }
+}
+
+#[test]
+fn autoplan_waiting_reviewer_plan_is_checked_once_unattended_is_on() {
+    for restart in [false, true] {
+        let e = env(json!({"check_command": "true"}));
+        let t = reviewer_planned(&e);
+        assert_eq!(e.phase(t), Phase::Ready);
+        if restart {
+            e.eng
+                .with_db(|db| config::save_override(db, None, &json!({"unattended": true})))
+                .unwrap();
+            e.eng.reconcile_all();
+        } else {
+            commands::board_config_set(&e.eng, None, &json!({"unattended": true})).unwrap();
+        }
+        e.eng.idle();
+        assert_eq!(e.phase(t), Phase::Checking, "{restart}");
+    }
+    // A plan the check failed on twice stays with the owner.
+    let e = env(json!({"check_command": "true"}));
+    let t = reviewer_planned(&e);
+    let mut a = e.plan(t);
+    a.check_failures = 2;
+    e.eng.with_db(|db| db.set_auto_plan(P, t, &a)).unwrap();
+    commands::board_config_set(&e.eng, None, &json!({"unattended": true})).unwrap();
+    e.eng.idle();
+    assert_eq!(e.phase(t), Phase::Ready);
+}
+
+#[test]
+fn autoplan_reviewer_ticket_waits_without_a_check_command() {
+    let e = env(json!({"unattended": true}));
+    let t = reviewer_planned(&e);
+    e.eng.after(P);
+    e.eng.idle();
+    assert_eq!(e.phase(t), Phase::Ready);
+}
+
 #[test]
 fn autoplan_retries_once_then_alerts() {
     let e = env(json!({}));

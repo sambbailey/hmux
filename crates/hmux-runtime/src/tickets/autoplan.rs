@@ -6,7 +6,7 @@ use hmux_core::must_ask::LEVEL_SCALE;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::config::{self, AgentTicketMode};
+use super::config::{self, AgentTicketMode, BoardConfig};
 use super::engine::{AgentEvent, TicketEngine};
 use super::plan::{auto_approve, check_plan, open_planner};
 use super::plan_check::find_note;
@@ -295,6 +295,24 @@ pub(super) fn ready_why(
     Some(why.to_string())
 }
 
+/// A finished plan goes to the check, not to the owner. `cfg` is the settings
+/// in force; a reviewer's ticket only qualifies when unattended.
+fn approves_itself(t: &Ticket, cfg: &BoardConfig, parked: bool) -> bool {
+    cfg.agent_ticket_mode == AgentTicketMode::Auto
+        && !parked
+        && match t.created_by {
+            CreatedBy::Chat | CreatedBy::Ticket(_) => true,
+            CreatedBy::Reviewer(_) => cfg.unattended,
+            _ => false,
+        }
+}
+
+fn parked(events: &[EventRow]) -> bool {
+    events
+        .iter()
+        .any(|e| e.kind == super::commands::PARKED_EVENT)
+}
+
 impl TicketEngine {
     /// Why a chat may not say the owner planned this ticket with it, if so.
     /// `description` is the one the ticket will have. `Ok(false)`: the ticket
@@ -402,6 +420,7 @@ impl TicketEngine {
         if let Ok(Some(t)) = unchecked {
             self.start_plan_check(project, t.id);
         }
+        self.check_waiting_reviewer_plan(project, held);
         let next = self.with_db(|db| {
             let tickets = db.tickets(project)?;
             let mut plans = db.auto_plans(project)?;
@@ -433,6 +452,46 @@ impl TicketEngine {
         });
         match next {
             Ok(Some(id)) => self.planner_worker(project, id, CARRY_ON.to_string()),
+            Ok(None) => {}
+            Err(e) => eventlog::log(format!("auto plan {project} failed: {e:#}")),
+        }
+    }
+
+    /// A reviewer's plan already waiting for the owner when unattended came
+    /// into force goes to the check: one at a time, like planners.
+    fn check_waiting_reviewer_plan(&self, project: &str, held: Option<u64>) {
+        let found = self.with_db(|db| {
+            let cfg = config::in_force(db, project)?;
+            if !cfg.unattended {
+                return Ok(None);
+            }
+            let tickets = db.tickets(project)?;
+            let plans = db.auto_plans(project)?;
+            let busy = tickets.iter().any(|t| {
+                let a = plans.get(&t.id);
+                unplanned(t, a) && a.is_some_and(|a| at_work(a.phase))
+            });
+            if busy {
+                return Ok(None);
+            }
+            for t in &tickets {
+                let a = plans.get(&t.id);
+                let waits = unplanned(t, a)
+                    && matches!(t.created_by, CreatedBy::Reviewer(_))
+                    && held.is_none_or(|at| t.created_ms > at)
+                    && a.is_some_and(|a| a.phase == Phase::Ready && a.check_failures <= 1);
+                if !waits {
+                    continue;
+                }
+                let events = db.events(project, t.id)?;
+                if unanswered(&events).is_empty() && approves_itself(t, &cfg, parked(&events)) {
+                    return Ok::<_, anyhow::Error>(Some(t.id));
+                }
+            }
+            Ok(None)
+        });
+        match found {
+            Ok(Some(id)) => self.start_plan_check(project, id),
             Ok(None) => {}
             Err(e) => eventlog::log(format!("auto plan {project} failed: {e:#}")),
         }
@@ -703,11 +762,8 @@ impl TicketEngine {
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             let kids = db.children(project, id)?;
-            let parked = db
-                .events(project, id)?
-                .iter()
-                .any(|e| e.kind == super::commands::PARKED_EVENT);
-            Ok::<_, anyhow::Error>((t, kids, config::load(db, project)?, parked))
+            let parked = parked(&db.events(project, id)?);
+            Ok::<_, anyhow::Error>((t, kids, config::in_force(db, project)?, parked))
         });
         let (t, kids, cfg, parked) = match looked {
             Ok(x) => x,
@@ -716,10 +772,7 @@ impl TicketEngine {
         if let Err(e) = check_plan(&t, &kids) {
             return self.planner_failed(project, id, &format!("{e:#}"));
         }
-        let approves_itself = matches!(t.created_by, CreatedBy::Chat | CreatedBy::Ticket(_))
-            && cfg.agent_ticket_mode == AgentTicketMode::Auto
-            && !parked;
-        if approves_itself {
+        if approves_itself(&t, &cfg, parked) {
             self.start_plan_check(project, id);
             return;
         }
