@@ -1610,6 +1610,34 @@ impl Db {
         Ok(out)
     }
 
+    /// Every question and answer of a project's tickets, by ticket, oldest
+    /// first.
+    pub fn question_events(&self, project: &str) -> Result<Vec<EventRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, ticket_id, run_id, ms, kind, payload_json FROM ticket_events \
+             WHERE project_id = ?1 AND kind IN ('plan_question', 'plan_answer', 'ask', 'answer') \
+             ORDER BY ticket_id, id",
+        )?;
+        let rows = stmt.query_map(params![project], |r| {
+            let payload: String = r.get(5)?;
+            Ok(EventRow {
+                id: r.get(0)?,
+                ticket_id: r.get(1)?,
+                run_id: r.get(2)?,
+                ms: r.get(3)?,
+                kind: r.get(4)?,
+                payload: serde_json::from_str(&payload).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        5,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn events(&self, project: &str, id: u32) -> Result<Vec<EventRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, ticket_id, run_id, ms, kind, payload_json FROM ticket_events \

@@ -9,6 +9,7 @@ pub mod commands;
 pub mod config;
 pub mod confirm;
 pub mod db;
+mod earlier_answers;
 pub mod effects;
 pub mod engine;
 pub mod git;
