@@ -22,7 +22,7 @@ use hmux_core::settings::Settings;
 use hmux_core::status::{on_viewed, Status};
 use hmux_core::store::{
     validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, RunOn, ServerTab, Store,
-    WorkspaceLink, MAX_WORKSPACE_NAME,
+    TermLink, WorkspaceLink, MAX_WORKSPACE_NAME,
 };
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use hmux_core::usage::{self, Usage};
@@ -236,7 +236,7 @@ impl CoreState {
     /// The `claude` flags of terminal Claude tab `id`'s next launch, before
     /// `args` (the user's flags): `--mcp-config` naming hmux's board tools
     /// server, with a fresh token, and the flag that lets `suggest_rule` and
-    /// the `sim_*` tools, where offered, run without a permission prompt. Just `args`
+    /// the `sim_*` and `term_*` tools, where offered, run without a permission prompt. Just `args`
     /// when the sidecar is unknown or the config cannot be written.
     pub fn with_board_mcp(&self, id: &AgentId, args: &str) -> String {
         let Some(hook) = lock(&self.board_hook).clone() else {
@@ -252,11 +252,15 @@ impl CoreState {
         if sims {
             features.push("sims");
         }
+        let terms = self.settings().agent_terminals;
+        if terms {
+            features.push("terms");
+        }
         let features = features.join(",");
         match crate::tab_mcp::write_config(&dir, &hook, &self.paths.socket, &id.0, &features) {
             Ok(path) => {
                 let mut flags = crate::tab_mcp::launch_flag(&path);
-                if let Some(allow) = crate::tab_mcp::allow_flag(rules, sims) {
+                if let Some(allow) = crate::tab_mcp::allow_flag(rules, sims, terms) {
                     flags = crate::tab_mcp::with_flag(&flags, &allow);
                 }
                 crate::tab_mcp::with_flag(&flags, args)
@@ -1133,6 +1137,7 @@ pub struct AppState {
     pub machine: crate::machine::Sampler,
     pub sims: crate::simulators::Simulators,
     pub sim_control: crate::sim_control::SimControl,
+    pub term_control: crate::term_control::TermControl,
 }
 
 impl Deref for AppState {
@@ -1155,6 +1160,7 @@ impl AppState {
             machine: Default::default(),
             sims: Default::default(),
             sim_control: Default::default(),
+            term_control: Default::default(),
         }
     }
 
@@ -1549,6 +1555,9 @@ impl AppState {
             return self.set_status_direct(agent_id, Status::Idle, "restart", sink);
         }
         self.detach(agent_id);
+        self.term_control.restarted(agent_id);
+        // Again at the end, whatever that is, with the store unlocked.
+        let _again = Again(|| self.term_control.restarted(agent_id));
         let id = AgentId(agent_id.to_string());
         let mut store = lock(&self.store);
         self.may_start()?;
@@ -1897,8 +1906,9 @@ impl AppState {
     }
 
     /// [`AppState::spawn_agent_kind`] with an optional start directory
-    /// (default: the workspace folder) and the name of the agent that
-    /// created the tab (`hmux term new`).
+    /// (default: the workspace folder) and the agent that opens the tab for
+    /// itself (`hmux term new`, `term_open`), by id and name: a terminal is
+    /// linked to it.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_agent_full(
         &self,
@@ -1907,7 +1917,7 @@ impl AppState {
         kind: AgentKind,
         command: Option<Vec<String>>,
         cwd: Option<PathBuf>,
-        created_by: Option<String>,
+        opened_by: Option<(AgentId, String)>,
         extra_env: Vec<(String, String)>,
     ) -> anyhow::Result<AgentId> {
         if kind == AgentKind::Acp {
@@ -1935,7 +1945,11 @@ impl AppState {
         let cwd = cwd.unwrap_or(ws_path);
         let id = store.add_agent(ws, name, kind)?;
         store.agent_mut(&id).expect("just added").model_choice = choice;
-        store.agent_mut(&id).expect("just added").created_by = created_by;
+        if let Some((by, by_name)) = opened_by {
+            let a = store.agent_mut(&id).expect("just added");
+            a.created_by = Some(by_name);
+            a.link = (kind == AgentKind::Shell).then(|| TermLink::new(by, true));
+        }
         let session = store.agent(&id).expect("just added").session.clone();
         // A Claude tab on the default command gets hmux's board tools.
         let command = command.unwrap_or_else(|| match kind {
@@ -1973,6 +1987,15 @@ impl AppState {
             spec.command
         ));
         Ok(id)
+    }
+}
+
+/// Runs its function when it goes.
+struct Again<F: Fn()>(F);
+
+impl<F: Fn()> Drop for Again<F> {
+    fn drop(&mut self) {
+        (self.0)()
     }
 }
 
@@ -2507,6 +2530,7 @@ mod tests {
             // No sidecar known: the user's flags only.
             assert_eq!(core.with_board_mcp(&a, "--model opus"), "--model opus");
             *lock(&core.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
+            lock(&core.settings).agent_terminals = false;
             let args = core.with_board_mcp(&a, "--model opus");
             let file =
                 crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));
@@ -2541,6 +2565,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (core, a, _) = core(&dir);
             *lock(&core.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
+            lock(&core.settings).agent_terminals = false;
             let file =
                 crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));
             let plain = format!("--mcp-config '{}' --model opus", file.display());
@@ -2572,6 +2597,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (core, a, _) = core(&dir);
             *lock(&core.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
+            lock(&core.settings).agent_terminals = false;
             assert!(core.sim_probe.set(Box::new(|| true)).is_ok());
             let file =
                 crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));
@@ -2601,6 +2627,23 @@ mod tests {
                 &format!("mcp__hmux__suggest_rule,{sims}"),
                 "board,rules,sims",
             );
+        }
+
+        #[test]
+        fn terminal_claude_launch_allows_the_terminal_tools() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, a, _) = core(&dir);
+            *lock(&core.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
+            let args = core.with_board_mcp(&a, "--model opus");
+            let allowed = " --allowedTools=mcp__hmux__term_open,mcp__hmux__term_look,\
+                           mcp__hmux__term_type,mcp__hmux__term_press,mcp__hmux__term_wait --model opus";
+            assert!(args.ends_with(allowed), "{args}");
+            let file =
+                crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let features = &v["mcpServers"]["hmux"]["env"]["HMUX_MCP_FEATURES"];
+            assert_eq!(features, "board,terms");
         }
 
         #[test]

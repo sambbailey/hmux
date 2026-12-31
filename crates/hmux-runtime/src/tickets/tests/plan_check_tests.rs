@@ -1,5 +1,6 @@
 //! The second agent that checks a plan before it approves itself.
 
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use serde_json::{json, Value};
@@ -475,4 +476,231 @@ fn plan_check_stops_quietly_once_the_plan_is_approved() {
     e.event(&checker, AgentEvent::TurnEnded);
     assert!(archived(&e, &checker));
     assert_eq!((checkers(&e), e.planning_alerts().len()), (1, 0));
+}
+
+fn unattended() -> Value {
+    json!({"unattended": true, "check_command": "true"})
+}
+
+/// A find that is not on the must-ask list.
+fn small(level: u32) -> Value {
+    json!([{"question": "Which layout?", "why": "w", "level": level,
+            "decision": "a single line", "effects": "nothing"}])
+}
+
+fn fix() -> Value {
+    json!([{"problem": "The check quits hmux.", "change": "Use a separate build."}])
+}
+
+fn kinds(e: &Env, t: u32, kind: &str) -> Vec<Value> {
+    e.eng
+        .with_db(|db| db.events(P, t))
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.kind == kind)
+        .map(|x| x.payload)
+        .collect()
+}
+
+/// The planner revises and ends its turn: the next check's agent.
+fn revised(e: &Env, t: u32) -> String {
+    assert_eq!(e.phase(t), Phase::Running);
+    e.end_turn(t);
+    e.plan(t).checker.expect("no checker")
+}
+
+#[test]
+fn plan_check_unattended_decides_within_the_level() {
+    let (e, t, checker) = checking(unattended());
+    let planner = e.planner(t).unwrap();
+    done(&e, &checker, small(8)).unwrap();
+    assert_eq!(e.planning_alerts().len(), 0);
+    assert_eq!(e.plan(t).question, None);
+    assert_eq!(kinds(&e, t, "plan_decided").len(), 1);
+    assert_eq!(kinds(&e, t, "plan_question").len(), 0);
+    let told = e.prompts(&planner).pop().unwrap();
+    assert!(told.contains("Which layout? -> a single line"), "{told}");
+    let second = revised(&e, t);
+    let text = e.prompts(&second).remove(0);
+    assert!(
+        text.contains("# What was decided without the owner"),
+        "{text}"
+    );
+    done(&e, &second, json!([])).unwrap();
+    assert!(e.ticket(t).plan_approved_ms.is_some());
+}
+
+#[test]
+fn plan_check_attended_still_asks() {
+    for cfg in [json!({}), json!({"unattended": true})] {
+        let (e, t, checker) = checking(cfg);
+        done(&e, &checker, small(3)).unwrap();
+        assert_eq!(e.phase(t), Phase::Asking);
+        assert_eq!(e.planning_alerts().len(), 1);
+        let q = kinds(&e, t, "plan_question").remove(0);
+        assert_eq!(
+            (&q["level"], &q["decision"], &q["from"]),
+            (&json!(3), &json!("a single line"), &json!("check"))
+        );
+    }
+}
+
+#[test]
+fn plan_check_must_ask_and_above_the_level_still_ask() {
+    let mut reasoned = small(5);
+    reasoned[0]["must_ask_reason"] = json!("interrupt");
+    let mut eleven = small(11);
+    eleven[0]["must_ask_reason"] = json!("interrupt");
+    let mut none = small(5);
+    none[0].as_object_mut().unwrap().remove("level");
+    for find in [eleven, reasoned, small(10), none] {
+        let (e, t, checker) = checking(unattended());
+        done(&e, &checker, find.clone()).unwrap();
+        assert_eq!(e.phase(t), Phase::Asking, "{find}");
+        assert_eq!(e.planning_alerts().len(), 1, "{find}");
+    }
+    let (e, t, checker) = checking(unattended());
+    assert!(done(&e, &checker, small(11)).is_err(), "11 needs a reason");
+    assert_eq!(e.phase(t), Phase::Checking);
+}
+
+#[test]
+fn plan_check_mixed_finds_ask_only_the_owners() {
+    let (e, t, checker) = checking(unattended());
+    let mixed = json!([small(5)[0], find()[0]]);
+    done(&e, &checker, mixed).unwrap();
+    assert_eq!(e.phase(t), Phase::Asking);
+    assert_eq!(card(&e, t).as_array().unwrap().len(), 1);
+    assert_eq!(kinds(&e, t, "plan_decided").len(), 1);
+    assert!(e.host.calls().iter().any(|c| matches!(c,
+        HostCall::Note { text, .. } if text.contains("Which layout? -> a single line"))));
+}
+
+#[test]
+fn plan_check_decidable_find_needs_a_decision() {
+    let (e, t, checker) = checking(unattended());
+    let mut bare = small(5);
+    bare[0]["decision"] = json!(" ");
+    assert!(done(&e, &checker, bare).is_err());
+    assert_eq!((e.phase(t), e.plan(t).checks), (Phase::Checking, 0));
+    assert_eq!(kinds(&e, t, "plan_decided").len(), 0);
+}
+
+#[test]
+fn plan_check_fix_is_applied_without_asking() {
+    for cfg in [json!({}), unattended()] {
+        let (e, t, checker) = checking(cfg);
+        let planner = e.planner(t).unwrap();
+        e.eng
+            .plan_check_call(
+                &checker,
+                "plan_check_done",
+                &json!({"missed": [], "fixes": fix()}),
+            )
+            .unwrap();
+        e.eng.idle();
+        assert_eq!(e.planning_alerts().len(), 0);
+        assert_eq!(kinds(&e, t, "plan_decided")[0]["fix"], true);
+        let told = e.prompts(&planner).pop().unwrap();
+        assert!(told.contains("Use a separate build."), "{told}");
+        let second = revised(&e, t);
+        assert!(e.prompts(&second)[0].contains("(correction;"));
+    }
+}
+
+#[test]
+fn plan_check_cycle_always_ends() {
+    for must_ask_last in [false, true] {
+        let (e, t, mut checker) = checking(unattended());
+        for _ in 0..3 {
+            done(&e, &checker, small(5)).unwrap();
+            checker = revised(&e, t);
+        }
+        let last = if must_ask_last { find() } else { small(5) };
+        done(&e, &checker, last).unwrap();
+        if must_ask_last {
+            assert_eq!(e.phase(t), Phase::Asking);
+            continue;
+        }
+        assert!(e.ticket(t).plan_approved_ms.is_some());
+        let design = e.ticket(t).design;
+        assert!(
+            design.contains("## Settled by the last check\n\n- Which layout?: a single line"),
+            "{design}"
+        );
+        assert_eq!(e.planning_alerts().len(), 0);
+    }
+}
+
+#[test]
+fn plan_check_decided_round_survives_a_restart() {
+    let (e, t, checker) = checking(unattended());
+    let planner = e.planner(t).unwrap();
+    *e.host.quiet.lock().unwrap() = true;
+    done(&e, &checker, small(5)).unwrap();
+    assert_eq!(e.phase(t), Phase::Queued);
+    *e.host.quiet.lock().unwrap() = false;
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let told = e.prompts(&planner).pop().unwrap();
+    assert!(told.contains("Which layout? -> a single line"), "{told}");
+}
+
+/// An answer on another ticket, in workspace `project`.
+fn answered_elsewhere(e: &Env, project: &str, question: &str, answer: &str) {
+    e.eng
+        .with_db(|db| {
+            let asked = json!({"question": question, "level": 11, "must_ask_reason": "interrupt"});
+            db.add_event(project, 77, "plan_question", &asked, 1)?;
+            let reply = json!({"question": question, "answer": answer});
+            db.add_event(project, 77, "plan_answer", &reply, 2)
+        })
+        .unwrap();
+}
+
+#[test]
+fn plan_check_prompt_carries_earlier_answers() {
+    let e = env(json!({}));
+    answered_elsewhere(&e, P, "Quit your hmux?", "never quit it");
+    answered_elsewhere(&e, "q", "Restart the other?", "restart nothing");
+    answered_elsewhere(&e, P, "Start containers?", "yes");
+    let t = e.chat();
+    e.save_plan(t, &[None]);
+    e.end_turn(t);
+    let text = e.prompts(&e.plan(t).checker.unwrap()).remove(0);
+    assert!(
+        text.contains("# The owner's earlier answers on other tickets"),
+        "{text}"
+    );
+    assert!(text.contains("never quit it"), "{text}");
+    assert!(!text.contains("restart nothing"), "{text}");
+    assert!(!text.contains("Start containers?"), "{text}");
+}
+
+#[test]
+fn plan_check_prompt_prefers_the_safe_way() {
+    for s in [
+        "`fixes`",
+        "never the app the owner is running",
+        "Never recommend interrupting the owner",
+        "An earlier \"yes\"",
+        "What was decided without the owner",
+        "{{level_scale}}",
+    ] {
+        assert!(CHECK_PROMPT.contains(s), "{s}");
+    }
+}
+
+/// Writes what `run_checker` would send for one ticket of a copied database,
+/// to try the prompt on a real checker (docs/qa/unattended-board.md).
+#[test]
+#[ignore]
+fn plan_check_trial_text() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+    let db = Db::open(Path::new(&var("HMUX_TRIAL_DB"))).unwrap();
+    let project = var("HMUX_TRIAL_PROJECT");
+    let id: u32 = var("HMUX_TRIAL_TICKET").parse().unwrap();
+    let t = db.ticket(&project, id).unwrap().expect("no such ticket");
+    let text = checker_text(&db, &t, &project).unwrap();
+    std::fs::write(var("HMUX_TRIAL_OUT"), text).unwrap();
 }

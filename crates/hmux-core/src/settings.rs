@@ -252,6 +252,10 @@ pub struct Settings {
     /// Claude may open them too (its `sim_open` tool). Needs `show_simulators`.
     #[serde(skip_serializing_if = "is_true")]
     pub agent_simulators: bool,
+    /// Agents may use the terminals the owner links to them, and have the
+    /// `term_*` tools.
+    #[serde(skip_serializing_if = "is_true")]
+    pub agent_terminals: bool,
     /// The agents offered for new tabs, from [`AGENT_IDS`]; `None` = never
     /// chosen (filled at the first start with the ones found on this Mac).
     /// Changed only through `CoreState::set_agent_added` and `fill_agents`.
@@ -319,6 +323,7 @@ impl Default for Settings {
             theme_light: DEFAULT_THEME_LIGHT.into(),
             show_simulators: true,
             agent_simulators: true,
+            agent_terminals: true,
             agents: None,
         }
     }
@@ -1197,11 +1202,27 @@ mod tests {
             theme_light: "latte".into(),
             show_simulators: false,
             agent_simulators: false,
+            agent_terminals: false,
             agents: Some(vec!["claude".into()]),
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert!(!dir.path().join("sub").join("settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn agents_use_linked_terminals_unless_switched_off() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.agent_terminals);
+        let on = serde_json::to_value(&s).unwrap();
+        assert!(on.get("agentTerminals").is_none(), "{on}");
+        let off = Settings {
+            agent_terminals: false,
+            ..s
+        };
+        let v = serde_json::to_value(&off).unwrap();
+        assert_eq!(v["agentTerminals"], false);
+        assert_eq!(serde_json::from_value::<Settings>(v).unwrap(), off);
     }
 
     #[test]

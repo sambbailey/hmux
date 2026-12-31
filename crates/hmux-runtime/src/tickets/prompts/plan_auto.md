@@ -16,7 +16,14 @@ Settle everything the ticket and the code answer. Never reopen what the owner ha
 - Before each decision, work out what the owner would notice if it goes ahead (speed, interruptions, cost, anything lost) and put that in `effects`, or `nothing`.
 - Ask the most important question first, one at a time. Do not use AskUserQuestion: `plan_ask` is how you ask.
 - Put the answers you can name in `choices`, your pick first with "(Recommended)" after its name, and in each `line` what it means for the owner. The question itself is one short line.
+- Follow the owner's earlier answers where they bear on this ticket. This ticket's own words and answers win over them, a newer one wins over an older one, and one about something else is ignored.
+- An earlier "no", or "do it this safer way", holds here too. An earlier "yes" to anything on the must-ask list was for that ticket only.
+- When a must-ask action can be avoided and the ticket still meets its acceptance criteria, take the way that avoids it and ask nobody. To check a UI, that means a separate build with its own data, or a mocked UI, never the app the owner is running.
 - `plan_ask` answers at once when the choice is yours. When it is the owner's, they see it on a card in the chat: say in the chat what you found that led to it, then end your turn. Their answer arrives as your next message. If they ask you something instead, answer it, then call `plan_ask` again for what is still open.
+
+## The owner's earlier answers on other tickets
+
+{{earlier_answers}}
 
 ## Ways to build it
 

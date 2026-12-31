@@ -68,8 +68,9 @@ export function shellsEnd(n: number, name: string): string {
 export class ServerDialogComponent implements OnInit, OnDestroy {
   /** The server to edit; none to add one. */
   readonly server = input<ServerDto | null>(null);
-  /** The ssh config host a new one starts from. */
-  readonly host = input('');
+  /** What a new one starts from: a remote or an ssh config host. */
+  readonly startName = input('');
+  readonly startAddress = input('');
   /** The field that has the keyboard first. */
   readonly first = input<'name' | 'address' | 'folder'>('name');
   /** The server saved; null when none was. */
@@ -94,8 +95,8 @@ export class ServerDialogComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     const s = this.server();
-    this.name.set(s?.name ?? this.host());
-    this.address.set(s ? serverAddress(s) : this.host());
+    this.name.set(s?.name ?? this.startName());
+    this.address.set(s ? serverAddress(s) : this.startAddress());
     this.folder.set(s?.folder ?? '');
   }
 

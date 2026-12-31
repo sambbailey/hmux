@@ -604,6 +604,19 @@ describe('SettingsPanelComponent', () => {
     expect(q<HTMLButtonElement>('button.reinstall').disabled).toBe(false);
   });
 
+  it('the switch for linked terminals saves agentTerminals, on unless switched off', async () => {
+    const { f, q, api } = setup();
+    await settle(f);
+    await openAgent(f, 'claude');
+    const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Agents can use linked terminals"]');
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    expect(q('.skill').textContent).toContain('An agent can see and type into a terminal you link to it. Tabs that are open now get this after a restart.');
+    sw().click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, agentTerminals: false });
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+  });
+
   it('skill toggle saves hmuxSkill and is off for dev builds', async () => {
     const { f, q, api } = setup();
     await settle(f);

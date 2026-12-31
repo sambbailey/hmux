@@ -304,7 +304,7 @@ impl<H: Host> AppTicketHost<H> {
             AgentKind::Acp,
             None,
             Some(cwd.to_path_buf()),
-            Some("board".into()),
+            None,
             vec![],
         )?;
         {

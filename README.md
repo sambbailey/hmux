@@ -55,6 +55,7 @@ Claude can start subagents, or a team that shares a task list and sends messages
 - **Git and files:** diffs, commits, branches, merges and an editor, without leaving the app.
 - **Plan usage:** your session and weekly limits in the title bar. At a limit, Claude tabs wait and carry on after the reset.
 - **iOS simulators:** agents can open one, tap through your app and check their own work. Needs Xcode.
+- **Linked terminals:** link a terminal to a Claude tab, an SSH session too, and Claude types in it or walks you through it. Take over at any time; you type the passwords.
 - **Voice:** hold `⌥Space` to dictate. Speech is recognised on your Mac.
 - **Local models:** chat with an Ollama model that can't reach beyond your Mac.
 - **15 themes**, light and dark.

@@ -11,7 +11,7 @@ use hmux_core::store::LinkUndo;
 use serde_json::json;
 
 use super::state::{self, LinkRuntime, Outcome, Phase};
-use super::{base_of, board_config, git, link_of};
+use super::{base_of, board_config, fix, git, link_of};
 use crate::app_state::lock;
 use crate::eventlog;
 use crate::git_panel;
@@ -87,7 +87,7 @@ fn start<H: Host>(
 }
 
 /// Bring the fetched work into the base. Returns at once; `link-changed` says
-/// how it goes.
+/// how it goes. Work that clashes or fails the checks gets its fix ticket here.
 pub fn bring_in<H: Host>(
     host: &H,
     workspace_id: &str,
@@ -103,8 +103,15 @@ pub fn bring_in<H: Host>(
             link.remote_name
         ));
     }
-    start(host, workspace_id, Phase::BringingIn, |host, id| {
-        bring(host, id).unwrap_or_else(|message| Some(Outcome::Failed { message }))
+    start(host, workspace_id, Phase::BringingIn, move |host, id| {
+        let outcome = bring(host, id).unwrap_or_else(|message| Some(Outcome::Failed { message }));
+        if let Some(Outcome::Clash { .. } | Outcome::ChecksFailed { .. }) = &outcome {
+            // Without a ticket the card still offers "Let Claude fix it".
+            if let Err(e) = fix::fix_outcome(host, id, accept_rewritten, outcome.as_ref()) {
+                eventlog::log(format!("Bring in fix ticket for {id}: {e}"));
+            }
+        }
+        outcome
     })
 }
 

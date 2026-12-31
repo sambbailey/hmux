@@ -212,6 +212,8 @@ function setup(
     agentActivity: vi.fn(async () => []),
     onSimulatorsChanged: async (cb: any) => ((handlers['sims'] = cb), () => {}),
     onSimulatorTouch: async () => () => {},
+    onTerminalsChanged: async (cb: any) => ((handlers['terms'] = cb), () => {}),
+    terminalUses: vi.fn(async () => []),
     onAgentHeat: async (cb: any) => ((handlers['heat'] = cb), () => {}),
     onSubagentsChanged: async (cb: any) => ((handlers['subagents'] = cb), () => {}),
     onAcpSubagents: async (cb: any) => ((handlers['acpSubs'] = cb), () => {}),
@@ -6905,6 +6907,54 @@ describe('split groups', () => {
       f.destroy();
     });
 
+    describe('a terminal', () => {
+      const withTerminal = (link?: object, groups: unknown[] = []): StateDto => {
+        const s = solo();
+        s.workspaces[0].agents.push({ id: 't1', name: 'Terminal', status: 'idle', kind: 'shell', ...(link ? { link } : {}) } as any);
+        s.workspaces[0].groups = groups as any;
+        return s;
+      };
+      const pair = (a: string, b: string) => ({ type: 'split', dir: 'row', ratio: 0.5, a: leaf(a), b: leaf(b) });
+      const drop = async (s: StateDto, drag: string, target: any, save?: () => Promise<void>) => {
+        const h = setup(s);
+        const linkTerminal = vi.fn(async (_t: string, _a: string) => {});
+        (h.api as any).linkTerminal = linkTerminal;
+        if (save) h.api.setGroups.mockImplementation(save as any);
+        const f = await render();
+        dropper().onDrop(drag, target);
+        await settle(f);
+        f.destroy();
+        return { h, linkTerminal };
+      };
+
+      it('dropped beside an agent is linked to it, once the split is saved', async () => {
+        const { h, linkTerminal } = await drop(withTerminal(), 't1', { kind: 'cell', agentId: 'a1', zone: 'left' });
+        expect(linkTerminal.mock.calls).toEqual([['t1', 'a1']]);
+        expect(h.api.setGroups.mock.invocationCallOrder[0]).toBeLessThan(linkTerminal.mock.invocationCallOrder[0]);
+      });
+
+      it('is linked too when the agent is dropped on it', async () => {
+        const { linkTerminal } = await drop(withTerminal(), 'a2', { kind: 'tab', agentId: 't1' });
+        expect(linkTerminal.mock.calls).toEqual([['t1', 'a2']]);
+      });
+
+      it('keeps the agent it is linked to', async () => {
+        const { linkTerminal } = await drop(withTerminal({ agentId: 'a2', name: 'agent 2', guide: false, opened: false }), 't1', { kind: 'cell', agentId: 'a1', zone: 'left' });
+        expect(linkTerminal).not.toHaveBeenCalled();
+      });
+
+      it('unlinked by hand stays so when moved inside its split', async () => {
+        const { h, linkTerminal } = await drop(withTerminal(undefined, [{ id: 'g1', tree: pair('a1', 't1') }]), 't1', { kind: 'cell', agentId: 'a1', zone: 'left' });
+        expect(h.api.setGroups).toHaveBeenCalled();
+        expect(linkTerminal).not.toHaveBeenCalled();
+      });
+
+      it('is not linked when the split could not be saved', async () => {
+        const { linkTerminal } = await drop(withTerminal(), 't1', { kind: 'cell', agentId: 'a1', zone: 'left' }, async () => Promise.reject(new Error('no')));
+        expect(linkTerminal).not.toHaveBeenCalled();
+      });
+    });
+
     it('dropping on a cell edge splits that side', async () => {
       const h = setup(solo());
       const f = await render();
@@ -7837,6 +7887,25 @@ describe('simulator tabs', () => {
     menu.pickSim!('close');
     await settle(f);
     expect(h.api.closeSimulator).toHaveBeenCalledWith('sim-1');
+    f.destroy();
+  });
+
+  it('an agent using a linked terminal marks its tab, open and collapsed', async () => {
+    localStorage.removeItem('hmux.sideRail');
+    const link = { agentId: 'a1', name: 'Fix login', guide: false, opened: false };
+    const { h, f, el } = await start();
+    h['terms']([{ termId: 'lt', by: 'agent', agentId: 'a1', name: 'Fix login', secret: false }]);
+    const store = TestBed.inject(WorkspaceStore);
+    store.workspaces.update((l) => l.map((w, i) => (i ? w : { ...w, agents: [...w.agents, { id: 'lt', name: 'Sporerack', status: 'idle', kind: 'shell', link }] })));
+    await settle(f);
+    const tab = () => el.querySelector<HTMLElement>('.tab-btn[data-agent=lt]')!.closest<HTMLElement>('hmx-side-tab')!;
+    expect(tab().title).toContain('Fix login is using it');
+    f.componentInstance.toggleSideRail();
+    await settle(f);
+    tab().dispatchEvent(new Event('pointerover', { bubbles: true }));
+    f.detectChanges();
+    expect(el.querySelector('hmx-rail-label .state')!.textContent).toBe('Fix login is using it');
+    localStorage.removeItem('hmux.sideRail');
     f.destroy();
   });
 

@@ -15,6 +15,7 @@ A feature listed here is in the code. That does not mean it has been checked in 
 - [Git](#git)
 - [Files](#files)
 - [iOS simulators](#ios-simulators)
+- [Linked terminals](#linked-terminals)
 - [Voice](#voice)
 - [Usage, context and machine load](#usage-context-and-machine-load)
 - [Staying alive](#staying-alive)
@@ -68,7 +69,7 @@ A feature listed here is in the code. That does not mean it has been checked in 
 - Terminal tabs run in tmux. hmux keeps 10,000 lines of scrollback and handles scrolling and selection itself.
 - Find in the terminal (`⌘F`).
 - **Saved commands:** from `.hmux/commands.json`, `.zed/tasks.json` and `.vscode/tasks.json`. Run them from `⌘K` in named tabs, with an alert when one ends.
-- **Saved servers:** hmux keeps an SSH connection to each server you save, so a terminal there opens at the prompt. Open one from the arrow beside Terminals or `⌘K`. Nothing is installed on the server; keys, ports and jump hosts come from your SSH config.
+- **Saved servers:** hmux keeps an SSH connection to each server you save, so a terminal there opens at the prompt. Open one from the arrow beside Terminals or `⌘K`. Your remotes' machines are offered in Settings › Servers too. Nothing is installed on the server; keys, ports and jump hosts come from your SSH config.
 - **`hmux` command line**, inside any hmux tab:
   - `hmux term new | ls | read | send | close` opens, reads and types into terminal tabs.
   - `hmux full-run -- <command>` queues full test runs, one at a time unless the [machine's settings](machine-settings.md) allow more.
@@ -110,6 +111,7 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 - Agents rate each question from 1 to 11 and settle the easier ones. You set the level (6 to start, 10 at most).
 - Level 11 always reaches you: passwords, money, or anything that interrupts you.
 - A question can show its designs, so you can pick one by looking.
+- Planners and plan checks see your earlier answers from the same workspace. An earlier yes to a must-ask action is never reused.
 
 **More agents on the board**
 
@@ -124,6 +126,11 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 **Running without you**
 
 - **Unattended:** one switch for tickets that run, get reviewed and merge with nobody there.
+  - It can be on in the defaults, and takes effect in each workspace that has a check command. A workspace without one stays attended.
+  - Tickets a reviewer raises are planned, checked and started, unless agent tickets are on **Hold for me** or you took the ticket out of the queue.
+  - Questions within your level are decided and logged, also ones already open when you raise the level or turn Unattended on.
+  - A merge that loses the race with other merges keeps trying, and the longest-waiting one lands first.
+  - Must-ask questions still reach you.
 - **Schedules:** create tickets every few hours, daily, on weekdays or on chosen days. Claude can list, add, change, pause, run and delete them from a chat.
 - **Stops log:** each time a ticket stopped, why, for how long and who settled it.
 
@@ -176,6 +183,17 @@ Needs Xcode.
 - A live simulator beside a chat or terminal: tap, scroll, type, rotate, press Home, take screenshots.
 - Agents can open one, look, tap, swipe and type to check their own work. You can take over at any time.
 - Choose which simulators each workspace uses.
+
+## Linked terminals
+
+- Link a plain terminal to a Claude tab from its ⋯ menu. Claude sees what is on it and can type, press keys and wait for a command to end. Works for a local shell, an SSH session and full-screen programs.
+- Drag a terminal into a split with a Claude tab, or the tab onto the terminal, and it is linked by itself.
+- Drive: Claude types. Guide: you type and Claude watches.
+- Take over stops Claude until you hand back; typing in the terminal takes over too.
+- When it asks for a password, only you can type it. Claude goes on afterwards.
+- Claude can wait for a long command after its turn has ended, and carries on when it is done.
+- After hmux restarts, terminals you linked are in Guide.
+- Everything shown in a linked terminal can be sent to the agent's model. Settings › Agents › Claude switches the feature off.
 
 ## Voice
 
@@ -250,6 +268,7 @@ Which tools an agent has depends on its role and your settings.
 | Merger | `merge_context`, `merge_resolved`, `merge_give_up` |
 | Epic lead | `epic_*` |
 | Simulator | `sim_open`, `sim_close`, `sim_look`, `sim_tap`, `sim_swipe`, `sim_type`, `sim_press`, `sim_steps` |
+| Linked terminal | `term_open`, `term_look`, `term_type`, `term_press`, `term_wait` |
 | Rules | `suggest_rule` |
 
 ## Not built yet
