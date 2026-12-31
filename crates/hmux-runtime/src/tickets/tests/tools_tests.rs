@@ -439,18 +439,20 @@ fn advisor_ask_escalates_once_logs_it_and_persists() {
     wait_until("blocked on ask", || {
         ticket(&e, 1).state == TicketState::Blocked
     });
+    // The ticket is committed as Blocked before the effects run, so the host
+    // call, the event and the run's model each can still be missing when the
+    // state flips. `switch_model` does them in that order.
+    wait_until("model switch", || !model_switches(&e).is_empty());
     assert_eq!(model_switches(&e), ["claude-opus-5-5"]);
-    let evs = e.eng.detail(P, 1).unwrap().events;
-    assert!(
-        evs.iter().any(|ev| ev.kind == "advisor_escalated"),
-        "escalation is logged"
-    );
-    let snap: serde_json::Value =
-        serde_json::from_str(&e.eng.detail(P, 1).unwrap().run.unwrap().config_json).unwrap();
-    assert_eq!(
-        snap["model"], "claude-opus-5-5",
-        "run remembers it is escalated"
-    );
+    wait_until("escalation is logged", || {
+        let evs = e.eng.detail(P, 1).unwrap().events;
+        evs.iter().any(|ev| ev.kind == "advisor_escalated")
+    });
+    wait_until("run remembers it is escalated", || {
+        let snap: serde_json::Value =
+            serde_json::from_str(&e.eng.detail(P, 1).unwrap().run.unwrap().config_json).unwrap();
+        snap["model"] == "claude-opus-5-5"
+    });
     e.eng.answer(P, 1, "pg").unwrap();
     h.join().unwrap().unwrap();
     // A second ask on the same run does not switch again.
