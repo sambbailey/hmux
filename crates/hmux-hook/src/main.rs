@@ -26,6 +26,7 @@
 mod acp_bridge;
 mod acp_host;
 mod beat;
+mod link_board;
 mod mcp;
 mod origin;
 mod relaunch;
@@ -69,6 +70,9 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some(mcp::ARG) {
         std::process::exit(mcp::run());
+    }
+    if std::env::args().nth(1).as_deref() == Some(hmux_core::link_board::ARG) {
+        std::process::exit(link_board::run());
     }
     if std::env::args().nth(1).as_deref() == Some(remote_mcp::ARG) {
         std::process::exit(remote_mcp::run());

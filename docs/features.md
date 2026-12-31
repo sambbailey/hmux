@@ -117,6 +117,8 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 - **Advisor** (off by default): works on a cheaper model and moves to a stronger one when checks fail or the agent has to ask.
 - **Epics:** a lead agent splits work into sub-tasks, merges them together and answers their questions.
 - **Chats can message ticket agents** (off by default): tell a chat to message the agent building T-44, with no `@`.
+- **Let a chat manage the board:** tell it to, and it can answer planners' questions and approve finished plans (`board_answer`, `board_approve_plan`). It is told to leave questions about money, publishing, security, secrets, data loss and interrupting you to you. With agent tickets on **Hold for me**, only you approve plans.
+- **A linked machine's board, from a chat on the Mac:** the board tools take `machine: "<its name>"` and work on the tickets there: list, read, create, start, resume, answer, message, approve and so on. The app need not be open; the Mac goes over ssh, as it does for code. The other machine's own board settings decide: where agent tickets are on **Hold for me**, what needs your OK has to be done there, and messages need its **Chats can message ticket agents**. Both machines need this version of hmux.
 
 **Running without you**
 
@@ -238,7 +240,7 @@ Which tools an agent has depends on its role and your settings.
 | Subagents | `spawn_agent`, `message_agent`, `wait_agent`, `stop_agent`, `close_agent`, `list_agents` |
 | Teams | `team_message`, `team_roster`, `team_tasks`, `task_add`, `task_claim`, `task_done` |
 | Other agents | `ask_agent`, `reply_agent` |
-| Board, from a chat | `board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`; asking you first: `board_start`, `board_resume`, `board_move`, `board_send_back`, `board_approve`, `board_reset`, `board_delete` |
+| Board, from a chat | `board_list`, `board_get`, `board_changes`, `board_create`, `board_update`, `board_reorder`, `board_answer`, `board_approve_plan`, `board_message`; asking you first: `board_start`, `board_resume`, `board_move`, `board_send_back`, `board_approve`, `board_reset`, `board_delete` |
 | Ticket agent | `ticket_get`, `ticket_progress`, `ticket_step_done`, `ticket_ask`, `ticket_answer`, `ticket_plan_change`, `ticket_create`, `ticket_nothing_to_do`, `ticket_submit_for_review` |
 | Planner | `plan_*` |
 | Reviewer | `review_pass`, `review_send_back`, `review_raise_ticket` |
