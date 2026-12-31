@@ -12,6 +12,13 @@
 //! The helpers here never open the file in the test's own process: a child
 //! writes it, and has exited, with the file closed, before they return. No
 //! other thread's fork can then have inherited it.
+//!
+//! # Programs a test builds with cargo and then runs
+//!
+//! On macOS every `cargo build` puts a new file in place of the program, even
+//! when nothing changed. Under cargo-nextest each test is a process that builds
+//! for itself, so one would replace the program another is about to run. See
+//! [`built_program`].
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -57,6 +64,40 @@ pub fn copy_executable(from: impl AsRef<Path>, to: impl AsRef<Path>) {
         to.display()
     );
     make_executable(to);
+}
+
+/// Run `build`, which returns the program it built, and give a copy of it that
+/// later builds leave alone: replaced, in one step, only when the program has
+/// changed. One process at a time, so no build removes the program while it is
+/// being copied. `None` when `build` gives none.
+pub fn built_program(build: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    let lock = lock_file();
+    lock.lock().expect("lock the test builds");
+    let built = build()?;
+    let dir = built.parent()?.join("test-bins");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let copy = dir.join(built.file_name()?);
+    let new = std::fs::read(&built).unwrap_or_else(|e| panic!("{}: {e}", built.display()));
+    if std::fs::read(&copy).ok() != Some(new) {
+        let part = copy.with_extension("part");
+        copy_executable(&built, &part);
+        std::fs::rename(&part, &copy).unwrap_or_else(|e| panic!("{}: {e}", copy.display()));
+    }
+    Some(copy)
+}
+
+/// One per checkout: every test process of it takes turns on this.
+fn lock_file() -> std::fs::File {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    env!("CARGO_MANIFEST_DIR").hash(&mut hash);
+    let path = std::env::temp_dir().join(format!("hmux-test-build-{:x}.lock", hash.finish()));
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 /// `path` as a program's argument, never read as one of its options.
@@ -192,6 +233,35 @@ mod tests {
         copy_executable(&from, &to);
         assert_eq!(std::fs::read(&from).unwrap(), std::fs::read(&to).unwrap());
         assert_eq!(to.metadata().unwrap().permissions().mode() & 0o777, 0o755);
+    }
+
+    #[test]
+    fn a_built_program_stays_put_when_it_is_built_again() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let built = dir.path().join("prog");
+        let build = |text: &str| {
+            // As cargo does on macOS: a new file each time.
+            let _ = std::fs::remove_file(&built);
+            write_executable(&built, text);
+            Some(built.clone())
+        };
+        let first = built_program(|| build("#!/bin/sh\nexit 0\n")).unwrap();
+        assert_ne!(first, built);
+        assert_eq!(first.file_name(), built.file_name());
+        let inode = first.metadata().unwrap().ino();
+
+        let again = built_program(|| build("#!/bin/sh\nexit 0\n")).unwrap();
+        assert_eq!((&again, again.metadata().unwrap().ino()), (&first, inode));
+
+        let changed = built_program(|| build("#!/bin/sh\nexit 3\n")).unwrap();
+        assert_eq!(changed, first);
+        assert_eq!(Command::new(&changed).status().unwrap().code(), Some(3));
+    }
+
+    #[test]
+    fn a_program_that_did_not_build_is_none() {
+        assert_eq!(built_program(|| None), None);
     }
 
     #[test]

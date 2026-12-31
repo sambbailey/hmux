@@ -372,20 +372,23 @@ pub(crate) fn test_hook_bin() -> Option<PathBuf> {
     BIN.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let target = root.join("target/acp-host-test");
-        let ok =
-            std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-                .args(["build", "-q", "-p", "hmux-hook", "--target-dir"])
-                .arg(&target)
-                .current_dir(&root)
-                .status()
-                .is_ok_and(|s| s.success());
-        let bin = target.join("debug/hmux-hook");
+        let built = hmux_test_util::built_program(|| {
+            let ok = std::process::Command::new(
+                std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+            )
+            .args(["build", "-q", "-p", "hmux-hook", "--target-dir"])
+            .arg(&target)
+            .current_dir(&root)
+            .status()
+            .is_ok_and(|s| s.success());
+            let bin = target.join("debug/hmux-hook");
+            (ok && bin.is_file()).then_some(bin)
+        });
         // macOS scans a freshly linked program on its first run, which can
         // take seconds under load. Run it once here (no agent id → instant
         // no-op) so no test's timed wait pays for it.
-        let ok = ok
-            && bin.is_file()
-            && std::process::Command::new(&bin)
+        let warm = |bin: &PathBuf| {
+            std::process::Command::new(bin)
                 .arg("Stop")
                 .env_remove("HMUX_AGENT_ID")
                 .env_remove("MAVVY_AGENT_ID")
@@ -394,9 +397,11 @@ pub(crate) fn test_hook_bin() -> Option<PathBuf> {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status()
-                .is_ok_and(|s| s.success());
-        if ok {
-            Some(bin)
+                .is_ok_and(|s| s.success())
+        };
+        let bin = built.filter(warm);
+        if bin.is_some() {
+            bin
         } else {
             assert!(
                 std::env::var_os("CI").is_none(),
