@@ -6904,6 +6904,114 @@ fn a_subtask_is_ready_only_after_both() {
     assert_eq!(agent_prompts(&e, &lead).len(), before + 1);
 }
 
+/// The two ways a review gives up: its round limit, and a failed reviewer.
+fn gives_up() -> [(Input, &'static str); 2] {
+    let notes = "FIX THE THING".into();
+    let error = "crashed".into();
+    [
+        (Input::ReviewSendBack { notes }, "review_gave_up"),
+        (Input::ReviewerFailed { error }, "reviewer_failed"),
+    ]
+}
+
+/// [`both_env`] with sub-task 2 submitted under epic T-1, its check running.
+fn sub_at_both() -> Option<(Env, tempfile::TempDir, impl Fn(&str))> {
+    let (e, dir, release) = both_env(json!({"max_concurrent": 3, "reviewer_max_rounds": 0}))?;
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    send_in(&e, 2, "sub.txt");
+    wait_until("running", || is(&e, 2, ChecksState::Running));
+    Some((e, dir, release))
+}
+
+fn epic_tip(e: &Env) -> String {
+    let branch = e.eng.detail(P, 1).unwrap().run.unwrap().branch;
+    git::rev(&e.repo_path, &format!("refs/heads/{branch}")).unwrap()
+}
+
+/// [`sub_at_both`] after the review gave up and the lead asked for the merge:
+/// the missing check is running.
+fn unchecked_sub_merging(
+    input: Input,
+    event: &str,
+) -> Option<(Env, tempfile::TempDir, impl Fn(&str))> {
+    let (e, dir, release) = sub_at_both()?;
+    e.eng.input(P, 2, input).unwrap();
+    // The cancelled check must be gone, or it could take the next gate.
+    wait_until("checks gone", || checks(&e, 2).is_none());
+    let t = state(&e, 2);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert!(has_event(&e, 2, event));
+    assert_eq!(checked_of(&e, run_of(&e, 2)), None);
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    assert!(sub_is(&e, 2, "ready to merge"));
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    wait_until("checks before the merge", || {
+        is(&e, 2, ChecksState::Running)
+    });
+    Some((e, dir, release))
+}
+
+#[test]
+fn an_unchecked_subtask_merges_only_after_its_checks() {
+    for (input, event) in gives_up() {
+        let Some((e, _dir, release)) = unchecked_sub_merging(input, event) else {
+            return;
+        };
+        let before = epic_tip(&e);
+        let run = e.eng.detail(P, 2).unwrap().run.unwrap();
+        release("0");
+        e.eng.idle();
+        assert_eq!(state(&e, 2).state, TicketState::Done, "{event}");
+        assert_eq!(checked_of(&e, run.id), run.submitted_sha);
+        assert_ne!(epic_tip(&e), before);
+        let branch = e.eng.detail(P, 1).unwrap().run.unwrap().branch;
+        assert!(git::contains(
+            &e.repo_path,
+            &format!("refs/heads/{branch}"),
+            run.submitted_sha.as_deref().unwrap()
+        ));
+    }
+}
+
+#[test]
+fn an_unchecked_subtask_with_failing_checks_goes_back() {
+    for (input, event) in gives_up() {
+        let Some((e, _dir, release)) = unchecked_sub_merging(input, event) else {
+            return;
+        };
+        let before = epic_tip(&e);
+        let agent = agent_of(&e, 2);
+        let sent = agent_prompts(&e, &agent).len();
+        release("1");
+        e.eng.idle();
+        assert_eq!(state(&e, 2).state, TicketState::InProgress, "{event}");
+        let texts = agent_prompts(&e, &agent);
+        assert_eq!(texts.len(), sent + 1, "{texts:?}");
+        assert!(texts[sent].contains("BOOM"), "{}", texts[sent]);
+        assert_eq!(epic_tip(&e), before);
+    }
+}
+
+#[test]
+fn a_checked_subtask_is_not_checked_again() {
+    let Some((e, _dir, release)) = sub_at_both() else {
+        return;
+    };
+    release("0");
+    wait_until("checked", || sub_is(&e, 2, "reviewing"));
+    review_passes(&e, 2);
+    e.eng.idle();
+    let run = run_of(&e, 2);
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert_eq!(check_count(&e, run), 1);
+}
+
 // ---- restart with checks and review going ----
 
 #[test]
