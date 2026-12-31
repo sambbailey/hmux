@@ -70,6 +70,11 @@ describe('ReviewDrawerComponent', () => {
     expect(out.closed).toBe(1);
   });
 
+  it('keeps the sent-back words for Review, not the answered ones', async () => {
+    const { el } = await setup(ticket({ subStatus: 'waiting for slot' }));
+    expect(el.textContent).not.toContain('Answered, waiting for a slot');
+  });
+
   it('shows why the last merge failed', async () => {
     const { el } = await setup(ticket({ lastError: 'commit or stash in /r first' }));
     expect(el.querySelector('.merge-error')?.textContent).toContain('commit or stash in /r first');

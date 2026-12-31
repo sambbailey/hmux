@@ -4,7 +4,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRe
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto, AskOptionDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
-import { labelFor, reviewAndChecks, ticketDot, ticketLabel } from './ticket-card.component';
+import { ANSWERED_LINE, labelFor, reviewAndChecks, ticketDot, ticketLabel, waitsForSlot } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { isTextField } from './ticket-nav.component';
 import { TicketBarComponent } from './ticket-bar.component';
@@ -307,6 +307,12 @@ export function stateLabel(state: string): string {
           <hmx-model-pick [workspaceId]="workspaceId()" [ticket]="ticket()" />
         </section>
       }
+      @if (answeredWaiting()) {
+        <section class="waiting">
+          <span>{{ answeredLine }}</span>
+          <button type="button" class="btn" [disabled]="busy()" (click)="startNow()">Start now</button>
+        </section>
+      }
       @if (waitingFor(); as w) {
         <section class="waiting">
           <span>Starts after <button type="button" class="link mono" (click)="openTicket.emit(w.id)">{{ w.label }}</button></span>
@@ -543,6 +549,9 @@ export class TicketDrawerComponent {
     return d === 'running' || d === 'needs_you' || d === 'limited' || d === 'checks' ? d : null;
   });
   protected readonly permission = signal<Extract<AcpTabState, { type: 'permission' }> | null>(null);
+  protected readonly answeredLine = ANSWERED_LINE;
+  /** Answered on a full board: it goes on when a slot frees, or now, over the limit. */
+  protected readonly answeredWaiting = computed(() => this.ticket().state === 'in_progress' && waitsForSlot(this.ticket()));
   /** Set once Start now succeeded, so the waiting line goes before the board refreshes. */
   private readonly released = signal(false);
   protected readonly waitingFor = computed(() => {
@@ -752,6 +761,11 @@ export class TicketDrawerComponent {
   }
 
   /** Move to In Progress; the backend also clears "proposed". */
+  /** As in Review: the owner starts a waiting ticket now, over the limit. */
+  protected startNow(): Promise<boolean> {
+    return this.act(() => this.api.ticketStart(this.workspaceId(), this.ticket().id));
+  }
+
   protected async start(): Promise<void> {
     let queued: string | null = null;
     const ok = await this.act(async () => {

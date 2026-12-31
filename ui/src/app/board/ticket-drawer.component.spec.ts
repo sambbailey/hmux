@@ -125,6 +125,19 @@ describe('TicketDrawerComponent', () => {
     expect(plain.el.querySelector('section.start-failed')).toBeNull();
   });
 
+  it('an answered ticket waiting for a slot says so and starts now on purpose', async () => {
+    const { f, el, api } = await setup(ticket({ subStatus: 'waiting for slot' }));
+    const line = [...el.querySelectorAll('section.waiting')].find((s) => s.textContent?.includes('Answered, waiting for a slot'));
+    expect(line).toBeTruthy();
+    const start = [...line!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Start now')!;
+    start.click();
+    await flush(f);
+    expect(api.ticketStart).toHaveBeenCalledWith('w1', 4);
+    TestBed.resetTestingModule();
+    const running = await setup(ticket());
+    expect(running.el.textContent).not.toContain('Answered, waiting for a slot');
+  });
+
   it('answer box only when blocked by ask', async () => {
     const asked = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Which db?' }));
     expect(asked.el.querySelector('textarea.answer')).toBeTruthy();

@@ -256,6 +256,15 @@ describe('TicketCardComponent', () => {
     expect(ticketDot({ state: 'review', subStatus: 'waiting for slot' })).toBe('idle');
   });
 
+  it('says an answered ticket waits for a slot, idle and untimed', () => {
+    const el = render({ state: 'in_progress', subStatus: 'waiting for slot', progress: 'writing tests' }, 100_000, 10_000);
+    expect(el.querySelector('.line')?.textContent?.trim()).toBe('Answered, waiting for a slot');
+    // Idle: no running dot, as for a ticket sent back.
+    expect(el.querySelector('.dot')).toBeNull();
+    expect(el.querySelector('.time')).toBeNull();
+    expect(ticketDot({ state: 'in_progress', subStatus: 'waiting for slot' })).toBe('idle');
+  });
+
   it('shows conflict line', () => {
     const el = render({ parentId: 90, subtaskIndex: 2, state: 'review', subStatus: 'conflict' });
     expect(el.querySelector('.line')?.textContent?.trim()).toBe('Conflict · lead resolving');

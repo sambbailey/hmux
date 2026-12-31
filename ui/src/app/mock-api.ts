@@ -595,6 +595,7 @@ function diskScene(base: Omit<TicketDto, 'id' | 'title' | 'state' | 'position' |
     t(43, 'Mentions show inline in the message box', 'backlog', 0, { waitingForDisk: true }),
     t(42, 'Start after takes several tickets', 'backlog', 1, { waitingForDisk: true }),
     t(51, 'Import old settings', 'backlog', 2, { blockedKind: 'start', blockedDetail: 'setup failed: npm ci' }),
+    t(44, 'Which design for the waiting line', 'in_progress', 0, { agentId: 'd44', branch: 'hmux/t-44', subStatus: 'waiting for slot' }),
     t(54, 'Setting: chats can message agents', 'in_progress', 1, { agentId: 'd54', branch: 'hmux/t-54' }),
     t(33, 'Flood tests can fail', 'review', 0, { agentId: 'd33', branch: 'hmux/t-33', subStatus: 'merging', checks: { state: 'disk', sinceMs: now - 130_000 } }),
   ];
@@ -602,6 +603,7 @@ function diskScene(base: Omit<TicketDto, 'id' | 'title' | 'state' | 'position' |
 
 function diskState(): StateDto {
   const agents: AgentDto[] = [
+    { id: 'd44', name: 'T-44 Which design for the waiting line', status: 'idle', kind: 'acp', ticketOf: 'T-44' },
     { id: 'd54', name: 'T-54 Setting: chats can message agents', status: 'running', kind: 'acp', ticketOf: 'T-54' },
     { id: 'd33', name: 'T-33 Flood tests can fail', status: 'done', kind: 'acp', ticketOf: 'T-33', checks: { state: 'disk', sinceMs: Date.now() - 130_000 } },
   ];

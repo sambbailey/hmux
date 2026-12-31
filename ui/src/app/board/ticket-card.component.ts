@@ -7,8 +7,10 @@ import { ClaudeMarkComponent } from '../claude-mark.component';
 
 /** Sent back on a full board: it goes on when a slot frees. */
 export const SENT_BACK_LINE = 'Sent back, waiting for a slot';
+/** Its question answered on a full board: it goes on with the answer when a slot frees. */
+export const ANSWERED_LINE = 'Answered, waiting for a slot';
 export function waitsForSlot(t: { state: string; subStatus?: string | null }): boolean {
-  return t.state === 'review' && t.subStatus === 'waiting for slot';
+  return (t.state === 'review' || t.state === 'in_progress') && t.subStatus === 'waiting for slot';
 }
 
 /** The one line of a ticket in Review whose checks still go, beside or after its review; null otherwise. */
@@ -46,7 +48,7 @@ export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan' | 'checks'> & 
   if (planStuck(t.autoPlan)) return 'needs_you';
   if (t.checks && t.state !== 'blocked') return t.checks.state === 'running' ? 'checks' : 'limited';
   switch (t.state) {
-    case 'in_progress': return 'running';
+    case 'in_progress': return t.subStatus === 'waiting for slot' ? 'idle' : 'running';
     case 'blocked': return 'needs_you';
     // A sub-task waiting on its lead (ready to merge, or mid-conflict) is not done.
     case 'review': return t.subStatus === 'proving' ? 'running' : t.subStatus === 'waiting for slot' || t.subStatus === 'running checks' || t.subStatus === 'checking and reviewing' || t.subStatus === 'ready to merge' || t.subStatus === 'conflict' || t.subStatus === 'waiting for main checkout' || t.subStatus === 'resolving conflict' || t.subStatus === 'waiting for you to apply' ? 'idle' : 'done';
@@ -252,7 +254,7 @@ export class TicketCardComponent {
       return { text: both, kind: 'plain', title: title || undefined };
     }
     if (t.checks) return { text: checksLabel(t.checks), kind: 'plain', title: [this.problems(), ...this.conflicts()].filter(Boolean).join('\n') || undefined };
-    if (waitsForSlot(t)) return { text: SENT_BACK_LINE, kind: 'plain' };
+    if (waitsForSlot(t)) return { text: t.state === 'in_progress' ? ANSWERED_LINE : SENT_BACK_LINE, kind: 'plain' };
     if (t.state === 'review' && t.reviewQueuePosition) return { text: `In review queue · #${t.reviewQueuePosition}`, kind: 'reviewing' };
     if (this.reviewing()) return { text: `Reviewing…${this.round() > 1 ? ` round ${this.round()}/${this.rounds()}` : ''}`, kind: 'reviewing' };
     if (t.state === 'review' && t.lastError) return { text: `Merge failed: ${t.lastError}`, kind: 'err' };
@@ -307,6 +309,7 @@ export class TicketCardComponent {
     if (this.away()) return '';
     if (t.checks && t.state !== 'blocked') return formatElapsed(this.now() - t.checks.sinceMs);
     if (t.state !== 'in_progress' && t.state !== 'blocked') return '';
+    if (waitsForSlot(t)) return '';
     // `updatedMs` moves on every progress note, diff refresh or base check, so it
     // is only a fallback for when the agent's own clock isn't available.
     return formatElapsed(this.now() - (this.agentSinceMs() ?? t.updatedMs));

@@ -204,6 +204,11 @@ impl TicketEngine {
                 }
                 Effect::StartReviewer => self.schedule_reviewers(project),
                 Effect::StopReviewer => self.stop_reviewer(project, ticket.id),
+                Effect::DeliverAnswer(answer) => {
+                    if let Some(r) = run {
+                        self.hand_answer(r, &answer)?;
+                    }
+                }
                 Effect::StartProof => self.schedule_proofs(project),
                 Effect::StopProof => self.stop_proof(project, ticket.id),
                 Effect::StartMerger { with, paths } => {
@@ -483,6 +488,10 @@ impl TicketEngine {
         let (Some(t), Some(run)) = (t, run) else {
             return Ok(());
         };
+        // Its agent waits for a slot; the rebase goes with the slot.
+        if t.state == TicketState::InProgress && machine::waiting_for_slot(&t) {
+            return Ok(());
+        }
         if t.state != TicketState::InProgress || t.base_conflicts.is_empty() {
             return Ok(());
         }

@@ -928,6 +928,12 @@ impl TicketEngine {
                 t.state.as_str()
             ));
         }
+        if super::machine::waiting_for_slot(&t) {
+            return Err(format!(
+                "{} waits for a slot; its agent goes on once one frees.",
+                t.label()
+            ));
+        }
         let run = self
             .with_db(|db| db.active_run(project, id))
             .map_err(err)?

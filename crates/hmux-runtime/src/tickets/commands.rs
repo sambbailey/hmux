@@ -765,7 +765,10 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         .collect();
     let running = tickets
         .iter()
-        .filter(|t| t.state == TicketState::InProgress.as_str())
+        .filter(|t| {
+            t.state == TicketState::InProgress.as_str()
+                && t.sub_status.as_deref() != Some(super::machine::SUB_WAITING_SLOT)
+        })
         .count() as u32;
     Ok(BoardDto {
         is_git,

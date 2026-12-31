@@ -196,7 +196,7 @@ pub(super) fn ender(input: &Input) -> (EndedBy, String) {
     let agent = |o: &str| (EndedBy::Agent, o.to_string());
     let hmux = |o: &str| (EndedBy::Hmux, o.to_string());
     match input {
-        Input::Answered { answer } => owner(answer),
+        Input::Answered { answer, .. } => owner(answer),
         Input::OwnerReply { text, .. } => owner(text),
         Input::SendBack { notes } => owner(&format!("sent back: {notes}")),
         Input::Resume { .. } => owner("resumed"),

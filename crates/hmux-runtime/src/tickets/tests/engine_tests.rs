@@ -7584,3 +7584,191 @@ fn turning_unattended_off_ends_the_retries() {
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Review);
 }
+
+// ---- An answer on a full board waits for a slot ----
+
+/// Tickets holding a running slot (a waiting one does not).
+fn holding(e: &Env) -> usize {
+    running_tasks(&e.eng.tickets(P).unwrap())
+}
+
+fn answered_waits(e: &Env, id: u32) -> bool {
+    let t = state(e, id);
+    t.state == TicketState::InProgress && t.sub_status.as_deref() == Some("waiting for slot")
+}
+
+fn answers_sent(e: &Env, agent: &str) -> Vec<String> {
+    agent_prompts(e, agent)
+        .into_iter()
+        .filter(|p| p.starts_with("Answer to your question"))
+        .collect()
+}
+
+/// A board of 3: T-1..T-3 blocked on questions, T-4..T-6 running, and
+/// `backlog` more waiting in Backlog.
+fn full_board_of_questions(backlog: u32) -> Option<Env> {
+    let e = env(json!({"max_concurrent": 3}))?;
+    for i in 1..=6 + backlog {
+        e.eng.create(P, nt(&format!("job {i}"), false)).unwrap();
+        e.eng.idle();
+        if i <= 3 {
+            e.eng.input(P, i, ask("which db?", None)).unwrap();
+            e.eng.idle();
+        }
+    }
+    for id in 1..=3 {
+        assert_eq!(state(&e, id).state, TicketState::Blocked);
+    }
+    for id in 4..=6 {
+        assert_eq!(state(&e, id).state, TicketState::InProgress);
+    }
+    assert_eq!(holding(&e), 3);
+    Some(e)
+}
+
+#[test]
+fn an_answer_on_a_full_board_waits() {
+    let Some(e) = full_board_of_questions(0) else {
+        return;
+    };
+    for id in 1..=3 {
+        e.eng.answer(P, id, "postgres").unwrap();
+        e.eng.idle();
+        assert!(answered_waits(&e, id), "{:?}", state(&e, id));
+        assert!(answers_sent(&e, &agent_of(&e, id)).is_empty());
+    }
+    assert_eq!(holding(&e), 3, "three answers keep 3 of 3");
+    let board = crate::tickets::commands::board_state(&e.eng, P).unwrap();
+    assert_eq!(board.running, 3);
+    // The answer is kept, with the wait.
+    let evs = e.eng.detail(P, 1).unwrap().events;
+    let wait = evs.iter().rev().find(|ev| ev.kind == "slot_wait").unwrap();
+    assert_eq!(wait.payload["answer"], json!("postgres"));
+    assert!(evs.iter().any(|ev| ev.kind == "answer"));
+}
+
+#[test]
+fn it_resumes_with_the_answer_when_a_slot_frees_ahead_of_backlog() {
+    let Some(e) = full_board_of_questions(1) else {
+        return;
+    };
+    let a1 = agent_of(&e, 1);
+    e.eng.answer(P, 1, "postgres").unwrap();
+    e.eng.idle();
+    assert!(answered_waits(&e, 1));
+    assert_eq!(state(&e, 7).state, TicketState::Backlog);
+    to_review(&e, 4, "four.txt", "four\n");
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::InProgress);
+    assert_eq!(t.sub_status, None);
+    assert_eq!(
+        answers_sent(&e, &a1),
+        vec!["Answer to your question: postgres".to_string()]
+    );
+    assert_eq!(
+        state(&e, 7).state,
+        TicketState::Backlog,
+        "the answer went first"
+    );
+    assert_eq!(holding(&e), 3);
+    e.eng.schedule(P);
+    e.eng.idle();
+    assert_eq!(answers_sent(&e, &a1).len(), 1, "the answer goes once");
+}
+
+#[test]
+fn after_a_restart_the_answer_goes_as_a_message() {
+    let Some(e) = full_board_of_questions(0) else {
+        return;
+    };
+    let a1 = agent_of(&e, 1);
+    e.eng.answer(P, 1, "postgres").unwrap();
+    e.eng.idle();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert!(answered_waits(&e, 1), "still waiting after the restart");
+    to_review(&e, 4, "four.txt", "four\n");
+    assert_eq!(
+        answers_sent(&e, &a1),
+        vec!["Answer to your question: postgres".to_string()]
+    );
+}
+
+#[test]
+fn start_takes_it_over_the_limit() {
+    let Some(e) = full_board_of_questions(0) else {
+        return;
+    };
+    let a1 = agent_of(&e, 1);
+    e.eng.answer(P, 1, "postgres").unwrap();
+    e.eng.idle();
+    let out = crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    assert_eq!(out, StartOutcome::Started);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).sub_status, None);
+    assert_eq!(holding(&e), 4);
+    assert_eq!(answers_sent(&e, &a1).len(), 1);
+}
+
+#[test]
+fn a_waiting_ticket_is_not_nudged() {
+    let Some(e) = full_board_of_questions(0) else {
+        return;
+    };
+    let a1 = agent_of(&e, 1);
+    e.eng.answer(P, 1, "postgres").unwrap();
+    e.eng.idle();
+    let before = agent_prompts(&e, &a1).len();
+    for ev in [AgentEvent::TurnEnded, AgentEvent::WorkLost] {
+        e.eng.on_agent_event(&a1, ev);
+        e.eng.idle();
+    }
+    assert!(answered_waits(&e, 1), "{:?}", state(&e, 1));
+    assert_eq!(agent_prompts(&e, &a1).len(), before, "no nudge");
+    assert!(!e.eng.agents_at_work().contains(&a1));
+    e.eng.deliver_rebase(P, 1, true, false, false).unwrap();
+    assert_eq!(agent_prompts(&e, &a1).len(), before, "no rebase either");
+
+    // Stopped while it waits: the owner's Resume carries the answer.
+    e.eng.on_agent_event(&a1, AgentEvent::OwnerStopped);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    to_review(&e, 4, "four.txt", "four\n");
+    e.eng.input(P, 1, Input::Resume { note: None }).unwrap();
+    e.eng.idle();
+    let last = agent_prompts(&e, &a1).pop().unwrap();
+    assert!(last.contains("Answer to your question: postgres"), "{last}");
+}
+
+#[test]
+fn an_owner_message_in_its_tab_takes_the_slot_at_once() {
+    let Some(e) = full_board_of_questions(0) else {
+        return;
+    };
+    let a1 = agent_of(&e, 1);
+    e.eng.answer(P, 1, "postgres").unwrap();
+    e.eng.idle();
+    e.eng.on_owner_message(&a1, "go on now please");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).sub_status, None);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(answers_sent(&e, &a1).len(), 1);
+}
+
+#[test]
+fn a_lead_never_waits() {
+    let Some(e) = full_board_of_questions(0) else {
+        return;
+    };
+    let mut t = state(&e, 1);
+    t.kind = TicketKind::Epic;
+    let run = e.eng.detail(P, 1).unwrap().run;
+    let cfg = e.eng.with_db(|db| config::load(db, P)).unwrap();
+    let input = Input::Answered {
+        answer: "pg".into(),
+        in_tab: false,
+    };
+    let s = machine::step_on(&t, run.as_ref(), &cfg, input, true).unwrap();
+    assert_eq!(s.to, TicketState::InProgress);
+    assert_eq!(s.sub_status, None);
+}

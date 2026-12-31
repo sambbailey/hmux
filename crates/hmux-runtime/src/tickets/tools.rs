@@ -221,9 +221,21 @@ impl TicketEngine {
 
     fn deliver(&self, claim: &AskClaim, project: &str, id: u32, text: &str) -> Result<()> {
         let answer = text.to_string();
-        if let Err(e) = self.input(project, id, Input::Answered { answer }) {
+        let input = Input::Answered {
+            answer,
+            in_tab: false,
+        };
+        let t = match self.input(project, id, input) {
+            Ok(t) => t,
+            Err(e) => {
+                self.release(claim);
+                return Err(e);
+            }
+        };
+        if super::machine::waiting_for_slot(&t) {
+            // Kept for when a slot frees: the agent's call keeps waiting.
             self.release(claim);
-            return Err(e);
+            return Ok(());
         }
         if self.settle(claim, AskSlot::Answered(text.to_string())) {
             return Ok(());
@@ -1227,8 +1239,11 @@ impl TicketEngine {
             }) {
                 Ok((Some(r), Some(t))) => {
                     r.id == key
-                        && t.state == TicketState::Blocked
-                        && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK)
+                        && ((t.state == TicketState::Blocked
+                            && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK))
+                            // Answered, and the answer waits for a slot.
+                            || (t.state == TicketState::InProgress
+                                && super::machine::waiting_for_slot(&t)))
                 }
                 Ok(_) => false,
                 Err(e) => {
@@ -1313,6 +1328,7 @@ impl TicketEngine {
                 let claim = self.claim_ask(project, id).map_err(|e| e.to_string())?;
                 let input = Input::Answered {
                     answer: answer.to_string(),
+                    in_tab: true,
                 };
                 let done = self.input(project, id, input);
                 self.release(&claim);

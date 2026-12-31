@@ -113,8 +113,9 @@ impl TicketEngine {
             for project in db.projects()? {
                 for t in db.tickets(&project)? {
                     let sub = t.sub_status.as_deref();
-                    let working =
-                        t.state == TicketState::InProgress && sub != Some(SUB_RUNNING_CHECKS);
+                    let working = t.state == TicketState::InProgress
+                        && sub != Some(SUB_RUNNING_CHECKS)
+                        && !super::machine::waiting_for_slot(&t);
                     let reviewed = under_review(&t);
                     let proved = t.state == TicketState::Review && sub == Some(SUB_PROVING);
                     if !working && !reviewed && !proved {
