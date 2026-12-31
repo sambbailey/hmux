@@ -170,6 +170,8 @@ pub struct TicketDto {
     pub model_pick: Option<ModelPickDto>,
     /// Why the plan waits for the owner, while `auto_plan` is `ready`.
     pub auto_plan_why: Option<String>,
+    /// Held while it moves between the two machines of a linked workspace.
+    pub moving: Option<MovingDto>,
 }
 
 impl TicketDto {
@@ -189,6 +191,28 @@ pub struct BoardDto {
     pub tickets: Vec<TicketDto>,
     pub running: u32,
     pub max_concurrent: u32,
+}
+
+/// A ticket held by a move under way.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovingDto {
+    /// The other machine.
+    pub machine: String,
+    /// Leaving this one.
+    pub out: bool,
+}
+
+fn moving_of(rows: &[super::db::MoveRow], t: &Ticket) -> Option<MovingDto> {
+    let row = rows.iter().find(|m| {
+        m.status == "held"
+            && m.ticket_id
+                .is_some_and(|id| id == t.id || Some(id) == t.parent_id)
+    })?;
+    Some(MovingDto {
+        machine: row.machine.clone(),
+        out: row.dir == "out",
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -383,6 +407,7 @@ fn ticket_dto(
         // Needs the board's current settings: see `model_pick_dto`.
         model_pick: None,
         auto_plan_why: None,
+        moving: None,
     }
 }
 
@@ -684,6 +709,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         Ok((cfg, rows))
     })?;
     let limited = eng.host().limited_until();
+    let moving = eng.with_db(|db| db.moves(project))?;
     // No git here: it would hold back every board. Diffs are stored ones, kept fresh behind.
     eng.refresh_diffs(project);
     let tickets: Vec<TicketDto> = rows
@@ -727,6 +753,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.set_auto_plan(t, auto.as_ref());
                 dto.auto_plan_why = why.clone();
                 fam.clone().apply(&mut dto);
+                dto.moving = moving_of(&moving, t);
                 dto
             },
         )
@@ -876,6 +903,7 @@ pub(crate) fn ticket_edit(
     }
     let mut dropped = Vec::new();
     eng.with_db(|db| {
+        super::moves::not_moving(db, project, id)?;
         let after = order.map(|o| o.resolve_edit(db, project, id)).transpose()?;
         db.transition(project, id, |t| {
             editable(t)?;
@@ -927,6 +955,7 @@ pub fn board_git_init(eng: &TicketEngine, project: &str) -> Result<()> {
 pub fn ticket_ready(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
     let now = eng.host().now_ms();
     eng.with_db(|db| {
+        super::moves::not_moving(db, project, id)?;
         db.transition(project, id, |t| {
             if t.state != TicketState::Backlog || !t.proposed {
                 bail!("{} is not a draft", t.label());
@@ -945,6 +974,7 @@ pub fn ticket_ready(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
 pub fn ticket_park(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
     let now = eng.host().now_ms();
     eng.with_db(|db| {
+        super::moves::not_moving(db, project, id)?;
         // A sub-task can't start before its epic does, and parked it would not
         // start with it either.
         let held_by_epic = match db.ticket(project, id)?.and_then(|t| t.parent_id) {
@@ -1805,6 +1835,7 @@ pub fn ticket_reset(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
 /// Remove a ticket in any state; a running one loses its agent, worktree and
 /// branch (see `TicketEngine::delete`).
 pub fn ticket_delete(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    eng.with_db(|db| super::moves::not_moving(db, project, id))?;
     eng.delete(project, id)
 }
 
@@ -1828,6 +1859,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         stat,
     );
     ticket.model_pick = model_pick_dto(&eng.with_db(|db| config::load(db, project))?, &d.ticket);
+    ticket.moving = moving_of(&eng.with_db(|db| db.moves(project))?, &d.ticket);
     ticket.checks_queued = eng.checks_queued(project, id);
     ticket.checks = eng.checks_of(project, id);
     let auto = eng.with_db(|db| db.auto_plan(project, id))?;

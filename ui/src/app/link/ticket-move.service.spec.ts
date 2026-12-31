@@ -1,0 +1,243 @@
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { WorkspaceDto, WorkspaceLinkDto } from '../api.service';
+import { LOCAL, RoutingTransport } from '../transport-routing';
+import { WorkspaceStore } from '../workspace-store';
+import { LinkService } from './link.service';
+import { MoveRow, TicketMoveService } from './ticket-move.service';
+
+/** A machine's board as the backend keeps it (see `tickets/moves.rs`). */
+class Machine {
+  tickets = new Map<number, string>();
+  rows: MoveRow[] = [];
+  next = 1;
+  older = false;
+  private keys = 0;
+
+  add(title: string): number {
+    this.tickets.set(this.next, title);
+    return this.next++;
+  }
+
+  held(id: number): boolean {
+    return this.rows.some((r) => r.status === 'held' && r.ticketId === id);
+  }
+
+  run(method: string, a: Record<string, any>): unknown {
+    if (this.older) throw { code: 'not_found' };
+    const row = (key: string, dir: string) => this.rows.find((r) => r.key === key && r.dir === dir);
+    switch (method) {
+      case 'ticket_move_out': {
+        const key = `k${++this.keys}-${a['machine']}`;
+        this.rows.push({ key, dir: 'out', status: 'held', machine: a['machine'], ticketId: a['id'] });
+        return { key, tickets: [{ title: this.tickets.get(a['id']), shots: [{ n: 1, name: 'a.png' }] }] };
+      }
+      case 'ticket_move_file':
+        return { name: 'a.png', data: '' };
+      case 'ticket_move_put':
+        return null;
+      case 'ticket_move_in': {
+        const key = a['package'].key;
+        const old = row(key, 'in');
+        if (old?.status === 'refused') throw 'this move was taken back';
+        if (old) return old.ticketId;
+        const id = this.add(a['package'].tickets[0].title);
+        this.rows.push({ key, dir: 'in', status: 'held', machine: a['machine'], ticketId: id });
+        return id;
+      }
+      case 'ticket_move_end': {
+        const { key, end } = a;
+        let r = row(key, end === 'remove' || (end === 'keep' && row(key, 'out')?.status === 'held') ? 'out' : 'in') ?? row(key, 'out');
+        if (!r && end === 'refuse') {
+          r = { key, dir: 'in', status: 'refused', machine: '', ticketId: null };
+          this.rows.push(r);
+        }
+        if (!r) throw 'no such move';
+        if (r.status === 'held') {
+          if (end === 'remove' && r.dir === 'out') {
+            this.tickets.delete(r.ticketId!);
+            r.status = 'moved';
+          } else if (end === 'keep') r.status = r.dir === 'out' ? 'kept' : 'settled';
+          else if (end === 'settle' && r.dir === 'in') r.status = 'settled';
+          else if (end === 'drop' && r.dir === 'in') {
+            this.tickets.delete(r.ticketId!);
+            r.status = 'refused';
+          }
+        }
+        return { ...r };
+      }
+      case 'ticket_moves':
+        return this.rows.map((r) => ({ ...r }));
+      case 'board_numbers':
+        this.next = Math.max(this.next, a['atLeast'] ?? 0);
+        return this.next;
+    }
+    throw new Error(method);
+  }
+}
+
+const link: WorkspaceLinkDto = { remoteId: 'box', remoteName: 'devbox', remoteWorkspaceId: 'r1', remotePath: '/p', autoBringIn: false, pushAfter: false, numbered: true };
+
+describe('TicketMoveService', () => {
+  const online = signal(true);
+  const workspaces = signal<WorkspaceDto[]>([]);
+  let mac: Machine;
+  let box: Machine;
+  let calls: string[];
+  /** Cut the connection at the nth call that changes something, before or after it takes effect. */
+  let cut: { at: number; after: boolean } | null;
+  let writes: number;
+  let options: ReturnType<typeof vi.fn>;
+  let svc: TicketMoveService;
+
+  const ws = (over: Partial<WorkspaceLinkDto> = {}): WorkspaceDto => ({ id: 'w1', name: 'app', path: '/a', agents: [], groups: [], link: { ...link, ...over } });
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) {
+      TestBed.tick();
+      await new Promise((r) => setTimeout(r));
+    }
+  };
+
+  async function start(): Promise<void> {
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: RoutingTransport,
+          useValue: {
+            call: async (method: string, a: Record<string, unknown>) => {
+              const remote = a['connectionId'] === 'box';
+              if (remote && !online()) throw 'unknown connection';
+              calls.push(`${remote ? 'box' : 'mac'} ${method}`);
+              const m = remote ? box : mac;
+              const changes = method !== 'ticket_moves' && method !== 'ticket_move_file';
+              const here = changes && cut && ++writes === cut.at;
+              if (here && !cut!.after) {
+                online.set(false);
+                throw 'dropped';
+              }
+              const out = m.run(method, a);
+              if (here) {
+                online.set(false);
+                throw 'answer lost';
+              }
+              return out;
+            },
+          },
+        },
+        { provide: LinkService, useValue: { online: () => online, options } },
+        { provide: WorkspaceStore, useValue: { workspaces } },
+      ],
+    });
+    svc = TestBed.inject(TicketMoveService);
+    await settle();
+  }
+
+  beforeEach(() => {
+    online.set(true);
+    workspaces.set([ws()]);
+    mac = new Machine();
+    box = new Machine();
+    box.next = 1000;
+    calls = [];
+    cut = null;
+    writes = 0;
+    options = vi.fn(async () => {});
+  });
+
+  it('moves a ticket: held, carried, created, removed, released', async () => {
+    const id = mac.add('Ship it');
+    await start();
+    calls = [];
+    const got = await svc.move('w1', id, 'r1');
+    expect(got).toEqual({ workspaceId: 'r1', id: 1000 });
+    expect(calls).toEqual([
+      'mac ticket_move_out', 'mac ticket_move_file', 'box ticket_move_put', 'box ticket_move_in', 'mac ticket_move_end', 'box ticket_move_end',
+    ]);
+    expect([mac.tickets.size, box.tickets.get(1000), box.held(1000)]).toEqual([0, 'Ship it', false]);
+  });
+
+  // out, put, in, end remove, end settle
+  for (const back of [false, true]) {
+    for (let at = 1; at <= 5; at++) {
+      for (const after of [false, true]) {
+        it(`${back ? 'back' : 'there'}: cut ${after ? 'after' : 'before'} write ${at} leaves one ticket, not held`, async () => {
+          const source = back ? box : mac;
+          const id = source.add('Ship it');
+          await start();
+          cut = { at, after };
+          writes = 0;
+          await svc.move(back ? 'r1' : 'w1', id, back ? 'w1' : 'r1').catch(() => {});
+          cut = null;
+          await settle();
+          online.set(true);
+          await settle();
+          const left = [mac, box].flatMap((m) => [...m.tickets.keys()].map((t) => ({ title: m.tickets.get(t), held: m.held(t) })));
+          expect(left).toEqual([{ title: 'Ship it', held: false }]);
+        });
+      }
+    }
+  }
+
+  it('says a cut-off move finishes later', async () => {
+    const id = mac.add('Ship it');
+    await start();
+    cut = { at: 3, after: true };
+    writes = 0;
+    await expect(svc.move('w1', id, 'r1')).rejects.toThrow('Moving to devbox. It finishes when devbox is back.');
+  });
+
+  it('a move and a settle of one workspace never overlap', async () => {
+    const id = mac.add('Ship it');
+    await start();
+    calls = [];
+    const move = svc.move('w1', id, 'r1');
+    const after = svc.settle('w1');
+    await Promise.all([move, after]);
+    expect(calls.slice(-2)).toEqual(['mac ticket_moves', 'box ticket_moves']);
+    expect(calls.indexOf('mac ticket_moves')).toBe(6);
+  });
+
+  it('Keep it here releases it while the other machine is away', async () => {
+    const id = mac.add('Ship it');
+    await start();
+    cut = { at: 3, after: true };
+    writes = 0;
+    await svc.move('w1', id, 'r1').catch(() => {});
+    cut = null;
+    await svc.keep('w1', id);
+    expect(mac.held(id)).toBe(false);
+    await settle();
+    online.set(true);
+    await settle();
+    expect([mac.tickets.size, box.tickets.size]).toEqual([1, 0]);
+  });
+
+  it('an older remote cannot move tickets, and nothing is thrown on connect', async () => {
+    box.older = true;
+    workspaces.set([ws({ numbered: false })]);
+    await start();
+    expect(svc.blocked('w1')()).toBe('older');
+    expect(options).not.toHaveBeenCalled();
+    online.set(false);
+    expect(svc.blocked('w1')()).toBe('offline');
+  });
+
+  for (const [a, b, want] of [[48, 13, 1000], [1000, 7, 2000], [13, 1000, 1000]]) {
+    it(`numbers ${a} and ${b} leave the remote at ${want}, once`, async () => {
+      mac.next = a;
+      box.next = b;
+      workspaces.set([ws({ numbered: false })]);
+      await start();
+      expect([mac.next, box.next]).toEqual([a, want]);
+      expect(options).toHaveBeenCalledExactlyOnceWith('w1', { numbered: true });
+      expect(calls.filter((c) => c === 'box board_numbers').length).toBe(want === b ? 1 : 2);
+    });
+  }
+
+  it('uses This Mac’s own connection for this Mac', async () => {
+    await start();
+    expect(LOCAL).toBeTruthy();
+    expect(calls[0]).toBe('mac ticket_moves');
+  });
+});

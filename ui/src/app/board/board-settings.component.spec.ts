@@ -2,6 +2,13 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { BoardConfigDto, BrowserStateDto, HmuxApi } from '../api.service';
 import { BoardSettingsComponent } from './board-settings.component';
+import { signal } from '@angular/core';
+import type { WorkspaceDto } from '../api.service';
+import { LinkService } from '../link/link.service';
+import { MOCK_LINK } from '../link/mock-link';
+import { SharedSettingsService } from '../link/shared-settings.service';
+import { RemotesService } from '../remotes.service';
+import { WorkspaceStore } from '../workspace-store';
 
 const EFFECTIVE: Record<string, unknown> = {
   auto_start: true, max_concurrent: 2, base_branch: null, check_command: '', check_timeout_secs: 900,
@@ -473,4 +480,83 @@ describe('BoardSettingsComponent', () => {
       expect(row(on.el, 'unattended').textContent).not.toContain(note);
     });
   });
+
+  describe('check command and Run at once by machine', () => {
+    const far = signal<Record<string, unknown> | null>(null);
+    const online = signal(true);
+    let setRemote: ReturnType<typeof vi.fn>;
+    const local: WorkspaceDto = { id: 'w1', name: 'app', path: '/a', agents: [], groups: [], isRepo: true };
+
+    async function open(w: Partial<WorkspaceDto>, effective = EFFECTIVE) {
+      setRemote = vi.fn(async () => {});
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: WorkspaceStore, useValue: { workspaces: signal([{ ...local, ...w }]), workspace: () => null, workspaceOf: () => null } },
+          { provide: RemotesService, useValue: { remotes: signal([]), status: signal({}) } },
+          { provide: LinkService, useValue: { online: () => online, state: () => signal(null), candidates: async () => [] } },
+          { provide: SharedSettingsService, useValue: { remote: () => far, left: () => signal([]), preview: async () => [], setRemote } },
+        ],
+      });
+      return setup('w1', [], effective);
+    }
+    const warnings = (el: HTMLElement) => [...row(el, 'check_command').querySelectorAll('[role="note"]')].map((n) => n.textContent!.trim());
+    const here = 'No check command: tickets here merge without hmux running any checks.';
+    const there = 'No check command on devbox: tickets there merge without hmux running any checks.';
+
+    beforeEach(() => {
+      far.set(null);
+      online.set(true);
+    });
+
+    it('warns while a repo has no check command, until one is saved', async () => {
+      const { el, f, api } = await open({});
+      expect(warnings(el)).toEqual([here]);
+      const input = row(el, 'check_command').querySelector('input')!;
+      input.value = 'npm test';
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new Event('blur'));
+      await settle(f);
+      expect(api.boardConfigSet).toHaveBeenCalledWith('w1', { check_command: 'npm test' });
+      expect(warnings(el)).toEqual([]);
+      expect(el.querySelectorAll('[data-key="max_concurrent"] input').length).toBe(1);
+    });
+
+    it('not for a plain folder or the home workspace', async () => {
+      expect(warnings((await open({ isRepo: false })).el)).toEqual([]);
+      TestBed.resetTestingModule();
+      expect(warnings((await open({ isHome: true })).el)).toEqual([]);
+    });
+
+    it('warns for a remote workspace that is not linked, until a command is saved', async () => {
+      const { el, f } = await open({ connectionId: 'r1' });
+      expect(warnings(el)).toEqual([here]);
+      const input = row(el, 'check_command').querySelector('input')!;
+      input.value = 'npm test';
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new Event('blur'));
+      await settle(f);
+      expect(warnings(el)).toEqual([]);
+    });
+
+    it('warns for the remote too, and shows one Run at once per machine', async () => {
+      far.set({ check_command: '  ', max_concurrent: 3 });
+      const { el, f } = await open({ link: { ...MOCK_LINK, remoteName: 'devbox' } });
+      expect(warnings(el)).toEqual([here, there]);
+      const run = row(el, 'max_concurrent');
+      expect(run.textContent).toContain('Tickets running in parallel, on each machine.');
+      const [mac, remote] = [...run.querySelectorAll('input')];
+      expect([mac.value, remote.value]).toEqual(['2', '3']);
+      remote.value = '4';
+      remote.dispatchEvent(new Event('input'));
+      remote.dispatchEvent(new Event('blur'));
+      await settle(f);
+      expect(setRemote).toHaveBeenCalledWith('w1', 'max_concurrent', 4);
+      far.set({ check_command: 'make', max_concurrent: 4 });
+      online.set(false);
+      await settle(f);
+      expect(warnings(el)).toEqual([here]);
+      expect(remote.disabled).toBe(true);
+    });
+  });
+
 });

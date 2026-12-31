@@ -62,6 +62,10 @@ const click = (el: Element | null) => (el as HTMLElement).click();
 const btn = (el: HTMLElement, text: string) => [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === text) ?? null;
 
 describe('TicketDrawerComponent', () => {
+  it('says where the ticket runs, for a linked workspace only', async () => {
+    const { el } = await setup(ticket({ state: 'in_progress' }));
+    expect(el.querySelector<HTMLElement>('.rail hmx-runs-on')!.hidden).toBe(true);
+  });
   it('timeline lists events in order', async () => {
     const { el } = await setup(ticket(), {
       events: [

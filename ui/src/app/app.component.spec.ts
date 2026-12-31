@@ -8,6 +8,8 @@ import { BurnerPopup } from './burner-popup';
 import { SubagentNames } from './subagent-names.service';
 import { PhoneAlertsService } from './phone-alerts.service';
 import { LinkService } from './link/link.service';
+import { SharedSettingsService } from './link/shared-settings.service';
+import { TicketMoveService } from './link/ticket-move.service';
 import { RemotesService } from './remotes.service';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -71,8 +73,6 @@ class StubPane {
 @Component({ selector: 'hmx-board', template: '' })
 class StubBoard {
   claude = input(true);
-  machines = input<{ name: string; far: boolean; away: boolean } | null>(null);
-  machine = output<boolean>();
   addClaude = output<void>();
   workspaceId = input.required<string>();
   workspaceName = input<string>('');
@@ -80,7 +80,7 @@ class StubBoard {
   agentLimits = input<Record<string, number>>({});
   notify = output<string>();
   openTab = output<string>();
-  openTicketTab = output<number>();
+  openTicketTab = output<{ workspaceId: string; id: number }>();
 }
 
 @Component({ selector: 'hmx-ticket-page', template: '', providers: [{ provide: TicketPageComponent, useExisting: StubTicketPage }] })
@@ -241,6 +241,9 @@ function setup(
       { provide: ServerCalls, useValue: { lastActions: signal(new Map()), watchActions: () => () => {} } },
       { provide: RemotesService, useValue: remotesStub },
       { provide: LinkService, useFactory: linkStarted },
+      // They work between the two machines on their own: their specs cover that.
+      { provide: SharedSettingsService, useValue: {} },
+      { provide: TicketMoveService, useValue: {} },
       { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]), start: () => {} } },
       { provide: AgentMenuService, useValue: menu },
       { provide: WorkspaceMenuService, useValue: wsMenu },
@@ -1337,7 +1340,7 @@ describe('AppComponent', () => {
     const openFromBoard = async (f: any, id: number) => {
       el(f).querySelector<HTMLButtonElement>('.chrome button.board-btn')!.click();
       await settle(f);
-      (f.debugElement.query((d: any) => d.name === 'hmx-board').componentInstance as StubBoard).openTicketTab.emit(id);
+      (f.debugElement.query((d: any) => d.name === 'hmx-board').componentInstance as StubBoard).openTicketTab.emit({ workspaceId: 'w1', id });
       await settle(f);
     };
     const twoWs: StateDto = {
@@ -8101,9 +8104,9 @@ describe('AppComponent with a linked workspace', () => {
 
   beforeEach(() => ['hmux.linked.offline', 'hmux.overview.folds', 'hmux.sideRail', 'hmux.ticketTabs.w1', 'hmux.ticketTabs.far'].forEach((k) => localStorage.removeItem(k)));
 
-  async function open(state: StateDto = linkedState, up = true) {
+  async function open(state: StateDto = linkedState, up = true, over: Record<string, unknown> = {}) {
     const getState = vi.fn(async () => state);
-    const h = setup(state, { getState });
+    const h = setup(state, { getState, ...over });
     h.remotes.remotes.set([{ id: 'r1', name: 'devbox' }]);
     h.remotes.status.set({ r1: { state: up ? 'connected' : 'offline' } });
     const f = TestBed.createComponent(AppComponent);
@@ -8243,17 +8246,97 @@ describe('AppComponent with a linked workspace', () => {
     expect((f.componentInstance as any).menuWorkspaces().map((w: any) => w.id)).toEqual(['w1', 'far']);
   });
 
-  it('the board is the machine’s of the tab, with a switch to the other’s', async () => {
-    const { f } = await open();
+  /** Each machine's board: the Mac has T-4 to do, the remote T-7 and T-8. */
+  const boards = () => {
+    const t = (id: number, title: string) => ({ id, title, state: 'backlog', position: id, updatedMs: 0, plan: [], planStage: 'talk' });
+    return vi.fn(async (ws: string) => ({
+      isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], running: 0, maxConcurrent: 1,
+      tickets: ws === 'w1' ? [t(4, 'mine')] : [t(7, 'theirs'), t(8, 'more')],
+    }));
+  };
+  const board = (f: any) => f.debugElement.query((d: any) => d.componentInstance instanceof StubBoard)?.componentInstance as StubBoard | undefined;
+
+  for (const up of [true, false]) {
+    it(`⌘B on a remote tab opens the pair’s one board, ${up ? 'connected' : 'away'}`, async () => {
+      const { f } = await open({ ...linkedState, selectedWorkspaceId: 'far' }, up, { boardState: boards() });
+      const app = f.componentInstance as any;
+      app.toggleBoard();
+      await settle(f);
+      expect(board(f)!.workspaceId()).toBe('w1');
+    });
+  }
+
+  it('a remote card opens its ticket in the remote workspace, named while the Mac’s board is loaded', async () => {
+    const { f, el } = await open(linkedState, true, { boardState: boards() });
     const app = f.componentInstance as any;
     app.toggleBoard();
     await settle(f);
-    const board = () => f.debugElement.query((d) => d.componentInstance instanceof StubBoard).componentInstance as StubBoard;
-    expect([board().workspaceId(), board().machines()]).toEqual(['w1', { name: 'devbox', far: false, away: false }]);
-    board().machine.emit(true);
+    board(f)!.openTicketTab.emit({ workspaceId: 'far', id: 7 });
     await settle(f);
-    expect([board().workspaceId(), board().machines()?.far]).toEqual(['far', true]);
+    expect(app.workspace().id).toBe('far');
+    expect(app.ticketTabOpen()).toBe(7);
+    await app.boardSvc.open('w1');
+    await settle(f);
+    expect(app.ticketTabName(7, 'far')).toBe('T-7 theirs');
+    expect(el.querySelector('[data-ticket="7"]')?.textContent).toContain('theirs');
   });
+
+  it('the board icon counts both machines’ tickets', async () => {
+    const { f } = await open(linkedState, true, { boardState: boards() });
+    expect((f.componentInstance as any).boardCount()).toBe(3);
+  });
+
+  it('an unlinked remote workspace opens its own board', async () => {
+    const alone = { workspaces: [{ ...mac, link: undefined }, far], selectedWorkspaceId: 'far' } as unknown as StateDto;
+    const { f } = await open(alone, true, { boardState: boards() });
+    (f.componentInstance as any).toggleBoard();
+    await settle(f);
+    expect(board(f)!.workspaceId()).toBe('far');
+  });
+
+  it('a ticket moved to the other machine opens there, its old tab closed', async () => {
+    const { f, el } = await open(linkedState, true, { boardState: boards() });
+    const app = f.componentInstance as any;
+    app.openTicket('w1', 4);
+    await settle(f);
+    app.ticketEditor.moved.set({ from: { ws: 'w1', id: 4 }, to: { ws: 'far', id: 7 } });
+    await settle(f);
+    expect([app.workspace().id, app.ticketTabOpen()]).toEqual(['far', 7]);
+    expect(app.ticketTabs.tabs('w1')).toEqual([]);
+    app.ticketEditor.moved.set({ from: { ws: 'far', id: 7 }, to: { ws: 'w1', id: 0 } });
+    await settle(f);
+    expect([app.workspace().id, app.ticketTabOpen()]).toEqual(['w1', 0]);
+  });
+
+  const ways = [
+    ['+', (app: any) => app.newTicket()],
+    ['⌘K', (app: any) => app.newTicket({ title: 'x' })],
+    ['⌘K with a plan', (app: any) => app.newTicket({ plan: 'x' })],
+  ] as const;
+  const onRemote = { ...linkedState, workspaces: [{ ...mac, link: { ...link, newOnRemote: true } }, far] };
+  for (const [name, make] of ways) {
+    for (const [case_, state, up, from, to] of [
+      ['by default on this Mac, from the remote’s tab too', linkedState, true, 'far', 'w1'],
+      ['on the remote when set so', onRemote, true, 'w1', 'far'],
+      ['on this Mac while the remote is away', onRemote, false, 'w1', 'w1'],
+    ] as const) {
+      it(`a new ticket from ${name} is made ${case_}`, async () => {
+        localStorage.clear(); // An earlier case's blank page would come back.
+        const ticketCreate = vi.fn(async () => ({ id: 9, updatedMs: 1 }));
+        const { f } = await open({ ...state, selectedWorkspaceId: from } as unknown as StateDto, up, { ticketCreate, ticketPlanOpen: vi.fn(async () => 'p1') });
+        const app = f.componentInstance as any;
+        make(app);
+        await settle(f);
+        // What counts is the machine: the page is there, and anything saved went there.
+        expect([app.workspace().id, app.ticketTabs.tabs(to).length > 0]).toEqual([to, true]);
+        expect(ticketCreate.mock.calls.map((c: unknown[]) => c[0])).toEqual(ticketCreate.mock.calls.map(() => to));
+        // The planning flow runs on after this: let it end here, not in the next test.
+        for (let i = 0; i < 5; i++) await settle(f);
+        f.destroy();
+        localStorage.clear();
+      });
+    }
+  }
 
   it('a twin kept from memory is not asked for anything until it is fetched again', async () => {
     const { h, el, f, getState } = await open();
@@ -8287,8 +8370,8 @@ describe('AppComponent with a linked workspace', () => {
   it('Git and Files from the remote’s board are the Mac’s', async () => {
     const { f } = await open();
     const app = f.componentInstance as any;
+    app.switchWorkspace('far');
     app.toggleBoard();
-    app.showBoardOf(true);
     await settle(f);
     app.openFiles();
     await settle(f);
@@ -8317,8 +8400,8 @@ describe('AppComponent with a linked workspace', () => {
   it('the Git pane opens and closes beside the remote’s board without leaving it, showing the Mac’s', async () => {
     const { f } = await open();
     const app = f.componentInstance as any;
+    app.switchWorkspace('far');
     app.toggleBoard();
-    app.showBoardOf(true);
     await settle(f);
     app.gitRepo.set(true);
     for (const shown of [!app.gitPaneShown(), app.gitPaneShown()]) {

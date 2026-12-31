@@ -507,6 +507,15 @@ pub struct WorkspaceLink {
     pub auto_bring_in: bool,
     #[serde(default)]
     pub push_after: bool,
+    /// Tickets the owner makes are made on the remote.
+    #[serde(default)]
+    pub new_on_remote: bool,
+    /// The Mac's board settings are copied to the remote.
+    #[serde(default)]
+    pub share_settings: bool,
+    /// The remote's ticket counter has made its jump.
+    #[serde(default)]
+    pub numbered: bool,
     /// The last Bring in, while it can be undone.
     #[serde(default)]
     pub undo: Option<LinkUndo>,
@@ -3897,6 +3906,9 @@ mod tests {
             remote_path: "/home/sam/code".into(),
             auto_bring_in: true,
             push_after: false,
+            new_on_remote: false,
+            share_settings: false,
+            numbered: false,
             undo: Some(LinkUndo {
                 before: "a".repeat(40),
                 after: "b".repeat(40),

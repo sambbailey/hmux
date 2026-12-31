@@ -136,6 +136,10 @@ fn private_refs(remote_id: &str) -> [String; 3] {
 
 /// Drop the link and the private refs of its remote.
 pub fn remove<H: Host>(host: &H, workspace_id: &str) -> Result<(), String> {
+    // No page will finish a move now: each held ticket stays where it is.
+    if let Some(engine) = host.ticket_engine() {
+        crate::tickets::moves::keep_all(engine, workspace_id).map_err(|e| format!("{e:#}"))?;
+    }
     let mut remote = None;
     host.state()
         .update_link(
@@ -166,12 +170,18 @@ fn delete_ref(repo: &Path, name: &str) {
         .output();
 }
 
-pub fn set_options<H: Host>(
-    host: &H,
-    workspace_id: &str,
-    auto_bring_in: bool,
-    push_after: bool,
-) -> Result<(), String> {
+/// The link's settings; `None` keeps what it is.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LinkOptions {
+    pub auto_bring_in: Option<bool>,
+    pub push_after: Option<bool>,
+    pub new_on_remote: Option<bool>,
+    pub share_settings: Option<bool>,
+    pub numbered: Option<bool>,
+}
+
+pub fn set_options<H: Host>(host: &H, workspace_id: &str, o: &LinkOptions) -> Result<(), String> {
     host.state()
         .update_link(
             workspace_id,
@@ -179,8 +189,17 @@ pub fn set_options<H: Host>(
                 let l = l
                     .as_mut()
                     .ok_or_else(|| anyhow::anyhow!("this workspace is not linked"))?;
-                l.auto_bring_in = auto_bring_in;
-                l.push_after = push_after;
+                for (field, value) in [
+                    (&mut l.auto_bring_in, o.auto_bring_in),
+                    (&mut l.push_after, o.push_after),
+                    (&mut l.new_on_remote, o.new_on_remote),
+                    (&mut l.share_settings, o.share_settings),
+                    (&mut l.numbered, o.numbered),
+                ] {
+                    if let Some(v) = value {
+                        *field = v;
+                    }
+                }
                 Ok(())
             },
             &mut AppSink(host.clone()),
@@ -251,6 +270,9 @@ fn set_at<H: Host>(
         remote_path: end.path.clone(),
         auto_bring_in: false,
         push_after: false,
+        new_on_remote: false,
+        share_settings: true,
+        numbered: false,
         undo: None,
         skip_tip: None,
     };

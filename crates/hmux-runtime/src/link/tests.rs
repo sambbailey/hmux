@@ -768,11 +768,19 @@ fn push_off_never_touches_origin() {
     assert_eq!(refs(&t.origin), before);
 }
 
+fn push_on(h: &TestHost) {
+    let o = LinkOptions {
+        push_after: Some(true),
+        ..Default::default()
+    };
+    set_options(h, &h.ws, &o).unwrap();
+}
+
 #[test]
 fn push_on_pushes_base() {
     let t = twin();
     let mac = ready(&t);
-    set_options(&mac, &mac.ws, false, true).unwrap();
+    push_on(&mac);
     assert_eq!(
         bring(&mac),
         Some(Outcome::Done {
@@ -801,7 +809,7 @@ fn a_refused_push_keeps_base_and_says_why() {
     let mac = ready(&t);
     move_origin(&t);
     let origin = head(&t.origin);
-    set_options(&mac, &mac.ws, false, true).unwrap();
+    push_on(&mac);
     let Some(Outcome::PushFailed { message }) = bring(&mac) else {
         panic!("push should be refused");
     };
@@ -1120,6 +1128,65 @@ fn a_push_made_elsewhere_ends_undo_and_shows_as_pushed() {
         s.outcome,
         Some(Outcome::Done { pushed: true, .. })
     ));
+}
+
+#[test]
+fn a_link_from_before_shared_settings_loads_with_them_off() {
+    let old = json!({ "remoteId": "d", "remoteName": "devbox", "remoteWorkspaceId": "r", "remotePath": "/p" });
+    let l: WorkspaceLink = serde_json::from_value(old).unwrap();
+    assert!(!l.new_on_remote && !l.share_settings && !l.numbered);
+}
+
+#[test]
+fn a_new_link_shares_settings_and_options_change_one_at_a_time() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    let of = |h: &TestHost| link_of(h, &h.ws).unwrap();
+    let l = of(&mac);
+    assert!(l.share_settings && !l.new_on_remote && !l.numbered);
+    push_on(&mac);
+    let o = LinkOptions {
+        new_on_remote: Some(true),
+        ..Default::default()
+    };
+    set_options(&mac, &mac.ws, &o).unwrap();
+    let after = of(&mac);
+    assert_eq!(
+        after,
+        WorkspaceLink {
+            new_on_remote: true,
+            push_after: true,
+            ..l
+        }
+    );
+}
+
+#[test]
+fn unlinking_releases_a_ticket_on_its_way() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    let engine = mac.ticket_engine().unwrap();
+    let id = engine
+        .create(
+            &mac.ws,
+            crate::tickets::NewTicket {
+                title: "one".into(),
+                description: String::new(),
+                acceptance: String::new(),
+                created_by: crate::tickets::CreatedBy::User,
+                proposed: true,
+                screenshots: vec![],
+                starts_after: None,
+                kind: crate::tickets::TicketKind::Task,
+                parent_id: None,
+            },
+        )
+        .unwrap()
+        .id;
+    crate::tickets::moves::move_out(engine, &mac.ws, id, "devbox").unwrap();
+    remove(&mac, &mac.ws).unwrap();
+    let rows = crate::tickets::moves::moves(engine, &mac.ws).unwrap();
+    assert_eq!(rows[0].status, "kept");
 }
 
 /// A check that waits for `gate` to exist, on `h`'s board, submitted for a
