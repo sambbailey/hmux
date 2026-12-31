@@ -4327,12 +4327,17 @@ fn new_agent_look_is_one_nobody_on_the_team_has() {
 
 mod waiting_plans {
     use super::*;
+    use crate::acp_runtime::app::AppAcpSink;
+    use crate::acp_runtime::tests::{launcher, Fake, Script};
     use crate::acp_runtime::TicketTools;
+    use crate::acp_runtime::{AcpRuntime, AcpTabState, LaunchError, Launcher, Spawned};
     use crate::tickets::autoplan::Phase;
     use crate::tickets::db::Db;
     use crate::tickets::engine::AgentEvent;
     use crate::tickets::fake_host::{FakeHost, HostCall};
+    use crate::tickets::host::AppTicketHost;
     use crate::tickets::{CreatedBy, NewTicket, PlanStep, StepStatus, TicketKind};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
     struct Board {
         h: TestHost,
@@ -4766,5 +4771,204 @@ mod waiting_plans {
         let ticket = b.eng.with_db(|db| db.ticket(&b.ws[0], t)).unwrap().unwrap();
         assert!(ticket.proposed, "as the ticket page does");
         assert!(ticket.plan_approved_ms.is_none());
+    }
+
+    /// The real ticket host and chat runtime, on a scripted adapter.
+    struct Real {
+        b: Board,
+        rt: AcpRuntime,
+        adapter: Fake,
+        /// New adapters fail to start.
+        broken: Arc<AtomicBool>,
+        /// New adapters start and never answer.
+        mute: Arc<AtomicBool>,
+    }
+
+    fn real() -> Real {
+        let dirs = tempfile::tempdir().unwrap();
+        let (one, two) = (dirs.path().join("one"), dirs.path().join("two"));
+        git_repo(&one);
+        git_repo(&two);
+        let mut h = host_with(|c| c.local_server = true);
+        let (scripted, adapter) = launcher(Script::default());
+        let broken = Arc::new(AtomicBool::new(false));
+        let mute = Arc::new(AtomicBool::new(false));
+        let (fails, silent) = (broken.clone(), mute.clone());
+        let held = Mutex::new(Vec::new());
+        let l: Launcher = Arc::new(move |agent, cwd, acp| {
+            if fails.load(SeqCst) {
+                return Err(LaunchError::AdapterMissing("gone".into()));
+            }
+            if silent.load(SeqCst) {
+                let (stdin_end, stdin) = std::io::pipe().unwrap();
+                let (stdout, stdout_end) = std::io::pipe().unwrap();
+                let (stderr, stderr_end) = std::io::pipe().unwrap();
+                // Kept open: the adapter is there and says nothing.
+                held.lock()
+                    .unwrap()
+                    .push((stdin_end, stdout_end, stderr_end));
+                return Ok(Spawned {
+                    stdin: Box::new(stdin),
+                    stdout: Box::new(stdout),
+                    stderr: Box::new(stderr),
+                    kill: Box::new(|| {}),
+                    persistent: false,
+                    host_pid: 0,
+                });
+            }
+            scripted(agent, cwd, acp)
+        });
+        let sink = Arc::new(AppAcpSink(h.clone()));
+        let rt = AcpRuntime::new(h.state.core.clone(), sink, l);
+        assert!(h.state.acp.set(rt.clone()).is_ok());
+        let db = Db::open(&dirs.path().join("board.db")).unwrap();
+        let eng = TicketEngine::new(db, Arc::new(AppTicketHost::new(h.clone())));
+        h.engine = Some(eng.clone());
+        let ws = {
+            let mut store = crate::app_state::lock(&h.state.core.store);
+            [("one", &one), ("two", &two)].map(|(name, dir)| {
+                let id = store.add_workspace(name, dir).unwrap().0;
+                store.workspace_mut(&id).unwrap().trusted = true;
+                id.0
+            })
+        };
+        let b = Board {
+            h,
+            agents: Arc::new(FakeHost::new(None, dirs.path().join("unused"))),
+            eng,
+            ws,
+            _dirs: dirs,
+        };
+        Real {
+            b,
+            rt,
+            adapter,
+            broken,
+            mute,
+        }
+    }
+
+    impl Real {
+        fn until(&self, what: &str, f: impl Fn() -> bool) {
+            let start = std::time::Instant::now();
+            while !f() {
+                assert!(start.elapsed().as_secs() < 5, "timed out: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
+        fn idle(&self, agent: &str) {
+            self.until("planner idle", || {
+                self.rt.state(agent) == AcpTabState::Ready
+            });
+        }
+
+        fn delivered(&self, text: &str) {
+            self.until(text, || {
+                let seen = self.adapter.seen.lock().unwrap();
+                seen.prompt_texts.iter().any(|t| t.contains(text))
+            });
+        }
+
+        fn refused(&self, key: &str, reply: Value) {
+            let args = json!({"key": key, "reply": reply});
+            assert!(dispatch(&self.b.h, "answer_open_question", args).is_err());
+        }
+
+        fn ticket(&self, ws: usize, id: u32) -> crate::tickets::Ticket {
+            let t = self.b.eng.with_db(|db| db.ticket(&self.b.ws[ws], id));
+            t.unwrap().unwrap()
+        }
+
+        fn answers(&self, ws: usize, id: u32) -> usize {
+            let events = self.b.eng.with_db(|db| db.events(&self.b.ws[ws], id));
+            let events = events.unwrap();
+            events.iter().filter(|e| e.kind == "plan_answer").count()
+        }
+    }
+
+    fn pick() -> Value {
+        json!({"type": "fields", "content": {"q0": "0"}})
+    }
+
+    #[test]
+    fn an_answer_reaches_a_planner_held_since_a_stop() {
+        let r = real();
+        let (t, agent) = r.b.planned(0, CreatedBy::Chat, "Keep a log");
+        r.idle(&agent);
+        r.b.ask(&agent, "Where?");
+        crate::stop_all::stop_all(&r.b.h).unwrap();
+        let key = r.b.keys().remove(0);
+        // Still stopped: refused, and nothing is recorded.
+        r.refused(&key, pick());
+        assert_eq!(r.b.keys(), std::slice::from_ref(&key));
+        assert_eq!(r.answers(0, t), 0);
+        crate::stop_all::reopened(&r.b.h).unwrap();
+        assert!(r.b.h.state.core.holds_agent(&agent));
+        assert!(r.b.answer(&key, pick()));
+        r.delivered("SQLite");
+    }
+
+    #[test]
+    fn request_changes_while_stopped_leaves_the_ticket_as_it_was() {
+        let r = real();
+        let (t, agent) = r.b.ready(1, "Show uptime");
+        r.idle(&agent);
+        crate::stop_all::stop_all(&r.b.h).unwrap();
+        let key = r.b.keys().remove(0);
+        r.refused(&key, json!({"type": "changes", "text": "Smaller."}));
+        assert!(!r.ticket(1, t).proposed);
+        assert_eq!(r.b.keys(), [key]);
+    }
+
+    #[test]
+    fn a_planner_that_crashed_still_gets_answers_and_changes() {
+        let r = real();
+        r.broken.store(true, SeqCst);
+        let (_, one) = r.b.planned(0, CreatedBy::Chat, "Keep a log");
+        let (_, two) = r.b.ready(1, "Show uptime");
+        for agent in [&one, &two] {
+            assert!(matches!(r.rt.state(agent), AcpTabState::Crashed { .. }));
+        }
+        r.b.ask(&one, "Where?");
+        r.broken.store(false, SeqCst);
+        for key in r.b.keys() {
+            let reply = match key.starts_with("plan:") {
+                true => pick(),
+                false => json!({"type": "changes", "text": "Smaller."}),
+            };
+            assert!(r.b.answer(&key, reply));
+        }
+        r.delivered("SQLite");
+        r.delivered("Smaller.");
+    }
+
+    #[test]
+    fn a_plan_is_not_approvable_while_its_planner_starts_on_the_changes() {
+        let r = real();
+        let (t, agent) = r.b.ready(0, "Stop dead services");
+        r.idle(&agent);
+        r.rt.stop(&agent);
+        r.mute.store(true, SeqCst);
+        let key = r.b.keys().remove(0);
+        let changes = json!({"type": "changes", "text": "Smaller."});
+        assert!(r.b.answer(&key, changes.clone()));
+        assert_eq!(r.rt.state(&agent), AcpTabState::Starting);
+        assert!(r.b.list().is_empty());
+        assert!(!r.b.answer(&key, json!({"type": "approve"})));
+        assert!(!r.b.answer(&key, changes));
+        assert!(r.ticket(0, t).plan_approved_ms.is_none());
+    }
+
+    #[test]
+    fn a_plan_stays_listed_while_its_chat_is_only_opened() {
+        let r = real();
+        let (_, agent) = r.b.ready(0, "Stop dead services");
+        r.idle(&agent);
+        r.rt.stop(&agent);
+        r.mute.store(true, SeqCst);
+        assert!(r.rt.resume(&agent));
+        assert_eq!(r.rt.state(&agent), AcpTabState::Starting);
+        assert_eq!(r.b.keys().len(), 1);
     }
 }

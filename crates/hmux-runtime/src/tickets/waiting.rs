@@ -1,7 +1,7 @@
 //! Backlog tickets whose planning waits on the owner: a planner's question, or
 //! a finished plan to approve. For answering them away from the ticket page.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use hmux_core::must_ask::MustAsk;
 use serde_json::json;
 
@@ -157,36 +157,39 @@ pub(crate) fn plan_waits(eng: &TicketEngine, project: &str) -> Result<Vec<PlanWa
         }
         Ok::<_, anyhow::Error>(out)
     })?;
-    // A planner revising its plan: there is nothing to approve yet.
+    // A planner revising its plan, or with what to revise still on its way:
+    // there is nothing to approve yet.
     Ok(found
         .into_iter()
         .filter(|w| {
             !matches!(w.what, Wait::Ready { .. })
-                || !w.planner.as_ref().is_some_and(|p| eng.host().agent_busy(p))
+                || !w
+                    .planner
+                    .as_ref()
+                    .is_some_and(|p| eng.host().agent_busy(p) || eng.host().message_waits(p))
         })
         .collect())
 }
 
-/// Send `text` to a planning chat as the owner's message, as the ticket page
-/// does. Returns the chat.
-pub(crate) fn tell_planner(
+/// The planning chat of T-`ticket`, when the owner's message can be sent to it
+/// now. Ask before changing anything on the strength of sending one.
+pub(crate) fn reachable_planner<'a>(
     eng: &TicketEngine,
     ticket: u32,
-    planner: Option<&str>,
-    text: &str,
-) -> Result<()> {
-    let label = format!("T-{ticket}");
+    planner: Option<&'a str>,
+) -> Result<&'a str> {
     let Some(agent) = planner else {
-        bail!("{label} has no planning chat. Open it on your Mac.");
+        bail!("T-{ticket} has no planning chat. Open it on your Mac.");
     };
-    // Checked first: the answer is recorded before it is sent.
-    if !eng.host().tab_alive(agent) && !eng.host().resume(agent) {
-        return Err(anyhow!(
-            "{label}'s planning chat could not be started. Open it on your Mac."
-        ));
-    }
+    eng.host().may_tell(agent)?;
+    Ok(agent)
+}
+
+/// Send `text` to a planning chat as the owner's message, as the ticket page
+/// does.
+pub(crate) fn tell_planner(eng: &TicketEngine, agent: &str, text: &str) -> Result<()> {
     eng.on_owner_message(agent, text);
-    eng.host().prompt(agent, text, &[])
+    eng.host().tell(agent, text)
 }
 
 #[cfg(test)]

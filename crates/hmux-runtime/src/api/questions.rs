@@ -18,7 +18,7 @@ use crate::tickets::commands::{
 };
 use crate::tickets::engine::TicketEngine;
 use crate::tickets::plan::ticket_plan_approve;
-use crate::tickets::waiting::{plan_waits, tell_planner, PlanWait, Wait};
+use crate::tickets::waiting::{plan_waits, reachable_planner, tell_planner, PlanWait, Wait};
 use hmux_core::ids::AgentId;
 use hmux_core::store::Store;
 
@@ -522,7 +522,8 @@ pub(crate) fn answer(
                 Reply::Skip => YOUR_PICK.to_string(),
                 _ => return Err(WRONG.into()),
             };
-            to_planner(eng, acp, ticket, planner.as_deref(), &text)?;
+            let agent = reachable_planner(eng, ticket, planner.as_deref()).map_err(full)?;
+            tell_planner(eng, agent, &text).map_err(full)?;
             Ok(true)
         }
         Key::Ready {
@@ -544,10 +545,12 @@ pub(crate) fn answer(
                     ticket_plan_approve(eng, project, ticket).map_err(|e| format!("{e:#}"))?;
                 }
                 Reply::Changes { text } if !text.trim().is_empty() => {
+                    let agent =
+                        reachable_planner(eng, ticket, open.planner.as_deref()).map_err(full)?;
                     // As the ticket page: a message to the planner holds the
                     // ticket. Refused when there is nothing to hold.
                     let _ = ticket_park(eng, project, ticket);
-                    to_planner(eng, acp, ticket, open.planner.as_deref(), text.trim())?;
+                    tell_planner(eng, agent, text.trim()).map_err(full)?;
                 }
                 _ => return Err(WRONG.into()),
             }
@@ -567,17 +570,8 @@ pub(crate) fn answer(
     }
 }
 
-fn to_planner(
-    eng: &TicketEngine,
-    acp: Option<&AcpRuntime>,
-    ticket: u32,
-    planner: Option<&str>,
-    text: &str,
-) -> Result<(), String> {
-    if let (Some(acp), Some(agent)) = (acp, planner) {
-        acp.owner_wrote(agent);
-    }
-    tell_planner(eng, ticket, planner, text).map_err(|e| format!("{e:#}"))
+fn full(e: anyhow::Error) -> String {
+    format!("{e:#}")
 }
 
 #[cfg(test)]
