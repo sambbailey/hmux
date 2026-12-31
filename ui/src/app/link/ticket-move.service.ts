@@ -1,5 +1,5 @@
 import { computed, effect, inject, Injectable, Signal, signal, untracked } from '@angular/core';
-import { WorkspaceDto, WorkspaceLinkDto } from '../api.service';
+import { UnlinkedPairDto, WorkspaceDto, WorkspaceLinkDto } from '../api.service';
 import { LOCAL, RoutingTransport } from '../transport-routing';
 import { WorkspaceStore } from '../workspace-store';
 import { LinkService, olderRemote } from './link.service';
@@ -33,11 +33,18 @@ interface Linked {
   link: WorkspaceLinkDto;
 }
 
+interface Unlinked {
+  home: string;
+  pair: UnlinkedPairDto;
+}
+
 /**
  * Moves a ticket that has not started between the two machines of a linked
  * workspace: held here, created there, removed here, released there. A move cut
  * off part way is finished or taken back at the next connection. Also makes the
- * remote's ticket numbers jump past this Mac's, once per link.
+ * remote's ticket numbers jump past this Mac's, once per link. After an unlink
+ * the Mac finishes the remote's side of a cut-off move when that remote next
+ * connects, by the Mac's own move rows, then forgets the pair.
  */
 @Injectable({ providedIn: 'root' })
 export class TicketMoveService {
@@ -54,6 +61,11 @@ export class TicketMoveService {
     { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
 
+  private readonly unlinked = computed<Unlinked[]>(
+    () => this.store.workspaces().flatMap((w) => (w.connectionId ? [] : (w.unlinked ?? []).map((pair) => ({ home: w.id, pair })))),
+    { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+
   constructor() {
     let up = new Set<string>();
     effect(() => {
@@ -61,6 +73,16 @@ export class TicketMoveService {
       untracked(() => {
         for (const key of now) if (!up.has(key)) void this.arrive(key.split(' ')[0]);
         up = now;
+      });
+    });
+    let back = new Set<string>();
+    effect(() => {
+      const connected = this.links.connected();
+      const here = this.unlinked().filter((u) => connected.includes(u.pair.remoteId));
+      const now = new Map(here.map((u) => [JSON.stringify(u), u]));
+      untracked(() => {
+        for (const [key, u] of now) if (!back.has(key)) void this.finish(u.home, u.pair);
+        back = new Set(now.keys());
       });
     });
   }
@@ -174,6 +196,34 @@ export class TicketMoveService {
         }
       }
     }
+  }
+
+  /**
+   * Finish what an unlink cut off on the remote. Only the remote's held rows
+   * are ended: the Mac's own may belong to a newer link. Errors, an older
+   * remote's included, wait for the next connection.
+   */
+  private finish(home: string, pair: UnlinkedPairDto): Promise<void> {
+    const mac: Side = { conn: LOCAL, ws: home, name: 'This Mac' };
+    const far: Side = { conn: pair.remoteId, ws: pair.remoteWorkspaceId, name: pair.remoteName };
+    return this.queued(home, async () => {
+      const [mine, theirs] = await Promise.all([this.rows(mac), this.rows(far)]);
+      let left = false;
+      for (const m of theirs) {
+        if (m.status !== 'held') continue;
+        if (m.dir === 'out') {
+          // Refused first, so a late arrival can't follow our keeping it.
+          const here = await this.end(mac, m.key, 'refuse');
+          await this.end(far, m.key, here.status === 'refused' ? 'keep' : 'remove');
+        } else {
+          const out = mine.find((r) => r.key === m.key && r.dir === 'out');
+          if (out?.status === 'moved') await this.end(far, m.key, 'settle');
+          else if (out?.status === 'kept') await this.end(far, m.key, 'drop');
+          else left = true;
+        }
+      }
+      if (!left) await this.links.forget(home, pair);
+    }).catch(() => {});
   }
 
   /** The remote's counter jumps to the next round thousand above both boards. */
