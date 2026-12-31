@@ -14,9 +14,15 @@ use super::list::Server;
 /// 17 bytes longer (`.` and 16 characters).
 const MAX_SOCKET: usize = 103 - 17;
 
-/// The control socket of server `id` in `dir`.
-pub fn socket_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
-    let path = dir.join(id);
+/// A server's control socket in `dir`. Named after the address too: a master
+/// for another one, left by an earlier address, can never serve this one.
+pub fn socket_path(dir: &Path, s: &Server) -> Result<PathBuf, String> {
+    // FNV-1a: the same in every version of hmux, so masters are found again.
+    let text = format!("{} {}", s.id, s.address());
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let path = dir.join(format!("{:012x}", hash >> 16));
     let text = path.to_string_lossy();
     if text.len() > MAX_SOCKET {
         return Err(format!(
@@ -53,8 +59,8 @@ fn options(socket: &Path, more: &[&str]) -> Vec<String> {
     v
 }
 
-fn to(mut args: Vec<String>, s: &Server) -> Vec<String> {
-    args.extend(["--".to_string(), s.address()]);
+fn to(mut args: Vec<String>, address: &str) -> Vec<String> {
+    args.extend(["--".to_string(), address.to_string()]);
     args
 }
 
@@ -64,29 +70,36 @@ pub fn master_argv(s: &Server, socket: &Path) -> Vec<String> {
     let mut v: Vec<String> = ["-f", "-N", "-T"].map(String::from).into();
     v.extend(options(
         socket,
-        &["ControlMaster=yes", "BatchMode=yes", "ConnectTimeout=10"],
+        &[
+            "ControlMaster=yes",
+            "BatchMode=yes",
+            "ConnectTimeout=10",
+            // A quieter one in the owner's config would hide why it failed.
+            "LogLevel=ERROR",
+        ],
     ));
-    to(v, s)
+    to(v, &s.address())
 }
 
 /// The ssh a terminal runs.
 pub fn shell_argv(s: &Server, socket: &Path) -> Vec<String> {
     let mut v = vec!["-t".to_string()];
     v.extend(options(socket, &["ControlMaster=auto"]));
-    let mut v = to(v, s);
+    let mut v = to(v, &s.address());
     v.extend(s.folder.as_deref().map(folder_command));
     v
 }
 
-/// `check` or `exit`, said to the master behind the socket.
-pub fn control_argv(s: &Server, socket: &Path, op: &str) -> Vec<String> {
+/// `check` or `exit`, said to the master behind the socket. ssh wants an
+/// address, but does not compare it with the master's.
+pub fn control_argv(address: &str, socket: &Path, op: &str) -> Vec<String> {
     let mut v: Vec<String> = ["-O", op].map(String::from).into();
     let path = control_path(socket);
     // A `ControlMaster yes` in the owner's config would make ssh connect instead.
     for o in [path.as_str(), "ControlMaster=no", "BatchMode=yes"] {
         v.extend(["-o".to_string(), o.to_string()]);
     }
-    to(v, s)
+    to(v, address)
 }
 
 /// Run there by the login shell: go to the folder if it is there, then a shell.
@@ -114,8 +127,16 @@ pub enum Failure {
     Offline(String),
 }
 
+/// Said for an ssh that was given up after the keeper's limit.
+pub const NO_END: &str = "hmux gave up waiting for the sign-in.";
+
 pub fn failure(stderr: &str) -> Failure {
     let text = stderr.trim();
+    // Connecting has a limit of its own, so this waited for the owner: a key
+    // to touch, or an agent that asks. Asking again and again helps nobody.
+    if text == NO_END {
+        return Failure::SignIn;
+    }
     if text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
         return Failure::HostKeyChanged(text.chars().take(4000).collect());
     }
@@ -186,24 +207,36 @@ mod tests {
         let config = d.path().join("config");
         std::fs::write(
             &config,
-            "Host web.invalid\n ControlPath none\n LocalForward 8080 localhost:80\n",
+            "Host web.invalid\n ControlPath none\n LocalForward 8080 localhost:80\n LogLevel QUIET\n",
         )
         .unwrap();
         let lines = resolved(&config, master_argv(&server(), Path::new("/tmp/s1")));
         assert!(lines.contains(&"controlpath /tmp/s1".to_string()));
+        assert!(lines.contains(&"loglevel ERROR".to_string()));
         assert!(!lines.iter().any(|l| l.starts_with("localforward")));
     }
 
     #[test]
     fn a_long_data_folder_is_refused() {
-        // "/" + dir + "/s1"
-        let dir = |total: usize| PathBuf::from(format!("/{}", "x".repeat(total - 4)));
-        assert_eq!(
-            socket_path(&dir(86), "s1").unwrap().to_string_lossy().len(),
-            86
-        );
-        assert!(socket_path(&dir(87), "s1").is_err());
-        assert!(socket_path(Path::new("/a\"b"), "s1").is_err());
+        // "/" + dir + "/" + 12 characters
+        let dir = |total: usize| PathBuf::from(format!("/{}", "x".repeat(total - 14)));
+        let s = server();
+        let fits = socket_path(&dir(86), &s).unwrap();
+        assert_eq!(fits.to_string_lossy().len(), 86);
+        assert!(socket_path(&dir(87), &s).is_err());
+        assert!(socket_path(Path::new("/a\"b"), &s).is_err());
+    }
+
+    #[test]
+    fn another_address_has_another_socket() {
+        let path = |s: &Server| socket_path(Path::new("/d"), s).unwrap();
+        let (a, mut b) = (server(), server());
+        assert_eq!(path(&a), path(&b));
+        b.user = None;
+        assert_ne!(path(&a), path(&b));
+        b = server();
+        b.id = "s2".into();
+        assert_ne!(path(&a), path(&b));
     }
 
     #[test]
@@ -258,6 +291,7 @@ mod tests {
             "deploy@web: Permission denied (publickey,password).",
             "Host key verification failed.",
             "Received disconnect from 1.2.3.4: Too many authentication failures",
+            NO_END,
         ] {
             assert_eq!(failure(text), Failure::SignIn, "{text}");
         }

@@ -116,6 +116,10 @@ fn wait_state(s: &Servers, id: &str, state: State) {
     wait_for(&format!("{state:?}"), || s.state(id) == state);
 }
 
+fn socket_of(d: &tempfile::TempDir, list: &List, id: &str) -> PathBuf {
+    ssh::socket_path(&d.path().join("ssh"), &list.get(id).unwrap()).unwrap()
+}
+
 /// Long enough for many looks at [`QUICK`].
 fn a_while() {
     std::thread::sleep(Duration::from_millis(150));
@@ -166,7 +170,7 @@ fn a_sign_in_made_in_a_terminal_is_found() {
     let s = start(d.path(), &fake);
     let a = s.add(input("a", StayConnected::Always)).unwrap().id;
     wait_state(&s, &a, State::SignIn);
-    std::fs::write(d.path().join("ssh").join(&a), "").unwrap();
+    std::fs::write(socket_of(&d, s.list(), &a), "").unwrap();
     wait_state(&s, &a, State::Connected);
     assert_eq!(fake.masters(), ["a"]);
 }
@@ -197,7 +201,7 @@ fn a_lost_master_is_replaced() {
     let a = s.add(input("a", StayConnected::Always)).unwrap().id;
     wait_state(&s, &a, State::Connected);
     let before = news.load(Ordering::SeqCst);
-    std::fs::remove_file(d.path().join("ssh").join(&a)).unwrap();
+    std::fs::remove_file(socket_of(&d, s.list(), &a)).unwrap();
     wait_for("a second master", || fake.masters().len() == 2);
     wait_state(&s, &a, State::Connected);
     wait_for("both changes told", || {
@@ -232,7 +236,7 @@ fn a_shell_opened_while_connecting_takes_over() {
     a_while();
     assert_eq!(fake.masters().len(), 1, "no attempt beside the shell's own");
     // The shell signed in and left its master.
-    std::fs::write(d.path().join("ssh").join(&a), "").unwrap();
+    std::fs::write(socket_of(&d, s.list(), &a), "").unwrap();
     wait_state(&s, &a, State::Connected);
 }
 
@@ -274,12 +278,54 @@ fn a_new_address_drops_the_old_connection() {
 }
 
 #[test]
+fn an_address_changed_while_hmux_was_closed_is_not_served_by_the_old_master() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let s = start(d.path(), &fake);
+    let a = s.add(input("a", StayConnected::Always)).unwrap().id;
+    wait_state(&s, &a, State::Connected);
+    let old = socket_of(&d, s.list(), &a);
+    drop(s);
+    let mut i = input("a", StayConnected::Always);
+    i.address = "other".into();
+    let list = List::load(d.path().join("servers.json"));
+    list.edit(&a, i).unwrap();
+    let s = start(d.path(), &fake);
+    wait_state(&s, &a, State::Connected);
+    assert_eq!(fake.masters(), ["a", "other"]);
+    wait_for("the old master's end", || !old.exists());
+    assert_eq!(fake.exits(), ["stray"]);
+}
+
+#[test]
+fn a_shell_that_lost_its_connection_is_told_before_the_next_look() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let slow = Timing {
+        check: 60_000,
+        soon: 60_000,
+        ..QUICK
+    };
+    let s = Servers::start(d.path(), fake.ssh(), slow, false, || {});
+    let a = s.add(input("a", StayConnected::Always)).unwrap().id;
+    wait_state(&s, &a, State::Connected);
+    std::fs::remove_file(socket_of(&d, s.list(), &a)).unwrap();
+    s.lost(&a);
+    wait_for("a new master", || fake.masters().len() == 2);
+    wait_state(&s, &a, State::Connected);
+    // The connection is there: the shell ended with 255 by itself.
+    s.lost(&a);
+    wait_state(&s, &a, State::Connected);
+    assert_eq!(fake.masters().len(), 2);
+}
+
+#[test]
 fn a_stale_socket_is_cleared_before_connecting() {
     let d = tempfile::tempdir().unwrap();
     let list = List::load(d.path().join("servers.json"));
     let a = list.add(input("a", StayConnected::Always)).unwrap().id;
     make_private(&d.path().join("ssh")).unwrap();
-    let socket = d.path().join("ssh").join(&a);
+    let socket = socket_of(&d, &list, &a);
     drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
     let seen = Arc::new(Mutex::new(None));
     let (told, path) = (seen.clone(), socket.clone());

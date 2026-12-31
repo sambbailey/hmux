@@ -1779,7 +1779,20 @@ impl AppState {
     /// before its tab is marked Stopped; the store stays locked so a restart
     /// cannot swap the session in between.
     pub fn note_run_ends(&self, live: &[String]) -> Vec<EndedCommand> {
-        note_run_ends(&mut lock(&self.store), &self.tmux, live)
+        let (ended, lost) = {
+            let mut store = lock(&self.store);
+            let open = server_exits(&store);
+            let ended = note_run_ends(&mut store, &self.tmux, live);
+            let lost = server_exits(&store).into_iter().zip(open);
+            let lost = lost.filter(|((_, now), (_, was))| *now == Some(255) && was.is_none());
+            let lost: Vec<String> = lost.map(|((id, _), _)| id).collect();
+            (ended, lost)
+        };
+        // Before the tabs are told: their line goes by the connection's state.
+        if let Some(servers) = self.servers.get() {
+            lost.iter().for_each(|id| servers.lost(id));
+        }
+        ended
     }
 
     /// Open a Terminal tab named "Claude login" running `claude`, for a
@@ -1977,6 +1990,13 @@ pub fn shell_display_name(shell: &str) -> String {
 pub struct EndedCommand {
     pub agent_id: String,
     pub end: RunEnd,
+}
+
+/// Each server tab's server and how its shell ended, in the store's order.
+fn server_exits(store: &Store) -> Vec<(String, Option<i32>)> {
+    let agents = store.workspaces.iter().flat_map(|w| &w.agents);
+    let on = agents.filter_map(|a| a.server.as_ref());
+    on.map(|s| (s.id.clone(), s.exit)).collect()
 }
 
 /// See [`AppState::note_run_ends`]. Not saved: the caller marks the tabs Stopped

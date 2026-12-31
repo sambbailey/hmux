@@ -123,9 +123,15 @@ pub fn next(link: Link, input: Input, now: u64, t: &Timing) -> Link {
                 state: S::Offline { message },
             },
         },
-        (S::Offline { .. }, Input::Woke | Input::TryAgain)
-        | (S::SignIn | S::HostKeyChanged { .. }, Input::TryAgain)
-        | (S::Idle, Input::Used) => link.to(S::Connecting),
+        // The network may need a moment more: short waits again.
+        (S::Offline { .. }, Input::Woke | Input::TryAgain) => Link {
+            state: S::Connecting,
+            wait: t.first_retry,
+            ..link
+        },
+        (S::SignIn | S::HostKeyChanged { .. }, Input::TryAgain) | (S::Idle, Input::Used) => {
+            link.to(S::Connecting)
+        }
         _ => link,
     }
 }
@@ -176,11 +182,7 @@ pub fn run_ssh(program: String, dir: PathBuf) -> RunSsh {
                 // SAFETY: the group of a child not yet waited for.
                 unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
                 let _ = child.wait();
-                let why = if over {
-                    "The connection timed out."
-                } else {
-                    ""
-                };
+                let why = if over { ssh::NO_END } else { "" };
                 return Ok((-1, why.into()));
             }
             std::thread::sleep(POLL);
@@ -257,7 +259,7 @@ impl Shared {
         let Some(server) = self.list.get(id) else {
             return false;
         };
-        let socket = match ssh::socket_path(&self.dir, id) {
+        let socket = match ssh::socket_path(&self.dir, &server) {
             Ok(s) => s,
             Err(message) => {
                 self.step(id, Some(gen), Input::Failed(Failure::Offline(message)));
@@ -309,8 +311,11 @@ impl Shared {
     fn found(&self, server: &Server, socket: &Path, cancel: &AtomicBool) -> bool {
         // Without a socket there is nothing to ask.
         std::fs::symlink_metadata(socket).is_ok()
-            && (self.run)(&ssh::control_argv(server, socket, "check"), cancel)
-                .is_ok_and(|(code, _)| code == 0)
+            && (self.run)(
+                &ssh::control_argv(&server.address(), socket, "check"),
+                cancel,
+            )
+            .is_ok_and(|(code, _)| code == 0)
     }
 
     /// Whether a shell opened a moment ago is connecting by itself.
@@ -402,6 +407,14 @@ mod tests {
         assert_eq!(after(offline(), Input::Missing, 100), State::Connecting);
         assert_eq!(after(offline(), Input::Woke, 0), State::Connecting);
         assert_eq!(after(offline(), Input::TryAgain, 0), State::Connecting);
+        // Once awake, a failure is soon tried again, however long the wait was.
+        for i in [Input::Woke, Input::TryAgain] {
+            let mut l = link(offline());
+            l.wait = T.max_retry;
+            l = next(l, i, 0, &T);
+            l = next(l, Input::Failed(Failure::Offline("x".into())), 0, &T);
+            assert_eq!(l.retry_at, T.first_retry);
+        }
     }
 
     #[test]

@@ -149,6 +149,7 @@ impl Servers {
             shared,
             program: ssh.program,
         };
+        servers.end_strays();
         for s in servers.shared.list.all() {
             servers.watch(&s);
         }
@@ -161,6 +162,31 @@ impl Servers {
             program: "ssh".into(),
             run: run_ssh("ssh".into(), data_dir.join("ssh")),
         }
+    }
+
+    /// End the masters no saved server has: hmux ended before it could, or the
+    /// list was edited by hand.
+    fn end_strays(&self) {
+        let shared = self.shared.clone();
+        let own = |s: &Server| ssh::socket_path(&shared.dir, s).ok();
+        let known: Vec<PathBuf> = shared.list.all().iter().filter_map(own).collect();
+        let found = std::fs::read_dir(&shared.dir).into_iter().flatten();
+        let strays: Vec<PathBuf> = found
+            .filter_map(|f| f.ok().map(|f| f.path()))
+            // With a dot: what an ssh wrote, or a socket still being made.
+            .filter(|p| p.extension().is_none() && !known.contains(p))
+            .collect();
+        if strays.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for socket in strays {
+                let args = ssh::control_argv("stray", &socket, "exit");
+                let _ = (shared.run)(&args, &AtomicBool::new(false));
+                let _ = std::fs::remove_file(&socket);
+                eventlog::log("connection to a server that is not saved ended");
+            }
+        });
     }
 
     fn watch(&self, s: &Server) {
@@ -208,14 +234,13 @@ impl Servers {
     pub fn edit(&self, id: &str, i: ServerInput) -> Result<(Server, bool), String> {
         let before = self.shared.list.get(id);
         let (s, moved) = self.shared.list.edit(id, i)?;
-        if moved {
-            self.disconnect(&before.unwrap_or_else(|| s.clone()));
-        }
         let always = s.stay_connected == StayConnected::Always;
+        if moved {
+            let link = Link::new(always, &self.shared.timing);
+            self.disconnect(&before.unwrap_or_else(|| s.clone()), Some(link));
+        }
         if let Some(e) = lock(&self.shared.inner).entries.get_mut(id) {
-            if moved {
-                e.link = Link::new(always, &self.shared.timing);
-            } else if always && e.link.state == State::Idle {
+            if always && e.link.state == State::Idle {
                 e.link = Link::new(true, &self.shared.timing);
             }
             e.kick = true;
@@ -227,7 +252,7 @@ impl Servers {
 
     pub fn remove(&self, id: &str) -> Result<Server, String> {
         let s = self.shared.list.remove(id)?;
-        self.disconnect(&s);
+        self.disconnect(&s, None);
         lock(&self.shared.inner).entries.remove(id);
         self.shared.wake.notify_all();
         (self.shared.changed)();
@@ -260,6 +285,19 @@ impl Servers {
         self.shared.wake.notify_all();
     }
 
+    /// A shell there ended as one does whose connection is lost: look now,
+    /// and don't say Connected meanwhile.
+    pub fn lost(&self, id: &str) {
+        if self.state(id) != State::Connected {
+            return;
+        }
+        self.shared.step(id, None, Input::Missing);
+        if let Some(e) = lock(&self.shared.inner).entries.get_mut(id) {
+            e.kick = true;
+        }
+        self.shared.wake.notify_all();
+    }
+
     /// The command of a terminal on this server.
     pub fn shell_command(&self, id: &str) -> Result<Vec<String>, String> {
         let s = self
@@ -267,18 +305,20 @@ impl Servers {
             .list
             .get(id)
             .ok_or("This server is not saved any more.")?;
-        let socket = ssh::socket_path(&self.shared.dir, id)?;
+        let socket = ssh::socket_path(&self.shared.dir, &s)?;
         let mut command = vec![self.program.clone()];
         command.extend(ssh::shell_argv(&s, &socket));
         Ok(command)
     }
 
-    /// End the server's connection, with every shell that shares it.
-    fn disconnect(&self, s: &Server) {
+    /// End the server's connection, with every shell that shares it. `link`:
+    /// how it goes on, set before its thread can look again.
+    fn disconnect(&self, s: &Server, link: Option<Link>) {
         let busy = {
             let mut inner = lock(&self.shared.inner);
             inner.entries.get_mut(&s.id).map(|e| {
                 e.interrupt();
+                e.link = link.unwrap_or(e.link.clone());
                 e.busy.clone()
             })
         };
@@ -286,13 +326,13 @@ impl Servers {
         // had just started is up by then, and ends here.
         let busy = busy.unwrap_or_default();
         let _busy = lock(&busy);
-        let Ok(socket) = ssh::socket_path(&self.shared.dir, &s.id) else {
+        let Ok(socket) = ssh::socket_path(&self.shared.dir, s) else {
             return;
         };
         if std::fs::symlink_metadata(&socket).is_err() {
             return;
         }
-        let args = ssh::control_argv(s, &socket, "exit");
+        let args = ssh::control_argv(&s.address(), &socket, "exit");
         match (self.shared.run)(&args, &AtomicBool::new(false)) {
             Ok((0, _)) => eventlog::log(format!("server {} disconnected", s.id)),
             Ok((_, e)) => eventlog::log(format!("server {} not disconnected: {e}", s.id)),
@@ -306,10 +346,7 @@ impl Servers {
     pub fn stop_all(&self) {
         lock(&self.shared.inner).paused = true;
         for s in self.shared.list.all() {
-            self.disconnect(&s);
-            if let Some(e) = lock(&self.shared.inner).entries.get_mut(&s.id) {
-                e.link = Link::new(false, &self.shared.timing);
-            }
+            self.disconnect(&s, Some(Link::new(false, &self.shared.timing)));
         }
         (self.shared.changed)();
     }

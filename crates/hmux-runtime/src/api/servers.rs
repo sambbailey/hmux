@@ -96,8 +96,12 @@ pub fn servers_edit<H: Host>(host: &H, a: ServerEditArgs) -> Result<Server, Stri
     let (server, moved) = servers(host)?.edit(&a.id, a.input)?;
     if moved {
         for (agent_id, runs) in tabs_on(host, &a.id) {
-            if runs {
-                stop_agent(host, AgentIdArgs { agent_id })?;
+            if !runs {
+                continue;
+            }
+            // The change is saved: one that fails must not spare the others.
+            if let Err(e) = stop_agent(host, AgentIdArgs { agent_id }) {
+                eventlog::log(format!("shell of moved server {} not ended: {e}", a.id));
             }
         }
     }
