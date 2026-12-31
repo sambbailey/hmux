@@ -1,13 +1,14 @@
+import { TicketState } from '../api.service';
 import { LastSeen, LinkState, LinkTicket } from './link.service';
 
-export type LinkAction = 'changes' | 'bringIn' | 'bringInAnyway' | 'undo' | 'push' | 'fix' | 'retry' | 'retryPush' | 'reconnect';
+export type LinkAction = 'changes' | 'bringIn' | 'bringInAnyway' | 'undo' | 'push' | 'fix' | 'openFix' | 'retry' | 'retryPush' | 'reconnect';
 export interface LinkButton {
   text: string;
   action: LinkAction;
 }
 /** What the title-bar pill and its card say. */
 export interface LinkView {
-  kind: 'ready' | 'working' | 'done' | 'clash' | 'dirty' | 'checks' | 'pushFailed' | 'failed' | 'offline';
+  kind: 'ready' | 'working' | 'fixing' | 'done' | 'clash' | 'dirty' | 'checks' | 'pushFailed' | 'failed' | 'offline';
   pill: string;
   title: string;
   /** The card's dot: none, green, amber, red or a grey "offline". */
@@ -43,6 +44,15 @@ const TRY_AGAIN: LinkButton = { text: 'Try again', action: 'retry' };
 const SEE: LinkButton = { text: 'See changes', action: 'changes' };
 const FIX: LinkButton = { text: 'Let Claude fix it', action: 'fix' };
 
+/** Where the ticket that brings the work in has got to. */
+const FIXING: Record<TicketState, string> = {
+  backlog: 'It has not started yet.',
+  in_progress: 'Claude is working on it.',
+  blocked: 'It is blocked and needs you.',
+  review: 'It is in Review.',
+  done: '',
+};
+
 /** Null when there is nothing to say. */
 export function linkView(i: LinkViewInput): LinkView | null {
   const { state: s, name, online, lastSeen } = i;
@@ -54,6 +64,12 @@ export function linkView(i: LinkViewInput): LinkView | null {
   }
   const waiting = s.tickets.length + s.otherCommits;
   const o = s.outcome;
+  if (s.fixing && waiting && (!o || o.kind === 'clash' || o.kind === 'checksFailed')) {
+    const { label, state } = s.fixing;
+    const why = o?.kind === 'clash' ? 'Some files clash. ' : o ? 'Checks failed on the combined code. ' : '';
+    const queued = state === 'backlog';
+    return { kind: 'fixing', tone: 'warn', pill: queued ? `${label} not started` : `Fixing in ${label}`, title: `${label} ${queued ? 'will bring' : 'is bringing'} ${name}’s work in`, text: `${why}${FIXING[state]} Your ${base} has not changed.`, buttons: [TRY_AGAIN, { text: `Open ${label}`, action: 'openFix' }] };
+  }
   if (o?.kind === 'clash') {
     const n = o.paths.length;
     return { kind: 'clash', tone: 'warn', pill: `${plural(n, 'file')} ${n === 1 ? 'clashes' : 'clash'}`, title: `${plural(n, 'file')} ${n === 1 ? 'needs' : 'need'} sorting out`, text: `Your ${base} has not changed.`, files: o.paths, buttons: [SEE, FIX] };

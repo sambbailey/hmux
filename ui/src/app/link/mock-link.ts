@@ -6,7 +6,7 @@ import { LinkState, LinkTicket } from './link.service';
  * The browser mock's linked workspace (`?mock=1&link=…`): `w1` is linked to
  * devbox, and the value picks the state the pill shows.
  */
-export const MOCK_LINK_SCENES = ['ready', 'commits', 'rewritten', 'checking', 'done', 'pushed', 'clash', 'dirty', 'checks', 'pushfailed', 'failed', 'offline'] as const;
+export const MOCK_LINK_SCENES = ['ready', 'commits', 'rewritten', 'checking', 'done', 'pushed', 'clash', 'fixing', 'dirty', 'checks', 'pushfailed', 'failed', 'offline'] as const;
 export type MockLinkScene = (typeof MOCK_LINK_SCENES)[number];
 
 export const MOCK_LINK_REMOTE: RemoteDto = { id: 'mock-devbox', name: 'devbox', sshHost: 'devbox', daemonPort: 7777 };
@@ -44,6 +44,8 @@ export function mockLinkState(scene: MockLinkScene): LinkState {
       return { ...clean, outcome: { kind: 'done', tickets: 5, pushed: true } };
     case 'clash':
       return { ...waiting, outcome: { kind: 'clash', paths: files } };
+    case 'fixing':
+      return { ...waiting, outcome: { kind: 'checksFailed', outputTail: '1 failed' }, fixing: { id: 49, label: 'T-49', state: 'in_progress' } };
     case 'dirty':
       return { ...waiting, outcome: { kind: 'dirty', paths: files } };
     case 'checks':

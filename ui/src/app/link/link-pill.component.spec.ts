@@ -62,6 +62,7 @@ describe('LinkPillComponent', () => {
     ['checking', 'Bringing in…', 'Running checks…', null, []],
     ['done', 'Brought in', '5 tickets are in your master', 'Nothing was pushed. Your master is 5 commits ahead of GitHub.', ['Undo', 'Push…']],
     ['clash', '2 files clash', '2 files need sorting out', 'Your master has not changed.', ['See changes', 'Let Claude fix it']],
+    ['fixing', 'Fixing in T-49', 'T-49 is bringing devbox’s work in', 'Checks failed on the combined code. Claude is working on it. Your master has not changed.', ['Try again', 'Open T-49']],
     ['dirty', 'Not brought in', 'Commit or stash these first', null, ['Try again']],
     ['checks', 'Checks failed', 'Checks failed on the combined code', 'Your master has not changed.', ['Let Claude fix it']],
     ['pushfailed', 'Not pushed', 'The work is in your master, but not pushed', '! [rejected] master -> master (fetch first)', ['Try again']],
@@ -168,6 +169,32 @@ describe('LinkPillComponent', () => {
     await c.openCard();
     await c.click('Let Claude fix it');
     expect(ticket).toBe(49);
+  });
+
+  it('opens the ticket that is already on it', async () => {
+    const c = await render(mockLinkState('fixing'));
+    let ticket = 0;
+    c.f.componentInstance.openTicket.subscribe((t) => (ticket = t));
+    await c.openCard();
+    await c.click('Open T-49');
+    expect(ticket).toBe(49);
+    expect(links.fix).not.toHaveBeenCalled();
+    expect(c.el.querySelector('.card')).toBeNull();
+  });
+
+  it('says so when the fix ticket needs the owner, and nothing once the work is in', async () => {
+    const fixing = { id: 49, label: 'T-49', state: 'blocked' } as const;
+    const c = await render(linkState({ otherCommits: 1, fixing }));
+    await c.openCard();
+    expect(c.text('.text')).toBe('It is blocked and needs you. Your master has not changed.');
+    state.set(linkState({ otherCommits: 1, fixing: { ...fixing, state: 'backlog' } }));
+    await c.f.whenStable();
+    expect(c.text('.pill')).toBe('T-49 not started');
+    expect(c.text('.title')).toBe('T-49 will bring devbox’s work in');
+    expect(c.text('.text')).toBe('It has not started yet. Your master has not changed.');
+    state.set(linkState({ fixing }));
+    await c.f.whenStable();
+    expect(c.text('.pill')).toBeNull();
   });
 
   it('names the machine whose files are in the way', async () => {

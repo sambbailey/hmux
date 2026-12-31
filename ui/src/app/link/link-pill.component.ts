@@ -185,6 +185,12 @@ export class LinkPillComponent implements OnDestroy {
           () => this.open.set(true),
         );
         return;
+      case 'openFix': {
+        const ticket = this.state()?.fixing;
+        this.open.set(false);
+        if (ticket) this.openTicket.emit(ticket.id);
+        return;
+      }
       case 'reconnect':
         void this.remotes.connect(this.link()!.remoteId);
     }
