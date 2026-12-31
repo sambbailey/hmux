@@ -34,6 +34,7 @@ import { MachineMeterComponent } from './machine-meter.component';
 import { UsageMeterComponent } from './usage-meter.component';
 import { LinkPillComponent } from './link/link-pill.component';
 import { LinkService } from './link/link.service';
+import { SharedSettingsService } from './link/shared-settings.service';
 import { LinkedService } from './linked.service';
 import { MachineCounts, machineCounts, MachineHeadComponent } from './machine-head.component';
 import { MachineNameComponent } from './machine-name.component';
@@ -198,6 +199,8 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly wsMenu = inject(WorkspaceMenuService);
   /** Looks after linked workspaces whatever is on screen: it fetches, brings in and answers the remote. */
   private readonly links = inject(LinkService);
+  /** Copies this Mac's board settings to linked remotes, whatever is on screen. */
+  private readonly sharedSettings = inject(SharedSettingsService);
   /** Linked workspaces shown as one: the Mac's and, in a section of it, the remote's. */
   protected readonly linked = inject(LinkedService);
   readonly maxName = MAX_NAME;
