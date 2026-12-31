@@ -16,6 +16,7 @@ use anyhow::{anyhow, Result};
 use serde_json::json;
 
 use super::checks;
+use super::commands::effective_base;
 use super::config::{self, MergerFor, RerunChecks};
 use super::effects::vars;
 use super::engine::{lock, snapshot, TicketEngine};
@@ -41,6 +42,8 @@ pub(super) struct BranchFacts {
     pub tip: String,
     /// Paths that conflict with the base (empty when it merges cleanly).
     pub conflicts: Vec<String>,
+    /// `(files, added, deleted)` of the ticket's own work.
+    pub diff: Option<(u32, u32, u32)>,
 }
 
 /// How many times a merge catches up with a base that keeps moving before
@@ -128,7 +131,10 @@ impl TicketEngine {
         } else {
             Vec::new()
         };
+        // A size that can't be read is left out; it never stops the submit.
+        let diff = git::diff_stat(&repo, &effective_base(&repo, &run), &tip).ok();
         Some(BranchFacts {
+            diff,
             lacks_base,
             tip,
             conflicts,

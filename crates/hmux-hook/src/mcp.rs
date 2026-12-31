@@ -335,6 +335,15 @@ fn plan_tools() -> Vec<Value> {
             }, "required": ["html"]}
         }),
         json!({
+            "name": "plan_pick_model",
+            "description": "Pick the model tier this ticket starts on, with one line saying why. For a split ticket call it once per sub-task, with sub. The owner can change the pick until the ticket starts, and theirs stays.",
+            "inputSchema": {"type": "object", "properties": {
+                "tier": {"type": "string", "enum": ["base", "stronger"]},
+                "reason": {"type": "string", "description": "One line the owner reads beside the model."},
+                "sub": {"type": "integer", "description": "The sub-task this pick is for."}
+            }, "required": ["tier", "reason"]}
+        }),
+        json!({
             "name": "plan_save_steps",
             "description": "Save the whole implementation plan (replaces it). Use it for the first save, or to rewrite most of the plan; after that change single steps with plan_add_step, plan_update_step and plan_remove_step. Every path must be one you read, relative to the project; list files the step creates in new_files. sub is the id of a sub-task you added with plan_add_subtask.",
             "inputSchema": {"type": "object", "properties": {
@@ -1548,6 +1557,7 @@ mod tests {
             "plan_add_subtask",
             "plan_save_design",
             "plan_save_mock",
+            "plan_pick_model",
             "plan_save_steps",
             "plan_add_step",
             "plan_update_step",
@@ -1573,6 +1583,7 @@ mod tests {
                 "plan_add_subtask",
                 "plan_save_design",
                 "plan_save_mock",
+                "plan_pick_model",
                 "plan_save_steps",
                 "plan_add_step",
                 "plan_update_step",

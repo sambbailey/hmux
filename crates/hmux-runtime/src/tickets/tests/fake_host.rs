@@ -133,6 +133,8 @@ pub struct FakeHost {
     pub lost: Mutex<std::collections::HashMap<String, String>>,
     pub fail_prompts: AtomicBool,
     pub fail_set_model: AtomicBool,
+    /// The model each ticket tab was asked to start on.
+    pub ticket_models: Mutex<Vec<Option<String>>>,
     pub panic_on_create_tab: AtomicBool,
     pub fail_reviewer_tab: AtomicBool,
     /// Everything is stopped.
@@ -178,6 +180,7 @@ impl FakeHost {
             lost: Default::default(),
             fail_prompts: AtomicBool::new(false),
             fail_set_model: AtomicBool::new(false),
+            ticket_models: Mutex::default(),
             panic_on_create_tab: AtomicBool::new(false),
             fail_reviewer_tab: AtomicBool::new(false),
             proof_missing: Mutex::default(),
@@ -285,11 +288,12 @@ impl TicketHost for FakeHost {
         name: &str,
         _label: &str,
         cwd: &Path,
-        _cfg: &BoardConfig,
+        cfg: &BoardConfig,
     ) -> anyhow::Result<String> {
         if self.panic_on_create_tab.load(Ordering::SeqCst) {
             panic!("fake host: create_ticket_tab panicked");
         }
+        self.ticket_models.lock().unwrap().push(cfg.agent_model());
         self.rec(HostCall::CreateTab {
             name: name.to_string(),
             cwd: cwd.to_path_buf(),

@@ -40,6 +40,14 @@ pub const DEFAULT_PLAN_PROMPT: &str = include_str!("prompts/plan_chat.md");
 /// Brief for a planner hmux runs by itself (see `autoplan`).
 pub const AUTO_PLAN_PROMPT: &str = include_str!("prompts/plan_auto.md");
 
+/// Fills `{{model_pick}}` in the planning briefs while the board lets the
+/// planner pick a ticket's model.
+pub const MODEL_PICK_RULES: &str = "\
+- Before you save the steps, call plan_pick_model with a tier and a one-line reason the owner reads beside it. For a split ticket call it once per sub-task, with sub.
+  - stronger: risky areas (the ticket engine, merging, restarts and recovery, timing and concurrency, saved data and migrations, security and permissions), or a large change or many parts at once.
+  - base: small or well-contained work, UI text and layout, docs, simple fixes with a clear cause.
+  - Risk counts for more than size. If unsure on a risky area pick stronger, otherwise base.";
+
 /// [`AUTO_PLAN_PROMPT`] with the level scale filled in.
 pub fn auto_plan_prompt() -> String {
     AUTO_PLAN_PROMPT.replace("{{level_scale}}", &hmux_core::must_ask::scale_text())
@@ -534,7 +542,7 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
 }
 
 /// Placeholders whose whole template line is dropped when they are empty.
-const OPTIONAL_LINES: &[&str] = &["detail", "file"];
+const OPTIONAL_LINES: &[&str] = &["detail", "file", "model_pick"];
 
 /// Replace `{{name}}` placeholders in one pass (substituted values are never
 /// re-scanned). Unknown placeholders are left as-is. Template lines that use

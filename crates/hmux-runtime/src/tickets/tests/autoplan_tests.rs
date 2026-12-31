@@ -1006,6 +1006,26 @@ fn planned_with_user_epic_starts_once_its_sub_tasks_exist() {
     assert_eq!(e.ticket(1).state, TicketState::InProgress);
 }
 
+#[test]
+fn planner_is_told_to_pick_a_model() {
+    for (advisor, picks) in [(true, true), (false, true), (true, false)] {
+        let e = env(json!({"advisor_enabled": advisor, "advisor_planner_picks": picks}));
+        let auto = e.chat();
+        let auto = e.planner(auto).unwrap();
+        let own = e.add(CreatedBy::User, |n| n.proposed = true);
+        let chat = ticket_plan_open(&e.eng, P, own, PlanOpen::default()).unwrap();
+        for agent in [auto, chat] {
+            let brief = e.prompts(&agent).remove(0);
+            assert_eq!(
+                brief.contains("plan_pick_model"),
+                advisor && picks,
+                "{brief}"
+            );
+            assert!(!brief.contains("{{model_pick}}"), "{brief}");
+        }
+    }
+}
+
 fn log(e: &Env, id: u32, kind: &str, payload: Value) {
     e.eng
         .with_db(|db| db.add_event(P, id, kind, &payload, 1))

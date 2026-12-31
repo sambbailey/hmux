@@ -10,8 +10,8 @@
 //! waking up finds the link as old as it was: at least two beats' time is left
 //! for the next one to arrive. The wall clock would call every link dead then.
 
-use std::io::Read;
-use std::sync::mpsc::{sync_channel, Receiver};
+use std::io::{Read, Write};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 /// Never part of JSON, whose strings escape it: it can stand anywhere in the
@@ -90,7 +90,17 @@ impl Read for Beating {
                     self.chunk = std::io::Cursor::new(chunk);
                 }
                 // The end, or silence: either way for good.
-                Err(_) => self.ended = true,
+                Err(RecvTimeoutError::Disconnected) => self.ended = true,
+                Err(RecvTimeoutError::Timeout) => {
+                    // Not eprintln!, which panics when stderr is closed, as
+                    // it may be with the link gone.
+                    let silence = self.silence;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "hmux-hook: nothing from the Mac for {silence:?}, ending"
+                    );
+                    self.ended = true;
+                }
             }
         }
     }
@@ -99,7 +109,6 @@ impl Read for Beating {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use std::os::unix::net::UnixStream;
     use std::time::Instant;
 

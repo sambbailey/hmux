@@ -1381,6 +1381,9 @@ fn apply(
                 "review_send_back",
                 json!({"notes": notes, "round": rounds + 1, "max_rounds": cfg.reviewer_max_rounds}),
             );
+            if cfg.advisor_escalate_on_send_back {
+                s.escalate(cfg, "reviewer sent it back");
+            }
             s.send_back_to_agent(full, "send_back_prompt", notes);
             Ok("sent back by reviewer")
         }
@@ -1694,6 +1697,7 @@ mod tests {
             plan_change: None,
             merge_sha: None,
             merge_in: None,
+            model_pick: None,
         }
     }
 
@@ -2546,6 +2550,7 @@ mod tests {
     fn advisor_cfg() -> BoardConfig {
         BoardConfig {
             advisor_enabled: true,
+            advisor_escalate_on_ask: true,
             max_check_retries: 5,
             ..cfg_checks()
         }
@@ -3534,6 +3539,102 @@ mod tests {
         assert_eq!(s.run_delta.review_rounds, Some(2));
         assert_eq!(s.run_delta.nudges, Some(0));
         assert!(has_event(&s, "review_send_back"));
+    }
+
+    fn cfg_send_back() -> BoardConfig {
+        BoardConfig {
+            advisor_enabled: true,
+            ..cfg_reviewer()
+        }
+    }
+
+    fn review_back(cfg: &BoardConfig) -> Step {
+        step(
+            &reviewing(),
+            Some(&run_rounds(0)),
+            cfg,
+            Input::ReviewSendBack {
+                notes: "fix x".into(),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn review_send_back_escalates() {
+        let s = review_back(&cfg_send_back());
+        let switches: Vec<_> = s
+            .effects
+            .iter()
+            .filter(|e| matches!(e, Effect::SetModel { .. }))
+            .collect();
+        assert_eq!(
+            switches,
+            [&Effect::SetModel {
+                from: Some("claude-sonnet-5-5".into()),
+                to: "claude-opus-5-5".into(),
+                reason: "reviewer sent it back".into(),
+            }]
+        );
+        let at = |f: fn(&Effect) -> bool| s.effects.iter().position(f).unwrap();
+        assert!(
+            at(|e| matches!(e, Effect::SetModel { .. })) < at(|e| matches!(e, Effect::Prompt(..)))
+        );
+    }
+
+    #[test]
+    fn review_send_back_trigger_off_does_not_escalate() {
+        let s = review_back(&BoardConfig {
+            advisor_escalate_on_send_back: false,
+            ..cfg_send_back()
+        });
+        assert!(!escalated(&s));
+        assert!(has_event(&s, "review_send_back"));
+        assert_eq!(s.to, TicketState::InProgress);
+    }
+
+    #[test]
+    fn review_send_back_on_the_stronger_model_stays() {
+        let c = cfg_send_back();
+        let s = review_back(&BoardConfig {
+            model: Some(c.advisor_model.clone()),
+            ..c
+        });
+        assert!(!escalated(&s));
+    }
+
+    #[test]
+    fn review_send_back_with_the_advisor_off_does_not_escalate() {
+        assert!(!escalated(&review_back(&cfg_reviewer())));
+    }
+
+    #[test]
+    fn review_gave_up_does_not_escalate() {
+        let c = cfg_send_back();
+        assert!(!c.unattended);
+        let s = step(
+            &reviewing(),
+            Some(&run_rounds(c.reviewer_max_rounds)),
+            &c,
+            Input::ReviewSendBack { notes: "n".into() },
+        )
+        .unwrap();
+        assert!(has_event(&s, "review_gave_up"));
+        assert!(!escalated(&s));
+    }
+
+    #[test]
+    fn owner_send_back_does_not_escalate() {
+        let t = ticket(TicketState::Review);
+        let s = step(
+            &t,
+            Some(&run_rounds(0)),
+            &cfg_send_back(),
+            Input::SendBack { notes: "n".into() },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert!(!escalated(&s));
     }
 
     #[test]

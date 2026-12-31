@@ -49,5 +49,6 @@ Write the steps and save them with `plan_save_steps`. The agent that builds this
 - Do not write "TBD", "handle edge cases", "add appropriate validation", or any line that decides nothing. Do not write the program either: a plan much longer than the code it describes has written the code instead. DRY, YAGNI.
 - After the first `plan_save_steps`, change single steps with `plan_add_step`, `plan_update_step` (send only the fields that change) and `plan_remove_step`, one call at a time: each call renumbers. Resend the whole plan only to rewrite most of it.
 - Before saving, check it yourself: does every requirement in the design have a step? Do names and signatures match across steps? Is any step vague, or a transcript of the code? Fix what you find.
+{{model_pick}}
 
 When the steps are saved, end your turn.

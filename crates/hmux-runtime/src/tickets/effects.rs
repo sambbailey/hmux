@@ -26,6 +26,7 @@ use super::git;
 use super::live_checks::{self, ChecksDto, ChecksState, Entry, LiveCheck};
 use super::machine::{self, Effect, Input};
 use super::prompt::{self, PromptVars};
+use super::ModelTier;
 use super::{CheckRecord, Run, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
@@ -618,6 +619,11 @@ impl TicketEngine {
             // `model` in the run's snapshot then only ever means "escalated to".
             cfg.model = None;
         }
+        let start = cfg.start_model(ticket.kind, ticket.model_pick.as_ref());
+        if start.tier == Some(ModelTier::Stronger) {
+            // As after an escalation: the run is on the advisor model.
+            cfg.model = start.model.clone();
+        }
         if cfg.base_branch.is_none() {
             let b = git::current_branch(&repo)
                 .ok_or_else(|| anyhow!("cannot pick a base branch (detached HEAD)"))?;
@@ -710,7 +716,20 @@ impl TicketEngine {
             if !live {
                 return Ok(None);
             }
-            db.insert_run(&run).map(Some)
+            let run_id = db.insert_run(&run)?;
+            db.add_event(
+                project,
+                id,
+                "model_started",
+                &json!({
+                    "model": start.model,
+                    "tier": start.tier,
+                    "by": start.by,
+                    "reason": start.reason,
+                }),
+                run.started_ms,
+            )?;
+            anyhow::Ok(Some(run_id))
         });
         match inserted {
             Ok(Some(i)) => run.id = i,

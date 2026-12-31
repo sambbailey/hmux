@@ -21,14 +21,55 @@ use super::screenshots;
 use super::stops::Stop;
 use super::trigger::{next_due, Schedule, Trigger, TriggerInput};
 use super::{
-    is_waiting, plan_stage, CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run,
-    StepStatus, Ticket, TicketKind, TicketState,
+    is_waiting, plan_stage, CheckRecord, CreatedBy, EventRow, ModelTier, NewTicket, PickedBy,
+    PlanChange, PlanStep, Run, StepStatus, Ticket, TicketKind, TicketState,
 };
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
 use hmux_core::must_ask::MustAsk;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+/// The model choice of a ticket that hasn't started, while the planner picks.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPickDto {
+    /// `base` or `stronger`.
+    pub tier: String,
+    /// `planner` or `owner`; `None` without a pick.
+    pub by: Option<String>,
+    pub reason: String,
+    pub base: String,
+    pub stronger: String,
+}
+
+fn model_pick_dto(cfg: &config::BoardConfig, t: &Ticket) -> Option<ModelPickDto> {
+    let choice = cfg.advisor_enabled
+        && cfg.advisor_planner_picks
+        && cfg.advisor_base_model != cfg.advisor_model
+        && t.kind == TicketKind::Task
+        && t.state == TicketState::Backlog;
+    choice.then(|| {
+        let pick = t.model_pick.as_ref();
+        ModelPickDto {
+            tier: match pick.map(|p| p.tier) {
+                Some(ModelTier::Stronger) => "stronger",
+                _ => "base",
+            }
+            .into(),
+            by: pick.map(|p| {
+                match p.by {
+                    PickedBy::Planner => "planner",
+                    PickedBy::Owner => "owner",
+                }
+                .into()
+            }),
+            reason: pick.map(|p| p.reason.clone()).unwrap_or_default(),
+            base: cfg.advisor_base_model.clone(),
+            stronger: cfg.advisor_model.clone(),
+        }
+    })
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,6 +167,8 @@ pub struct TicketDto {
     pub auto_plan: Option<String>,
     /// What the planner asked, while `auto_plan` is `asking`.
     pub auto_plan_question: Option<String>,
+    /// Set only while the owner can still change the pick.
+    pub model_pick: Option<ModelPickDto>,
     /// Why the plan waits for the owner, while `auto_plan` is `ready`.
     pub auto_plan_why: Option<String>,
 }
@@ -338,6 +381,8 @@ fn ticket_dto(
         naming: false,
         auto_plan: None,
         auto_plan_question: None,
+        // Needs the board's current settings: see `model_pick_dto`.
+        model_pick: None,
         auto_plan_why: None,
     }
 }
@@ -674,6 +719,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.limited_until = limited.filter(|_| would_start);
                 dto.plan_stage = stage.0.to_string();
                 dto.naming = stage.1;
+                dto.model_pick = model_pick_dto(&cfg, t);
                 dto.set_auto_plan(t, auto.as_ref());
                 dto.auto_plan_why = why.clone();
                 fam.clone().apply(&mut dto);
@@ -736,6 +782,7 @@ pub fn ticket_create(
     let t = eng.with_db(|db| db.ticket(project, t.id))?.unwrap_or(t);
     let fam = eng.with_db(|db| family(db, &t))?;
     let mut dto = ticket_dto(&t, None, false, None);
+    dto.model_pick = model_pick_dto(&eng.with_db(|db| config::load(db, project))?, &t);
     fam.apply(&mut dto);
     Ok(dto)
 }
@@ -1770,6 +1817,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         last_check_failed(&d.checks),
         stat,
     );
+    ticket.model_pick = model_pick_dto(&eng.with_db(|db| config::load(db, project))?, &d.ticket);
     ticket.checks_queued = eng.checks_queued(project, id);
     ticket.checks = eng.checks_of(project, id);
     let auto = eng.with_db(|db| db.auto_plan(project, id))?;

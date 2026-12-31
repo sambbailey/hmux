@@ -568,6 +568,35 @@ fn ticket_plan_undo_through_dispatch() {
 }
 
 #[test]
+fn ticket_pick_model_through_dispatch() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "Fix it", "description": "", "acceptance": "", "draft": true}),
+    )
+    .unwrap();
+    let id = t["id"].as_u64().unwrap();
+    dispatch(
+        &h,
+        "ticket_pick_model",
+        json!({"workspaceId": "p", "id": id, "tier": "stronger"}),
+    )
+    .unwrap();
+    let pick = h
+        .engine
+        .as_ref()
+        .unwrap()
+        .detail("p", id as u32)
+        .unwrap()
+        .ticket
+        .model_pick
+        .unwrap();
+    assert_eq!(pick.tier, crate::tickets::ModelTier::Stronger);
+    assert_eq!(pick.by, crate::tickets::PickedBy::Owner);
+}
+
+#[test]
 fn ticket_create_update_delete_through_dispatch() {
     let h = host_with_board();
     let t = dispatch(
