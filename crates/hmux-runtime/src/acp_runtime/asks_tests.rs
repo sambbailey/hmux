@@ -578,6 +578,265 @@ fn a_prompt_that_is_refused_grants_nothing() {
     assert!(grants(&f).is_empty());
 }
 
+#[test]
+fn only_the_owner_writing_restarts_the_count() {
+    let (f, to) = mentioned(Script::default(), "codex");
+    f.rt.ask_agent(&f.id, &to, "check").unwrap();
+    wait_for("woken", || {
+        !reports(&f).is_empty() || told(&f).contains("replied")
+    });
+    wait_for("asker done", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert_eq!(grants(&f)[0].asked, 1, "a reply is not the owner");
+    let args = json!({"agentId": f.id, "text": "and now?"});
+    crate::api::dispatch(&api_host(&f), "acp_prompt", args).unwrap();
+    assert_eq!(grants(&f)[0].asked, 0);
+    assert_eq!(left(&f), 2);
+}
+
+// ---- Ticket agents without an @ ----
+
+const SWITCH: &str = "Chats can message ticket agents";
+
+fn workspace(f: &Fx) -> String {
+    lock(&f.core.store).workspaces[0].id.0.clone()
+}
+
+/// A Claude tab and the agent building T-44, named "Builder"; the setting on
+/// unless `on` is false.
+fn ticket_setup(on: bool) -> (Fx, String, Arc<FakeTicketTools>) {
+    let f = fx(Script::default());
+    let to = add(&f, "claude", Some("Builder"));
+    let tools = ticket_tools_for(&f, &[&to]);
+    let ws = workspace(&f);
+    lock(&tools.tickets).push((ws.clone(), "T-44".into(), Some(to.clone())));
+    if on {
+        lock(&tools.chats_message).push(ws);
+    }
+    (f, to, tools)
+}
+
+fn owner_writes(f: &Fx, args: Value) {
+    wait_for("asker idle", || {
+        matches!(
+            f.rt.state(&f.id),
+            AcpTabState::Ready | AcpTabState::NotStarted
+        )
+    });
+    crate::api::dispatch(&api_host(f), "acp_prompt", args).unwrap();
+}
+
+/// Ask, and wait for the answer to have woken the asker.
+fn ask_answered(f: &Fx, who: &str) -> String {
+    let before = reports(f).len();
+    let sent = f.rt.ask_agent(&f.id, who, "check").unwrap();
+    wait_for("woken", || {
+        reports(f).len() > before && idle_grant(f) && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    sent
+}
+
+#[test]
+fn setting_off_refuses_a_ticket_agent_and_names_the_setting() {
+    let (f, to, _tools) = ticket_setup(false);
+    for who in [to.as_str(), "Builder", "T-44"] {
+        let e = f.rt.ask_agent(&f.id, who, "hi").unwrap_err();
+        assert!(e.contains("has not mentioned"), "{e}");
+        assert!(e.contains(SWITCH), "{e}");
+    }
+    assert_eq!(f.rt.state(&to), AcpTabState::NotStarted);
+    assert!(grants(&f).is_empty());
+}
+
+#[test]
+fn setting_on_reaches_a_ticket_agent_by_number_id_and_name() {
+    let (f, to, _tools) = ticket_setup(true);
+    for (n, who) in ["T-44", to.as_str(), "builder"].into_iter().enumerate() {
+        let sent = ask_answered(&f, who);
+        assert!(sent.starts_with("Sent to \"Builder\"."), "{sent}");
+        let left = ["2 messages", "1 message", "0 messages"][n];
+        assert!(
+            sent.ends_with(&format!("{left} left until the user writes again.")),
+            "{sent}"
+        );
+    }
+    assert_eq!(grants(&f).len(), 1);
+    assert_eq!(reports(&f).len(), 3);
+}
+
+#[test]
+fn the_fourth_message_is_refused_until_the_owner_writes() {
+    let (f, _to, _tools) = ticket_setup(true);
+    for _ in 0..3 {
+        ask_answered(&f, "T-44");
+    }
+    let e = f.rt.ask_agent(&f.id, "T-44", "again").unwrap_err();
+    assert!(e.contains("since the user last wrote here"), "{e}");
+    owner_writes(&f, json!({"agentId": f.id, "text": "go on"}));
+    assert!(grants(&f).is_empty(), "nothing open: the entry goes");
+    f.rt.ask_agent(&f.id, "T-44", "again").unwrap();
+}
+
+#[test]
+fn a_mention_with_the_setting_on_still_gives_three() {
+    for on in [true, false] {
+        let (f, to, _tools) = ticket_setup(on);
+        owner_writes(
+            &f,
+            json!({"agentId": f.id, "text": "ask it", "mentions": [to]}),
+        );
+        for _ in 0..3 {
+            ask_answered(&f, &to);
+        }
+        let e = f.rt.ask_agent(&f.id, &to, "again").unwrap_err();
+        assert_eq!(left(&f), 0, "{on}");
+        let want = if on {
+            "since the user last wrote here"
+        } else {
+            "this mention allowed"
+        };
+        assert!(e.contains(want), "{on}: {e}");
+    }
+}
+
+#[test]
+fn a_tab_that_builds_no_ticket_still_needs_a_mention() {
+    let (f, _to, _tools) = ticket_setup(true);
+    let other = add(&f, "claude", Some("Other"));
+    for who in [other.as_str(), "Other"] {
+        let e = f.rt.ask_agent(&f.id, who, "hi").unwrap_err();
+        assert!(e.contains("has not mentioned"), "{e}");
+        assert!(e.contains("not an agent working on a ticket"), "{e}");
+    }
+    assert_eq!(f.rt.state(&other), AcpTabState::NotStarted);
+}
+
+#[test]
+fn a_ticket_without_a_running_agent_says_so() {
+    let (f, _to, tools) = ticket_setup(true);
+    lock(&tools.tickets).push((workspace(&f), "T-7".into(), None));
+    let e = f.rt.ask_agent(&f.id, "T-7", "hi").unwrap_err();
+    assert_eq!(
+        e,
+        "T-7 has no running agent, so nothing was sent. Tell the user."
+    );
+    let e = f.rt.ask_agent(&f.id, "T-99", "hi").unwrap_err();
+    assert_eq!(e, "There is no T-99 on this board.");
+}
+
+#[test]
+fn a_ticket_agent_of_another_workspace_is_refused() {
+    let f = fx(Script::default());
+    let (elsewhere, ws2) = {
+        let mut s = lock(&f.core.store);
+        let dir = f._dir.path().join("other");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws2 = s.add_workspace("other", &dir).unwrap().0;
+        let id = s.add_acp_agent(&ws2, Some("Builder"), "claude").unwrap().0;
+        (id, ws2.0)
+    };
+    let tools = ticket_tools_for(&f, &[&elsewhere]);
+    lock(&tools.chats_message).extend([workspace(&f), ws2]);
+    for who in [elsewhere.as_str(), "Builder"] {
+        let e = f.rt.ask_agent(&f.id, who, "hi").unwrap_err();
+        assert!(e.contains("has not mentioned"), "{e}");
+    }
+    assert_eq!(f.rt.state(&elsewhere), AcpTabState::NotStarted);
+}
+
+#[test]
+fn no_other_role_may_use_the_setting() {
+    let f = fx(Script::default());
+    let to = add(&f, "claude", Some("Builder"));
+    let [ticket, history, reviewer, planner, checker, merger] =
+        [(); 6].map(|()| add(&f, "claude", None));
+    let codex = add(&f, "codex", None);
+    let (subagent, teammate) = {
+        let mut s = lock(&f.core.store);
+        let ws = s.workspaces[0].id.clone();
+        let lead = AgentId(f.id.clone());
+        let sub = s.add_acp_subagent(&ws, &lead, "sub").unwrap();
+        let mate = s.add_acp_subagent(&ws, &lead, "mate").unwrap();
+        s.agent_mut(&mate).unwrap().acp.as_mut().unwrap().teammate = true;
+        (sub.0, mate.0)
+    };
+    let tools = ticket_tools_for(&f, &[&to, &ticket]);
+    lock(&tools.chats_message).push(workspace(&f));
+    lock(&tools.tickets).push((workspace(&f), "T-44".into(), Some(to.clone())));
+    lock(&tools.history).push(history.clone());
+    lock(&tools.reviewers).push(reviewer.clone());
+    lock(&tools.planners).push(planner.clone());
+    lock(&tools.checkers).push(checker.clone());
+    lock(&tools.mergers).push(merger.clone());
+    for asker in [
+        ticket, history, reviewer, planner, checker, merger, codex, subagent, teammate,
+    ] {
+        for who in ["T-44", to.as_str(), "Builder"] {
+            let e = f.rt.ask_agent(&asker, who, "hi").unwrap_err();
+            assert!(e.contains("has not mentioned"), "{asker} {who}: {e}");
+            assert!(!e.contains(SWITCH), "{asker}: {e}");
+        }
+    }
+    assert_eq!(f.rt.state(&to), AcpTabState::NotStarted);
+}
+
+#[test]
+fn the_setting_keeps_the_usage_stop() {
+    let (f, to, _tools) = ticket_setup(true);
+    claude_usage(&f, 90.0);
+    let e = f.rt.ask_agent(&f.id, "T-44", "hi").unwrap_err();
+    assert!(e.contains("Not sent"), "{e}");
+    assert!(grants(&f).iter().all(|g| g.asked == 0), "{:?}", grants(&f));
+    assert_eq!(f.rt.state(&to), AcpTabState::NotStarted);
+}
+
+#[test]
+fn turning_the_setting_off_stops_messages_at_once() {
+    let (f, to, tools) = ticket_setup(true);
+    ask_answered(&f, "T-44");
+    lock(&tools.chats_message).clear();
+    for who in ["T-44", to.as_str(), "Builder"] {
+        let e = f.rt.ask_agent(&f.id, who, "more").unwrap_err();
+        assert!(e.contains("has not mentioned"), "{e}");
+    }
+}
+
+#[test]
+fn a_question_sent_by_the_setting_survives_a_restart() {
+    let (f, to, _tools) = ticket_setup(true);
+    lock(&f.core.store)
+        .agent_mut(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap()
+        .asks
+        .push(AskGrant {
+            agent: to.clone(),
+            name: "Builder".into(),
+            left: 0,
+            untold: false,
+            asked: 1,
+            by_setting: true,
+            waiting: None,
+        });
+    asked_before_restart(&f, &to, true);
+    let mut h = attach(
+        &f,
+        vec![(to.clone(), vec![sent(prompt_req(3, "check")), LIVE.into()])],
+    );
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || f.rt.state(&to) == AcpTabState::Running);
+    f.rt.sweep_asks(0);
+    assert!(!idle_grant(&f), "still open");
+    let t = h.get_mut(&to).unwrap();
+    t.send(&chunk("fine").to_string());
+    t.send(&end_turn(3).to_string());
+    wait_for("told", || told(&f).contains("replied: fine"));
+    settle();
+    assert_eq!(reports(&f).len(), 1);
+    assert_eq!(grants(&f)[0].asked, 1);
+}
+
 // ---- What the review found ----
 
 /// The prompts that told the asker how a question ended.
@@ -806,6 +1065,8 @@ fn a_local_tab_cannot_be_asked() {
             name: "Local".into(),
             left: 3,
             untold: false,
+            asked: 0,
+            by_setting: false,
             waiting: None,
         });
     let e = f.rt.ask_agent(&f.id, &to, "hi").unwrap_err();

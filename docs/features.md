@@ -116,6 +116,7 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 - **Merger:** settles merge conflicts that hmux can't combine. Its changes to your files can be undone for 7 days.
 - **Advisor** (off by default): works on a cheaper model and moves to a stronger one when checks fail or the agent has to ask.
 - **Epics:** a lead agent splits work into sub-tasks, merges them together and answers their questions.
+- **Chats can message ticket agents** (off by default): tell a chat to message the agent building T-44, with no `@`.
 
 **Running without you**
 

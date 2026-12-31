@@ -243,9 +243,19 @@ pub struct AskGrant {
     /// older hmux can't read a store with a note kind it doesn't know.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untold: bool,
+    /// Messages sent since the owner last wrote in the asking chat.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub asked: u8,
+    /// Made by the board setting, never by an @.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_setting: bool,
     /// The number of the question it has not answered yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<u64>,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// A subagent turn in progress, as saved: who started it and the JSON-RPC id
