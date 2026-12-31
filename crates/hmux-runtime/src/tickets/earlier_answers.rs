@@ -119,7 +119,7 @@ fn line(db: &Db, project: &str, p: &Pair) -> Result<String> {
 }
 
 /// On one line, at most `most` characters.
-fn cut(text: &str, most: usize) -> String {
+pub(super) fn cut(text: &str, most: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     line.chars().take(most).collect()
 }
