@@ -4,6 +4,7 @@
 pub mod autoplan;
 pub mod awake;
 pub mod board_tools;
+mod branch_watch;
 pub mod checks;
 pub mod combine;
 pub mod commands;
@@ -360,6 +361,18 @@ pub struct BranchWait {
     /// It has been seen with commits of its own.
     pub own: bool,
     pub state: BranchState,
+}
+
+impl BranchWait {
+    /// Why the owner is needed, if they are.
+    pub fn problem(&self, base: &str) -> Option<String> {
+        (self.state == BranchState::Gone).then(|| {
+            format!(
+                "{} was deleted without being merged into {base}.",
+                self.name
+            )
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

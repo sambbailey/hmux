@@ -98,6 +98,8 @@ pub(super) struct Inner {
     pub(super) limit_seen: AtomicBool,
     /// What `trigger_tick` last saw: the host's time zone.
     pub(super) trigger_zone: Mutex<Option<TimeZone>>,
+    /// When `branch_tick` last looked, and what it saw.
+    pub(super) branches: Mutex<super::branch_watch::BranchWatch>,
     /// Serialises `ticket_plan_open`, so two callers never create two planners.
     pub(super) plan_open: Mutex<()>,
     /// Serialises the end of a move, so `Keep` (an unlink) never lands between
@@ -293,6 +295,7 @@ impl TicketEngine {
                 limit_held: AtomicBool::new(false),
                 limit_seen: AtomicBool::new(false),
                 trigger_zone: Mutex::new(None),
+                branches: Mutex::default(),
                 plan_open: Mutex::new(()),
                 move_ends: Mutex::new(()),
                 live_checks: Default::default(),

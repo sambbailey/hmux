@@ -207,6 +207,7 @@ pub fn start_session_watch<H: Host>(host: H) {
                 engine.limit_tick();
                 engine.disk_tick();
                 engine.trigger_tick();
+                engine.branch_tick();
             }
         });
     if let Err(e) = spawned {
