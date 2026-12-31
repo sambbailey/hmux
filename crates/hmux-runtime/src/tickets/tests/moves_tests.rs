@@ -630,3 +630,85 @@ fn an_unlink_waits_for_a_ticket_being_removed() {
         .unwrap();
     assert_eq!(row.status, "moved");
 }
+
+#[test]
+fn an_unlink_during_a_running_move_leaves_one_ticket() {
+    for back in [false, true] {
+        for shots in [0, 1] {
+            let calls = if shots == 1 { 6 } else { 4 };
+            let remove_at = calls - 1;
+            for at in 1..=calls {
+                let what = format!("back {back}, {shots} screenshot(s), unlink before call {at}");
+                let (mac, devbox) = (machine(), machine());
+                let (from, to) = if back {
+                    (&devbox, &mac)
+                } else {
+                    (&mac, &devbox)
+                };
+                let paths = if shots == 1 {
+                    from.shots(&["one.png"])
+                } else {
+                    Vec::new()
+                };
+                let id = from.add("Ship it", |n| n.screenshots = paths.clone());
+                let mut n = 0;
+                let mut call = || {
+                    n += 1;
+                    if n == at {
+                        keep_all(&mac.eng, P).unwrap();
+                    }
+                };
+
+                let ran = (|| {
+                    call();
+                    let pkg = move_out(&from.eng, P, id, "there")?;
+                    for shot in pkg.tickets.iter().flat_map(|t| &t.shots) {
+                        call();
+                        let file = move_file(&from.eng, P, &pkg.key, shot.n)?;
+                        call();
+                        move_put(&to.eng, P, &pkg.key, shot.n, &file)?;
+                    }
+                    call();
+                    move_in(&to.eng, P, "here", &pkg)?;
+                    call();
+                    let row = move_end(&from.eng, P, &pkg.key, MoveEnd::Remove)?;
+                    call();
+                    let end = if row.status == "kept" {
+                        MoveEnd::Drop
+                    } else {
+                        MoveEnd::Settle
+                    };
+                    move_end(&to.eng, P, &pkg.key, end)?;
+                    Ok::<_, anyhow::Error>(())
+                })();
+                if let Err(e) = ran {
+                    assert!(
+                        !back && shots == 1 && at == 2,
+                        "{what}: unexpected failure {e:#}"
+                    );
+                    assert!(
+                        format!("{e:#}").contains("this move is over"),
+                        "{what}: {e:#}"
+                    );
+                }
+                mac.eng.idle();
+                devbox.eng.idle();
+
+                let (a, b) = (mac.tickets(), devbox.tickets());
+                assert_eq!(a.len() + b.len(), 1, "{what}");
+                assert!(held(&mac).is_empty() && held(&devbox).is_empty(), "{what}");
+                let on_mac = back || (2..=remove_at).contains(&at);
+                let (owner, t) = if on_mac {
+                    assert_eq!(a.len(), 1, "{what}: expected on the mac");
+                    (&mac, a[0].clone())
+                } else {
+                    assert_eq!(b.len(), 1, "{what}: expected on devbox");
+                    (&devbox, b[0].clone())
+                };
+                owner.eng.start_if_free(P, t.id).unwrap();
+                owner.eng.idle();
+                assert_eq!(owner.ticket(t.id).state, TicketState::InProgress, "{what}");
+            }
+        }
+    }
+}
