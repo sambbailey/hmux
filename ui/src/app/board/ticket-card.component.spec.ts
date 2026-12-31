@@ -50,6 +50,22 @@ describe('TicketCardComponent', () => {
     expect(line(at - 3 * 86_400_000)).toBe('Waiting for limit · Sat 16:10');
   });
 
+  it('a start that failed says why, in red, with the whole reason as its title', () => {
+    const detail = 'setup failed: npm ERR! missing script\nnpm ci';
+    const line = render({ state: 'backlog', agentId: null, blockedKind: 'start', blockedDetail: detail }).querySelector('.line');
+    expect(line?.textContent).toBe('Couldn’t start: npm ci');
+    expect(line?.getAttribute('data-kind')).toBe('err');
+    expect(line?.getAttribute('title')).toBe(detail);
+  });
+
+  it('a start that failed on a full disk waits for disk space, plainly', () => {
+    const detail = 'git worktree failed: No space left on device';
+    const line = render({ state: 'backlog', agentId: null, blockedKind: 'disk', blockedDetail: detail }).querySelector('.line');
+    expect(line?.textContent).toBe('Waiting for disk space');
+    expect(line?.getAttribute('data-kind')).toBe('plain');
+    expect(line?.getAttribute('title')).toBe(detail);
+  });
+
   it('a Backlog ticket held by a low disk says so, plainly', () => {
     const el = render({ state: 'backlog', agentId: null, waitingForDisk: true });
     expect(el.querySelector('.line')?.textContent).toBe('Waiting for disk space');

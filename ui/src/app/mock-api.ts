@@ -594,6 +594,7 @@ function diskScene(base: Omit<TicketDto, 'id' | 'title' | 'state' | 'position' |
   return [
     t(43, 'Mentions show inline in the message box', 'backlog', 0, { waitingForDisk: true }),
     t(42, 'Start after takes several tickets', 'backlog', 1, { waitingForDisk: true }),
+    t(51, 'Import old settings', 'backlog', 2, { blockedKind: 'start', blockedDetail: 'setup failed: npm ci' }),
     t(54, 'Setting: chats can message agents', 'in_progress', 1, { agentId: 'd54', branch: 'hmux/t-54' }),
     t(33, 'Flood tests can fail', 'review', 0, { agentId: 'd33', branch: 'hmux/t-33', subStatus: 'merging', checks: { state: 'disk', sinceMs: now - 130_000 } }),
   ];

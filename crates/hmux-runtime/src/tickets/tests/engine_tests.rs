@@ -294,16 +294,16 @@ fn start_creates_worktree_from_base_and_prompts() {
 }
 
 #[test]
-fn setup_failure_blocks_with_tail() {
+fn setup_failure_returns_to_backlog_with_tail() {
     let Some(e) = env(json!({"setup_command": "echo boom-tail; exit 3"})) else {
         return;
     };
     e.eng.create(P, nt("x", false)).unwrap();
     e.eng.idle();
     let t = state(&e, 1);
-    assert_eq!(t.state, TicketState::Blocked);
+    assert_eq!(t.state, TicketState::Backlog);
     let r = t.blocked_reason.unwrap();
-    assert!(r.starts_with("error: setup failed"), "{r}");
+    assert!(r.starts_with("start: setup failed"), "{r}");
     assert!(r.contains("boom-tail"), "{r}");
     assert!(!e
         .host
@@ -320,7 +320,7 @@ fn setup_output_is_not_taken_for_a_stop() {
     e.eng.create(P, nt("x", false)).unwrap();
     e.eng.idle();
     let r = state(&e, 1).blocked_reason.unwrap();
-    assert!(r.starts_with("error: setup failed"), "{r}");
+    assert!(r.starts_with("start: setup failed"), "{r}");
 }
 
 #[test]
@@ -349,8 +349,12 @@ fn non_repo_project_blocks() {
     e.eng.create(P, nt("x", false)).unwrap();
     e.eng.idle();
     let t = state(&e, 1);
-    assert_eq!(t.state, TicketState::Blocked);
-    assert!(t.blocked_reason.unwrap().contains("needs a git repo"));
+    assert_eq!(t.state, TicketState::Backlog);
+    let r = t.blocked_reason.unwrap();
+    assert!(
+        r.starts_with("start: ") && r.contains("needs a git repo"),
+        "{r}"
+    );
 }
 
 #[test]

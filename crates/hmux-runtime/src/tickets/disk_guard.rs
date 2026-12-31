@@ -140,6 +140,7 @@ impl TicketEngine {
         if self.host().quiet() {
             return;
         }
+        self.retry_start_failed();
         let projects = match self.with_db(|db| db.projects()) {
             Ok(p) => p,
             Err(e) => {

@@ -112,6 +112,9 @@ pub(super) struct Inner {
     /// Epics whose reset cascade is running. Their sub-tasks do not start
     /// meanwhile, so the cascade needs no lock held across host calls.
     pub(super) resetting: Mutex<HashSet<(String, u32)>>,
+    /// Start failures whose move back to Backlog could not be written:
+    /// (project, ticket, error), tried again by `disk_tick`.
+    pub(super) start_retry: Mutex<Vec<(String, u32, String)>>,
     /// Worktree volumes low on space (see `disk_guard`).
     pub(super) disk: Mutex<super::disk_guard::DiskMap>,
     /// Live Proof agents by (project, ticket).
@@ -276,6 +279,7 @@ impl TicketEngine {
                 resetting: Mutex::new(HashSet::new()),
                 proofs: Mutex::default(),
                 disk: Mutex::default(),
+                start_retry: Mutex::default(),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),
                 #[cfg(test)]
@@ -1039,6 +1043,72 @@ impl TicketEngine {
         self.block_directly(project, id, &format!("{BLOCK_ERROR}: {msg}"), &msg);
     }
 
+    /// A start that failed before the ticket had a run: back to Backlog with
+    /// the reason, plan and approval kept. On a full disk the volume is
+    /// marked low first, so the slot this frees starts nothing, and the
+    /// ticket starts again by itself once there is room; any other failure
+    /// waits for the owner's Start. A failed write is kept and tried again.
+    pub(super) fn start_failed(&self, project: &str, id: u32, err: &anyhow::Error) {
+        let msg = format!("{err:#}");
+        eventlog::log(format!("ticket {project}/T-{id} could not start: {msg}"));
+        let full = hmux_core::disk::is_full(err);
+        if full {
+            self.disk_was_full(project);
+        }
+        let kind = if full {
+            machine::BLOCK_DISK
+        } else {
+            machine::BLOCK_START
+        };
+        let now = self.host().now_ms();
+        let res = self.with_db(|db| {
+            let Some(before) = db.ticket(project, id)? else {
+                return Ok(None);
+            };
+            if before.state != TicketState::InProgress || db.active_run(project, id)?.is_some() {
+                return Ok(None);
+            }
+            let t = db.transition(project, id, |t| {
+                t.state = TicketState::Backlog;
+                t.sub_status = None;
+                t.blocked_reason = Some(format!("{kind}: {msg}"));
+                t.updated_ms = now;
+                Ok(vec![
+                    ("start_failed".to_string(), json!({"error": msg})),
+                    (
+                        "state".to_string(),
+                        json!({"from": "in_progress", "to": "backlog", "reason": msg}),
+                    ),
+                ])
+            })?;
+            settle_direct(db, &before, &t, (EndedBy::Hmux, "failed"), now)?;
+            Ok::<_, anyhow::Error>(Some(t))
+        });
+        match res {
+            Ok(Some(t)) if !full => {
+                let title = format!("{} couldn't start", t.label());
+                self.host().notify_planning(project, &t, None, title, msg);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eventlog::log(format!(
+                    "ticket {project}/T-{id} back to Backlog not saved, tried again: {e:#}"
+                ));
+                lock(&self.inner.start_retry).push((project.to_string(), id, msg));
+            }
+        }
+        self.wake_waiters();
+    }
+
+    /// Try again the start failures whose write failed.
+    pub(super) fn retry_start_failed(&self) {
+        let due = std::mem::take(&mut *lock(&self.inner.start_retry));
+        for (project, id, msg) in due {
+            self.start_failed(&project, id, &anyhow!(msg));
+            self.after(&project);
+        }
+    }
+
     /// Block a live ticket with `reason` (`kind: detail`), raising "needs you"
     /// and the notification. `msg` goes in the event log.
     pub(super) fn block_directly(&self, project: &str, id: u32, reason: &str, msg: &str) {
@@ -1206,7 +1276,13 @@ impl TicketEngine {
             t.proposed && !(release_chat && t.created_by == CreatedBy::Chat && !owner_parked(t.id));
         // A plan the owner has not approved is not the scheduler's to start.
         let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
+        // A start that failed for this ticket alone waits for the owner.
+        let failed = t
+            .blocked_reason
+            .as_deref()
+            .is_some_and(|r| block_kind(r) == machine::BLOCK_START);
         t.state == TicketState::Backlog
+            && !failed
             && !q.moving.contains(&t.id)
             && q.held.is_none_or(|at| t.created_ms > at)
             && !parked

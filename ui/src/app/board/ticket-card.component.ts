@@ -55,6 +55,20 @@ export function ticketDot(t: Pick<TicketDto, 'state' | 'autoPlan' | 'checks'> & 
   }
 }
 
+/** The last line of `text` with something on it. */
+function lastLine(text: string): string {
+  return text.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '';
+}
+
+/** A Backlog ticket whose start failed before it had an agent: why, on its card. */
+function startFailure(t: TicketDto): CardStatus | null {
+  if (t.state !== 'backlog') return null;
+  const detail = t.blockedDetail ?? '';
+  if (t.blockedKind === 'start') return { text: `Couldn’t start: ${lastLine(detail)}`, kind: 'err', title: detail };
+  if (t.blockedKind === 'disk') return { text: 'Waiting for disk space', kind: 'plain', title: detail };
+  return null;
+}
+
 /** The card's status line: its words, and how they are coloured. */
 interface CardStatus {
   text: string;
@@ -261,6 +275,8 @@ export class TicketCardComponent {
       if (t.proof === 'partly') return { text: 'Merged · not fully proved', kind: 'plain' };
       return { text: 'Merged', kind: 'ok' };
     }
+    const failed = startFailure(t);
+    if (failed) return failed;
     const problems = this.problems();
     if (problems) return { text: problems, kind: 'err', title: [problems, ...this.conflicts()].join('\n') };
     const plain = this.limitLine() || this.subLine();

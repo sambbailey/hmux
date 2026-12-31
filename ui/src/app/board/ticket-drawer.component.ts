@@ -272,6 +272,14 @@ export function stateLabel(state: string): string {
           }
         </section>
       }
+      @if (ticket().state === 'backlog' && (ticket().blockedKind === 'start' || ticket().blockedKind === 'disk')) {
+        <section class="blocked start-failed">
+          <h3 class="sec-title">{{ ticket().blockedKind === 'disk' ? 'Waiting for disk space' : 'Couldn’t start' }}</h3>
+          @if (ticket().blockedDetail; as d) {
+            <div class="q">{{ d }}</div>
+          }
+        </section>
+      }
       @if (ticket().state !== 'backlog') {
         <hmx-merge-result [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" />
         <hmx-proof-section [workspaceId]="workspaceId()" [ticketId]="ticket().id" [version]="ticket().updatedMs" (openTicket)="openTicket.emit($event)" />

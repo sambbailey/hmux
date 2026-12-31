@@ -347,11 +347,10 @@ impl TicketEngine {
             )
         });
         if matches!(still, Ok(true)) {
-            self.block_directly(
+            self.start_failed(
                 project,
                 id,
-                &format!("{BLOCK_ERROR}: hmux restarted before the run started"),
-                "no run at restart",
+                &anyhow::anyhow!("hmux restarted before the ticket started"),
             );
         }
     }

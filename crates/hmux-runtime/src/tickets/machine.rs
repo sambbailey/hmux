@@ -19,6 +19,12 @@ pub const BLOCK_STOPPED: &str = "stopped";
 pub const BLOCK_CHECKS: &str = "checks";
 pub const BLOCK_ERROR: &str = "error";
 pub const BLOCK_MERGE: &str = "merge";
+/// A Backlog ticket whose start failed before it had an agent: it waits for
+/// the owner's Start.
+pub const BLOCK_START: &str = "start";
+/// A Backlog ticket whose start failed on a full disk: it starts again by
+/// itself once there is room.
+pub const BLOCK_DISK: &str = "disk";
 
 pub const NO_SUMMARY_NUDGE: &str = "Submit again with a summary: what changed and why, how you verified it, anything the reviewer should look at.";
 

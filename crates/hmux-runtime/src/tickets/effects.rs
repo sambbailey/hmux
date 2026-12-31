@@ -127,7 +127,10 @@ impl TicketEngine {
             match eff {
                 Effect::CreateWorktreeAndTab => {
                     let (p, id) = (project.to_string(), ticket.id);
-                    self.spawn_worker(project, ticket.id, move |eng| eng.start_run(&p, id))?;
+                    self.spawn_worker(project, ticket.id, move |eng| {
+                        eng.start_run(&p, id)
+                            .or_else(|e| eng.start_failed_or(&p, id, e))
+                    })?;
                 }
                 Effect::Prompt(key, extra) => {
                     let (r, mut text) = self.render_for(ticket, run, &key, extra.as_deref())?;
@@ -615,6 +618,20 @@ impl TicketEngine {
         Ok(())
     }
 
+    /// A failed `start_run`: back to Backlog when no run was made, or the
+    /// error, for `fail`, when one was, the stop of everything refused it, or
+    /// everything is stopped.
+    fn start_failed_or(&self, project: &str, id: u32, e: anyhow::Error) -> Result<()> {
+        let has_run = self
+            .with_db(|db| db.active_run(project, id))
+            .map_or(true, |r| r.is_some());
+        if e.is::<crate::stop_all::Stopped>() || self.host().quiet() || has_run {
+            return Err(e);
+        }
+        self.start_failed(project, id, &e);
+        Ok(())
+    }
+
     /// Worker: worktree, setup command, tab, run record, initial prompt.
     fn start_run(&self, project: &str, id: u32) -> Result<()> {
         let (mut cfg, ticket) = self.with_db(|db| {
@@ -682,6 +699,13 @@ impl TicketEngine {
         // Order matters: the tab is created now but its adapter starts on the first
         // prompt, and `session/new` offers the `tickets` MCP feature only to an agent
         // that has an active run. So the run is inserted below, before that prompt.
+        let config_json = match serde_json::to_string(&cfg) {
+            Ok(j) => j,
+            Err(e) => {
+                worktree::remove(&repo, &wt);
+                return Err(e.into());
+            }
+        };
         let name = format!("{} {}", ticket.label(), ticket.title);
         let made = self
             .host()
@@ -701,7 +725,7 @@ impl TicketEngine {
             branch: wt.branch.clone(),
             worktree_path: wt.path.clone(),
             base_sha: wt.base.clone(),
-            config_json: serde_json::to_string(&cfg)?,
+            config_json,
             started_ms: self.host().now_ms(),
             ended_ms: None,
             outcome: None,
@@ -756,6 +780,7 @@ impl TicketEngine {
             }
             Err(e) => {
                 self.host().stop_agent(&run.agent_id);
+                self.host().archive_tab(&run.agent_id);
                 worktree::remove(&repo, &wt);
                 return Err(e);
             }

@@ -357,3 +357,264 @@ fn a_reset_ends_the_wait() {
     assert!(e.eng.detail(P, 1).unwrap().checks.is_empty());
     assert_eq!(counters(&e), (0, 0));
 }
+
+// ---- A failed start goes back to Backlog ----
+
+const NO_SPACE: &str = "fatal: could not create work tree dir: No space left on device";
+
+/// A setup command that logs each run to `log` and fails as `fails` says.
+fn setup(log: &Path, fails: &str) -> String {
+    format!("echo run >> '{}'; {fails}", log.display())
+}
+
+fn runs(log: &Path) -> usize {
+    std::fs::read_to_string(log).map_or(0, |s| s.lines().count())
+}
+
+fn set_setup(e: &Env, cmd: &str) {
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({ "setup_command": cmd })))
+        .unwrap();
+}
+
+/// T-1 and T-2 queued with one slot, on a disk that fails T-1's start.
+fn full_disk_start() -> Option<(Env, tempfile::TempDir)> {
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("log");
+    let cmd = setup(&log, &format!("echo '{NO_SPACE}'; exit 1"));
+    let e = env(json!({"max_concurrent": 1, "setup_command": cmd}))?;
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    Some((e, d))
+}
+
+#[test]
+fn a_full_disk_start_returns_to_backlog_and_the_second_does_not_start() {
+    let Some((e, d)) = full_disk_start() else {
+        return;
+    };
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Backlog);
+    let r = t.blocked_reason.unwrap();
+    assert!(
+        r.starts_with("disk: setup failed") && r.contains(NO_SPACE),
+        "{r}"
+    );
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    assert_eq!(runs(&d.path().join("log")), 1, "one start, no chain");
+    assert!(e.eng.disk_low_now(P));
+    assert_eq!(alerts(&e).len(), 1);
+    assert!(has_event(&e, 1, "start_failed"));
+    // Not one alert per ticket either.
+    assert!(!e
+        .host
+        .calls()
+        .iter()
+        .any(|c| matches!(c, HostCall::NotifyPlanning { .. })));
+    e.eng.disk_tick();
+    e.eng.schedule(P);
+    e.eng.idle();
+    assert_eq!(
+        runs(&d.path().join("log")),
+        1,
+        "no loop while the mark holds"
+    );
+}
+
+#[test]
+fn it_starts_again_once_there_is_room() {
+    let Some((e, _d)) = full_disk_start() else {
+        return;
+    };
+    set_setup(&e, "true");
+    e.host.set_now(e.eng.host().now_ms() + FULL_HOLD_MS + 1);
+    e.eng.disk_tick();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::InProgress);
+    assert_eq!(t.blocked_reason, None);
+    assert!(e.eng.detail(P, 1).unwrap().run.is_some());
+    assert_eq!(state(&e, 2).state, TicketState::Backlog, "one slot");
+}
+
+#[test]
+fn a_failed_setup_waits_for_the_owner_while_the_next_ticket_starts() {
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("log");
+    let cmd = setup(
+        &log,
+        r#"case "$PWD" in *alpha*) echo npm ci failed; exit 3;; esac"#,
+    );
+    let Some(e) = env(json!({"max_concurrent": 2, "setup_command": cmd})) else {
+        return;
+    };
+    e.eng.create(P, nt("alpha", false)).unwrap();
+    e.eng.idle();
+    e.eng.create(P, nt("beta", false)).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Backlog);
+    let r = t.blocked_reason.unwrap();
+    assert!(r.starts_with("start: setup failed: npm ci failed"), "{r}");
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    assert!(!e.eng.disk_low_now(P));
+    let told: Vec<_> = e
+        .host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::NotifyPlanning {
+                id, title, body, ..
+            } => Some((id, title, body)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((told[0].0, told[0].1.as_str()), (1, "T-1 couldn't start"));
+    assert!(told[0].2.contains("npm ci failed"));
+
+    // A free slot does not start it again: it waits for the owner.
+    e.eng.schedule(P);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    assert_eq!(runs(&log), 2, "alpha once, beta once");
+    set_setup(&e, "true");
+    e.eng.start_if_free(P, 1).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::InProgress, "the owner's Start works");
+    assert_eq!(t.blocked_reason, None);
+}
+
+#[test]
+fn a_failed_start_keeps_the_approved_plan() {
+    let Some(e) = env(json!({"auto_start": false, "setup_command": "exit 3"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    let step = crate::tickets::PlanStep {
+        n: 1,
+        title: "s".into(),
+        files: vec![],
+        new_files: vec![],
+        change: "c".into(),
+        check: "k".into(),
+        sub: None,
+        status: crate::tickets::StepStatus::Todo,
+        note: String::new(),
+    };
+    e.eng
+        .with_db(|db| {
+            db.set_design(P, 1, "the design")?;
+            db.set_plan(P, 1, &[step])?;
+            db.transition(P, 1, |t| {
+                t.plan_approved_ms = Some(5);
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    e.eng.start_if_free(P, 1).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Backlog);
+    assert_eq!(t.plan.len(), 1);
+    assert_eq!(t.plan_approved_ms, Some(5));
+    assert_eq!(t.design, "the design");
+}
+
+fn hmux_branches(repo: &Path) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["branch", "--list", "hmux/*"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn it_leaves_no_worktree_branch_or_tab() {
+    let Some(e) = env(json!({"setup_command": "exit 3"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    let left: Vec<_> = std::fs::read_dir(e._wt.path()).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+    let branches = hmux_branches(&e.repo_path);
+    assert!(branches.is_empty(), "{branches}");
+    assert_eq!(count(&e, |c| matches!(c, HostCall::CreateTab { .. })), 0);
+
+    // A worktree that git cannot make: nothing is left either.
+    let Some(e) = env(json!({})) else {
+        return;
+    };
+    let blocker = e._wt.path().join("file");
+    std::fs::write(&blocker, "").unwrap();
+    e.eng
+        .with_db(|db| {
+            config::save_override(db, Some(P), &json!({"worktree_root": blocker.join("wt")}))
+        })
+        .unwrap();
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Backlog);
+    assert!(t.blocked_reason.unwrap().starts_with("start: "));
+    assert!(hmux_branches(&e.repo_path).is_empty());
+    assert_eq!(count(&e, |c| matches!(c, HostCall::CreateTab { .. })), 0);
+}
+
+#[test]
+fn a_failed_database_write_is_tried_again() {
+    let Some(e) = env(json!({"setup_command": "exit 3"})) else {
+        return;
+    };
+    e.eng.with_db(|db| {
+        db.exec(
+            "CREATE TRIGGER t49 BEFORE UPDATE ON tickets \
+             WHEN NEW.blocked_reason LIKE 'start:%' \
+             BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+        )
+    });
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(lock(&e.eng.inner.start_retry).len(), 1);
+    e.eng.disk_tick();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress, "still failing");
+    e.eng.with_db(|db| db.exec("DROP TRIGGER t49;"));
+    e.eng.disk_tick();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Backlog);
+    assert!(t.blocked_reason.unwrap().starts_with("start: setup failed"));
+    assert!(lock(&e.eng.inner.start_retry).is_empty());
+}
+
+#[test]
+fn a_ticket_cut_off_before_its_run_goes_back_to_backlog_at_restart() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.state = TicketState::InProgress;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Backlog);
+    assert_eq!(
+        t.blocked_reason.as_deref(),
+        Some("start: hmux restarted before the ticket started")
+    );
+}
