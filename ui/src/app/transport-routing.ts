@@ -160,6 +160,7 @@ export class RoutingTransport implements Transport {
       const reordered = method === 'reorder_workspaces' ? (a['ids'] as string[])[0] : undefined;
       connection = this.connectionOf((a['workspaceId'] ?? a['agentId'] ?? a['leadId'] ?? reordered) as string | undefined);
     }
+    if (method === 'ticket_open_mock' && connection !== LOCAL) return (await this.openRemoteMock(connection, a)) as T;
     if (method === 'set_focused_agent') {
       // No tab: the machine that had it on screen is the one to tell.
       if (a['agentId'] == null) connection = this.watched;
@@ -176,6 +177,19 @@ export class RoutingTransport implements Transport {
     const result = await this.transport(connection).call<T>(method, sent);
     this.learn(method, connection, a, result);
     return result;
+  }
+
+  /** A remote's mock is not on this Mac: fetch its HTML there, open a sandboxed copy here. */
+  private async openRemoteMock(connection: string, a: Record<string, unknown>): Promise<void> {
+    const { workspaceId, id } = a;
+    let html: string;
+    try {
+      html = await this.transport(connection).call<string>('ticket_mock_html', { workspaceId, id });
+    } catch (e) {
+      if (String(e instanceof Error ? e.message : e).startsWith('no such method')) throw new Error('Update hmux on the remote to open its mocks.');
+      throw e;
+    }
+    await this.local.call('open_mock_html', { workspaceId, id, html });
   }
 
   /** The tab on screen is `connection`'s now: the one before must not take its own for watched. */
