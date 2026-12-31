@@ -1,16 +1,21 @@
-import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, Injector, input, signal } from '@angular/core';
 import { BoardConfigDto, BrowserStateDto, HmuxApi, TicketState } from '../api.service';
 import { PaneClipboard } from '../clipboard';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { defaultModelChoices } from '../model';
 import { EFFORTS } from '../effort';
 import { LinkSettingsComponent } from '../link/link-settings.component';
+import { LinkService } from '../link/link.service';
+import { SharedSettingsService } from '../link/shared-settings.service';
+import { LinkedService } from '../linked.service';
 import { LevelSliderComponent } from '../level-slider.component';
 import { SelectComponent, SelectOption } from '../select.component';
 import { WorkspaceStore } from '../workspace-store';
 
 const DEBOUNCE_MS = 400;
 const SAVED_MS = 1600;
+/** The draft of the remote's own Run at once. */
+const FAR_KEY = 'max_concurrent@remote';
 
 type Kind = 'bool' | 'int' | 'sizes' | 'level' | 'text' | 'opt_text' | 'select' | 'textarea' | 'notify' | 'columns';
 
@@ -220,7 +225,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
       <div class="field-error" role="alert">Could not load board settings: {{ e }}</div>
     }
     @if (linkable(); as id) {
-      <hmx-link-settings [workspaceId]="id" />
+      <hmx-link-settings [workspaceId]="id" [describe]="describe" />
     }
     @if (cfg(); as c) {
       @for (g of groups; track g.title) {
@@ -232,7 +237,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                 <div class="text">
                   <div class="label">{{ f.label }}</div>
                   @if (f.kind === 'level') { <div class="note">{{ levelNote(f.key) }}</div> }
-                  @if (f.note) { <div class="note">{{ f.note }}</div> }
+                  @if (f.note) { <div class="note">{{ f.key === 'max_concurrent' && link() ? 'Tickets running in parallel, on each machine.' : f.note }}</div> }
                   @if (f.key === 'unattended' && stillWaits(); as w) { <div class="note">{{ w }}</div> }
                   @if (f.key === 'unattended' && c['unattended'] && !c['proof_enabled']) { <div class="note">Proof is off: nobody sees the result before it merges.</div> }
                   @if (f.key === 'proof_enabled') {
@@ -261,9 +266,22 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                       (changed)="pick(f.key, $event)" />
                   }
                   @case ('int') {
+                    @if (f.key === 'max_concurrent' && link(); as l) {
+                      <label class="each">This Mac
+                        <input class="num" type="number" min="0" step="1" [attr.aria-label]="f.label + ' on this Mac'"
+                          [attr.aria-invalid]="errors()[f.key] ? 'true' : null"
+                          [value]="draftOf(f.key)" (input)="onText(f, $any($event.target).value)" (blur)="flush(f)" />
+                      </label>
+                      <label class="each">{{ l.remoteName }}
+                        <input class="num" type="number" min="0" step="1" [attr.aria-label]="f.label + ' on ' + l.remoteName"
+                          [disabled]="farRunAtOnce() === null || !online()" [attr.aria-invalid]="errors()[f.key] ? 'true' : null"
+                          [value]="farRunAtOnce() ?? ''" (input)="onFar($any($event.target).value)" (blur)="flushFar()" />
+                      </label>
+                    } @else {
                     <input class="num" type="number" min="0" step="1" [attr.aria-label]="f.label"
                       [attr.aria-invalid]="errors()[f.key] ? 'true' : null"
                       [value]="draftOf(f.key)" (input)="onText(f, $any($event.target).value)" (blur)="flush(f)" />
+                    }
                   }
                   @case ('sizes') {
                     <input class="wide" type="text" inputmode="numeric" spellcheck="false" autocomplete="off" [attr.aria-label]="f.label"
@@ -295,12 +313,12 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                     </div>
                   }
                 }
-                <span class="meta" [class.scoped]="!!workspaceId()" [class.still]="f.kind === 'level' && !workspaceId()" aria-live="polite">
+                <span class="meta" [class.scoped]="!!ws()" [class.still]="f.kind === 'level' && !ws()" aria-live="polite">
                   @if (errors()[f.key]) {
                     <!-- the error shows under the field instead -->
                   } @else if (state()[f.key]?.kind === 'saving') { Saving…
                   } @else if (state()[f.key]?.kind === 'saved') { Saved
-                  } @else if (workspaceId()) {
+                  } @else if (ws()) {
                     @if (isOverridden(f.key)) {
                       <button type="button" class="reset" (click)="reset(f.key)">Reset</button>
                     } @else {
@@ -325,6 +343,9 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
               }
               @if (f.key === 'permission_mode' && c['permission_mode'] === 'bypass_permissions') {
                 <div class="warn" role="note">Agents can run any command as you, including outside their worktree.</div>
+              }
+              @if (f.key === 'check_command') {
+                @for (w of unchecked(); track w) { <div class="warn" role="note">{{ w }}</div> }
               }
               @if (errors()[f.key]; as e) {
                 <div class="field-error" role="alert">{{ e }}</div>
@@ -371,6 +392,8 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
       transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
     input.num { flex: none; width: 88px; font-variant-numeric: tabular-nums; }
+    .each { display: inline-flex; align-items: center; gap: 8px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .each input.num { width: 56px; font-size: calc(13px * var(--text-scale, 1)); }
     input.wide { flex: none; width: 240px; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); }
     textarea { width: 100%; resize: vertical; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); }
     input:focus, textarea:focus { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
@@ -405,9 +428,47 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
   readonly workspaceId = input<string | undefined>(undefined);
 
   private readonly store = inject(WorkspaceStore);
+  private readonly linked = inject(LinkedService);
+  private readonly injector = inject(Injector);
+  /** A linked pair has one page: the remote's side opens the Mac's. */
+  protected readonly ws = computed(() => {
+    const id = this.workspaceId();
+    return id && this.linked.homeOf(id);
+  });
+  private readonly project = computed(() => this.store.workspaces().find((w) => w.id === this.ws() && !w.connectionId));
+  protected readonly link = computed(() => this.project()?.link ?? null);
+  /** Asked for only once linked: they need both machines. */
+  private get shared(): SharedSettingsService {
+    return this.injector.get(SharedSettingsService);
+  }
+  protected readonly online = computed(() => !!this.link() && this.injector.get(LinkService).online(this.ws()!)());
+  private readonly far = computed(() => (this.link() ? this.shared.remote(this.ws()!)() : null));
+  protected readonly farRunAtOnce = computed(() => {
+    const d = this.drafts()[FAR_KEY];
+    return d ?? (this.far()?.['max_concurrent'] as number | undefined) ?? null;
+  });
+  /** Boards whose tickets merge with nothing run. */
+  protected readonly unchecked = computed(() => {
+    const w = this.project();
+    if (!w || w.isHome || w.isRepo === false) return [];
+    const blank = (c: Record<string, unknown> | null) => !!c && !String(c['check_command'] ?? '').trim();
+    const out = blank(this.cfg()) ? ['No check command: tickets here merge without hmux running any checks.'] : [];
+    const l = this.link();
+    if (l && blank(this.far())) out.push(`No check command on ${l.remoteName}: tickets there merge without hmux running any checks.`);
+    return out;
+  });
+  protected readonly describe = (key: string, value: unknown): { label: string; text: string } => {
+    const f = this.fields.get(key);
+    let text: string;
+    if (value === null || value === undefined || value === '') text = 'Not set';
+    else if (typeof value === 'boolean') text = value ? 'On' : 'Off';
+    else if (Array.isArray(value)) text = value.join(', ');
+    else text = (f && this.optionsFor(f).find((o) => o.value === String(value))?.label) ?? String(value).split('\n')[0];
+    return { label: f?.label ?? key, text: text.length > 40 ? `${text.slice(0, 40)}…` : text };
+  };
   /** The workspace to offer Machines for: one of this Mac's repos, not global defaults. */
   protected readonly linkable = computed(
-    () => this.store.workspaces().find((w) => w.id === this.workspaceId() && !w.connectionId && !w.isHome && w.isRepo !== false)?.id,
+    () => this.store.workspaces().find((w) => w.id === this.ws() && !w.connectionId && !w.isHome && w.isRepo !== false)?.id,
   );
 
   protected readonly groups = GROUPS;
@@ -445,7 +506,7 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
   private browserTimer: ReturnType<typeof setTimeout> | undefined;
 
   ngOnInit(): void {
-    this.api.boardConfigGet(this.workspaceId()).then(
+    this.api.boardConfigGet(this.ws()).then(
       (d) => {
         this.data.set(d);
         if (d.effective['proof_enabled']) void this.watchBrowser();
@@ -455,6 +516,7 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    if (this.timers.has(FAR_KEY)) this.flushFar();
     for (const k of [...this.timers.keys()]) this.flush(this.fields.get(k)!);
     this.destroyed = true;
     clearTimeout(this.browserTimer);
@@ -476,7 +538,7 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
     this.askingBrowser.set(false);
     this.browser.set({ state: 'installing' });
     try {
-      await this.api.proofBrowserInstall(this.workspaceId() ?? '');
+      await this.api.proofBrowserInstall(this.ws() ?? '');
     } catch (e) {
       this.browser.set({ state: 'failed', detail: errText(e), command: null });
       return;
@@ -492,7 +554,7 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
   /** Read the browser's state, and keep reading while it downloads. */
   private async watchBrowser(): Promise<BrowserStateDto | null> {
     try {
-      const b = await this.api.proofBrowserState(this.workspaceId() ?? '');
+      const b = await this.api.proofBrowserState(this.ws() ?? '');
       if (this.destroyed) return null;
       this.browser.set(b);
       if (b.state === 'installing') this.pollBrowser();
@@ -551,7 +613,7 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
   /** Beside "Inherited" there is no room for the second sentence. */
   protected levelNote(key: string): string {
     const n = this.levelOf(key);
-    return levelText(n) + (n > 0 && n < 10 && !this.workspaceId() ? ' Harder ones come to you.' : '');
+    return levelText(n) + (n > 0 && n < 10 && !this.ws() ? ' Harder ones come to you.' : '');
   }
 
   /** Show a level being dragged over; it saves once let go. */
@@ -631,12 +693,41 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
     void this.commit(f.key, value, draft);
   }
 
+  protected onFar(value: string): void {
+    this.setDraft(FAR_KEY, value);
+    clearTimeout(this.timers.get(FAR_KEY));
+    this.timers.set(FAR_KEY, setTimeout(() => this.flushFar(), DEBOUNCE_MS));
+  }
+
+  /** The remote's own Run at once; never copied from here. */
+  protected flushFar(): void {
+    clearTimeout(this.timers.get(FAR_KEY));
+    this.timers.delete(FAR_KEY);
+    const draft = this.drafts()[FAR_KEY];
+    if (draft === undefined) return;
+    const n = draft.trim() === '' ? NaN : Number(draft);
+    if (!Number.isInteger(n)) {
+      this.setError('max_concurrent', 'Enter a whole number.');
+      return;
+    }
+    this.setError('max_concurrent', null);
+    this.shared.setRemote(this.ws()!, 'max_concurrent', n).then(
+      () => {
+        if (this.drafts()[FAR_KEY] === draft) this.setDraft(FAR_KEY, undefined);
+      },
+      (e: unknown) => {
+        const errs = (e as { errors?: { message: string }[] } | null)?.errors;
+        this.setError('max_concurrent', errs?.[0]?.message ?? errText(e));
+      },
+    );
+  }
+
   /** `sent` is the draft text this value came from; it's dropped only if not edited meanwhile. */
   protected async commit(key: string, value: unknown, sent?: string): Promise<void> {
     this.setError(key, null);
     this.setState(key, { kind: 'saving' });
     try {
-      const d = await this.api.boardConfigSet(this.workspaceId(), { [key]: value });
+      const d = await this.api.boardConfigSet(this.ws(), { [key]: value });
       if (this.destroyed) return;
       this.data.set(d);
       if (sent === undefined || this.drafts()[key] === sent) this.setDraft(key, undefined);

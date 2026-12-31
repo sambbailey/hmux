@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, Injector, input, signal, untracked } from '@angular/core';
 import { HmuxApi, WorkspaceDto } from '../api.service';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { RemoteFolderDialogComponent } from '../remote-folder-dialog.component';
@@ -6,6 +6,8 @@ import { RemotesService } from '../remotes.service';
 import { SelectComponent, SelectOption } from '../select.component';
 import { WorkspaceStore } from '../workspace-store';
 import { LinkOptions, LinkService } from './link.service';
+import { SettingDiff } from './shared-settings';
+import { SharedSettingsService } from './shared-settings.service';
 
 function errText(e: unknown): string {
   return typeof e === 'string' ? e : ((e as { message?: string })?.message ?? String(e));
@@ -31,6 +33,33 @@ function errText(e: unknown): string {
             </div>
             <button type="button" class="hmx-gbtn" (click)="confirming.set(true)">Unlink</button>
           </div>
+          <div class="row" data-row="new-tickets">
+            <div class="text">
+              <div class="label">New tickets run on</div>
+              <div class="note">You can change it on each ticket.</div>
+            </div>
+            <div class="hmx-seg" role="group" aria-label="New tickets run on">
+              <button type="button" [attr.aria-pressed]="!l.newOnRemote" (click)="options({ newOnRemote: false })">This Mac</button>
+              <button type="button" [attr.aria-pressed]="!!l.newOnRemote" (click)="options({ newOnRemote: true })">{{ l.remoteName }}</button>
+            </div>
+          </div>
+          <div class="row" data-row="board-settings">
+            <div class="text">
+              <div class="label">Board settings on {{ l.remoteName }}</div>
+              <div class="note">{{ settingsNote() }}</div>
+            </div>
+            @if (!l.shareSettings) {
+              <button type="button" class="hmx-gbtn primary" [disabled]="!online() || busy()" (click)="share()">Use this Mac’s settings</button>
+              @if (online() && differences().length) {
+                <div class="diff">
+                  <span class="head">Setting</span><span class="head">{{ l.remoteName }}</span><span class="head">This Mac</span>
+                  @for (d of differences(); track d.key) {
+                    <span>{{ d.label }}</span><span>{{ d.remote }}</span><span>{{ d.mac }}</span>
+                  }
+                </div>
+              }
+            }
+          </div>
           <div class="row">
             <div class="text">
               <div class="label">Bring in finished work by itself</div>
@@ -55,6 +84,8 @@ function errText(e: unknown): string {
                 <div class="note">Add a remote in Settings › Remotes first.</div>
               } @else if (!connected().length) {
                 <div class="note">No remote is connected.</div>
+              } @else {
+                <div class="note">Linking copies this Mac’s board settings to the remote, except the worktree folder and Run at once.</div>
               }
             </div>
             @if (connected().length) {
@@ -93,6 +124,8 @@ function errText(e: unknown): string {
     .note { margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); overflow-wrap: anywhere; }
     .pick { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
     .error { color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); }
+    .diff { flex: 1 0 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 20px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); overflow-wrap: anywhere; }
+    .diff .head { color: var(--text-3); }
     .switch {
       flex: none; position: relative; width: 32px; height: 18px; padding: 0; border: none; border-radius: 9px;
       background: var(--switch-off); cursor: default; transition: background-color 120ms var(--ease);
@@ -109,16 +142,43 @@ function errText(e: unknown): string {
 })
 export class LinkSettingsComponent {
   readonly workspaceId = input.required<string>();
+  /** A setting's name and value as the page's controls show them. */
+  readonly describe = input<(key: string, value: unknown) => { label: string; text: string }>((key, value) => ({ label: key, text: String(value ?? 'Not set') }));
 
   private readonly store = inject(WorkspaceStore);
   private readonly links = inject(LinkService);
   private readonly api = inject(HmuxApi);
   protected readonly remotes = inject(RemotesService);
+  private readonly injector = inject(Injector);
+  /** Asked for only once linked: it copies settings, and needs both machines. */
+  private get shared(): SharedSettingsService {
+    return this.injector.get(SharedSettingsService);
+  }
 
   /** This Mac's repo; null for anything that cannot be linked. */
   protected readonly workspace = computed(
     () => this.store.workspaces().find((w) => w.id === this.workspaceId() && !w.connectionId && !w.isHome && w.isRepo !== false) ?? null,
   );
+  protected readonly online = computed(() => !!this.workspace()?.link && this.links.online(this.workspaceId())());
+  private readonly diff = signal<SettingDiff[] | null>(null);
+  protected readonly differences = computed(() =>
+    (this.diff() ?? []).map((d) => ({ key: d.key, label: this.describe()(d.key, d.mac).label, mac: this.describe()(d.key, d.mac).text, remote: this.describe()(d.key, d.remote).text })),
+  );
+  protected readonly settingsNote = computed(() => {
+    const l = this.workspace()?.link;
+    if (!l) return '';
+    const name = l.remoteName;
+    if (!l.shareSettings) {
+      if (!this.online()) return `${name} is offline.`;
+      const diff = this.diff();
+      if (!diff) return `${name} still uses its own.`;
+      return diff.length ? `${name} still uses its own. These would change:` : `${name} still uses its own, the same as here.`;
+    }
+    if (!this.online()) return `${name} is offline. Changes are copied when it is back.`;
+    const left = this.shared.left(this.workspaceId())();
+    if (left.length) return `Copied from this Mac. ${name} did not take: ${left.map((k) => this.describe()(k, null).label).join(', ')}. Update hmux there.`;
+    return 'Copied from this Mac, except the worktree folder, base branch and Run at once.';
+  });
   protected readonly base = computed(() => this.links.state(this.workspaceId())()?.base ?? 'master');
 
   protected readonly connected = computed<SelectOption[]>(() =>
@@ -154,6 +214,18 @@ export class LinkSettingsComponent {
   });
 
   constructor() {
+    // What copying would change, when the group opens and when the remote connects.
+    const ask = computed(() => {
+      const l = this.workspace()?.link;
+      return l && !l.shareSettings && this.online() ? this.workspaceId() : null;
+    });
+    effect(() => {
+      const id = ask();
+      untracked(() => {
+        this.diff.set(null);
+        if (id) void this.tried(async () => this.diff.set(await this.shared.preview(id)));
+      });
+    });
     effect(() => {
       const remote = this.remoteId();
       const unlinked = this.workspace() && !this.workspace()!.link;
@@ -193,6 +265,12 @@ export class LinkSettingsComponent {
       this.candidates.update((l) => [...l.filter((x) => x.id !== w.id), { ...w, connectionId: remoteId }]);
       this.chosenFolder.set(w.id);
     });
+  }
+
+  protected async share(): Promise<void> {
+    this.busy.set(true);
+    await this.tried(() => this.shared.share(this.workspaceId()));
+    this.busy.set(false);
   }
 
   protected async unlink(): Promise<void> {
