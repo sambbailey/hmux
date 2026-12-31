@@ -989,6 +989,8 @@ export interface ModelPickDto {
 }
 
 export interface TicketDto {
+  /** Held while it moves between the two machines of a linked workspace. */
+  moving?: { machine: string; out: boolean } | null;
   id: number;
   title: string;
   description: string;

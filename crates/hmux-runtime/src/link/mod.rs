@@ -133,6 +133,10 @@ fn private_refs(remote_id: &str) -> [String; 3] {
 
 /// Drop the link and the private refs of its remote.
 pub fn remove<H: Host>(host: &H, workspace_id: &str) -> Result<(), String> {
+    // No page will finish a move now: each held ticket stays where it is.
+    if let Some(engine) = host.ticket_engine() {
+        crate::tickets::moves::keep_all(engine, workspace_id).map_err(|e| format!("{e:#}"))?;
+    }
     let mut remote = None;
     host.state()
         .update_link(

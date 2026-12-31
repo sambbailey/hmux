@@ -302,6 +302,7 @@ impl TicketEngine {
             // One level only: a sub-task's parent is an open (not Done) epic
             // that is not itself a sub-task; epics have no parent.
             if let Some(pid) = t.parent_id {
+                super::moves::not_moving(db, project, pid)?;
                 let open_epic = t.kind == TicketKind::Task
                     && db.ticket(project, pid)?.is_some_and(|p| {
                         p.kind == TicketKind::Epic
@@ -389,6 +390,7 @@ impl TicketEngine {
         let outcome = {
             let _g = lock(&self.inner.sched);
             self.needs_agent()?;
+            self.with_db(|db| super::moves::not_moving(db, project, id))?;
             let (running, max) = self.slots(project)?;
             let ticket = self.with_db(|db| db.ticket(project, id))?;
             let is_backlog = ticket
@@ -734,6 +736,10 @@ impl TicketEngine {
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             let run = db.active_run(project, id)?;
+            // Under the lock a move holds it with, so it never runs twice.
+            if matches!(input, Input::Start) {
+                super::moves::not_moving(&db, project, id)?;
+            }
             // Looked at under the same lock as the change.
             if checked.is_some_and(|(r, turn)| {
                 !is_at_checks(&prev, run.as_ref(), r)
@@ -1086,11 +1092,14 @@ impl TicketEngine {
         }
         // After a stop of everything only tickets made since start by themselves.
         let held = self.host().holds_project(project);
-        let (cfg, tickets, plans) = match self.with_db(|db| {
+        let (cfg, tickets, plans, moving) = match self.with_db(|db| {
+            let tickets = db.tickets(project)?;
+            let moving = super::moves::held_ids(db, project, &tickets)?;
             Ok::<_, anyhow::Error>((
                 config::load(db, project)?,
-                db.tickets(project)?,
+                tickets,
                 db.auto_plans(project)?,
+                moving,
             ))
         }) {
             Ok(x) => x,
@@ -1140,6 +1149,7 @@ impl TicketEngine {
             // A plan the owner has not approved is not the scheduler's to start.
             let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
             t.state == TicketState::Backlog
+                && !moving.contains(&t.id)
                 && held.is_none_or(|at| t.created_ms > at)
                 && !parked
                 && !unapproved

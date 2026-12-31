@@ -1093,3 +1093,31 @@ fn a_new_link_shares_settings_and_options_change_one_at_a_time() {
         }
     );
 }
+
+#[test]
+fn unlinking_releases_a_ticket_on_its_way() {
+    let t = twin();
+    let (mac, _) = linked(&t);
+    let engine = mac.ticket_engine().unwrap();
+    let id = engine
+        .create(
+            &mac.ws,
+            crate::tickets::NewTicket {
+                title: "one".into(),
+                description: String::new(),
+                acceptance: String::new(),
+                created_by: crate::tickets::CreatedBy::User,
+                proposed: true,
+                screenshots: vec![],
+                starts_after: None,
+                kind: crate::tickets::TicketKind::Task,
+                parent_id: None,
+            },
+        )
+        .unwrap()
+        .id;
+    crate::tickets::moves::move_out(engine, &mac.ws, id, "devbox").unwrap();
+    remove(&mac, &mac.ws).unwrap();
+    let rows = crate::tickets::moves::moves(engine, &mac.ws).unwrap();
+    assert_eq!(rows[0].status, "kept");
+}

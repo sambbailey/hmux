@@ -4,6 +4,7 @@
 //! then released there. It is never gone and never on two boards that can
 //! start it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -365,6 +366,154 @@ pub(super) fn not_moving(db: &Db, project: &str, id: u32) -> Result<()> {
         bail!("T-{id} is moving to {}", row.machine);
     }
     bail!("T-{id} is still arriving from {}", row.machine)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveEnd {
+    /// Source: the ticket arrived; take it off this board.
+    Remove,
+    /// Either side: this copy stays, whatever the other one does.
+    Keep,
+    /// Target: the source let go; the ticket is this board's.
+    Settle,
+    /// Target: the source kept it; throw this copy away.
+    Drop,
+    /// Target: refuse the move if the ticket has not arrived.
+    Refuse,
+}
+
+pub fn moves(eng: &TicketEngine, project: &str) -> Result<Vec<MoveRow>> {
+    eng.with_db(|db| db.moves(project))
+}
+
+/// End this side of a move. A row already past `end` is returned as it is, so
+/// every call can be repeated.
+pub fn move_end(eng: &TicketEngine, project: &str, key: &str, end: MoveEnd) -> Result<MoveRow> {
+    let (out, inn) = eng.with_db(|db| {
+        Ok::<_, anyhow::Error>((
+            db.move_row(project, key, "out")?,
+            db.move_row(project, key, "in")?,
+        ))
+    })?;
+    let row = match end {
+        MoveEnd::Remove => out.or(inn),
+        MoveEnd::Keep => match out {
+            Some(o) if o.status == "held" => Some(o),
+            o => inn.or(o),
+        },
+        MoveEnd::Settle | MoveEnd::Drop => inn.or(out),
+        MoveEnd::Refuse => inn.or_else(|| {
+            Some(MoveRow {
+                key: key.to_string(),
+                dir: "in".into(),
+                // Stored below.
+                status: "new".into(),
+                machine: String::new(),
+                ticket_id: None,
+            })
+        }),
+    };
+    let row = row.ok_or_else(|| anyhow!("no such move"))?;
+    let held = row.status == "held";
+    let status = match (end, row.dir.as_str()) {
+        (MoveEnd::Remove, "out") if held => {
+            remove_moved(eng, project, &row)?;
+            "moved"
+        }
+        (MoveEnd::Keep, "out") if held => "kept",
+        (MoveEnd::Keep | MoveEnd::Settle, "in") if held => "settled",
+        (MoveEnd::Drop, "in") if held => {
+            delete_if_there(eng, project, row.ticket_id)?;
+            "refused"
+        }
+        (MoveEnd::Refuse, _) if row.status == "new" => "refused",
+        _ => {
+            if row.status == "refused" {
+                let _ = std::fs::remove_dir_all(incoming(eng, key));
+            }
+            return Ok(row);
+        }
+    };
+    let row = MoveRow {
+        status: status.into(),
+        ..row
+    };
+    let now = eng.host().now_ms();
+    eng.with_db(|db| db.set_move(project, &row, now))?;
+    if row.status == "refused" {
+        let _ = std::fs::remove_dir_all(incoming(eng, key));
+    }
+    eng.after(project);
+    Ok(row)
+}
+
+fn delete_if_there(eng: &TicketEngine, project: &str, id: Option<u32>) -> Result<()> {
+    let Some(id) = id else { return Ok(()) };
+    if eng.with_db(|db| db.ticket(project, id))?.is_some() {
+        eng.delete(project, id)?;
+    }
+    Ok(())
+}
+
+/// Take a ticket that has arrived elsewhere off this board. What waited for it
+/// waits as a draft.
+fn remove_moved(eng: &TicketEngine, project: &str, row: &MoveRow) -> Result<()> {
+    let Some(id) = row.ticket_id else {
+        return Ok(());
+    };
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        if db.ticket(project, id)?.is_none() {
+            return Ok(());
+        }
+        let ids: Vec<u32> = group(db, project, id)?.iter().map(|t| t.id).collect();
+        let waiting: Vec<u32> = db
+            .tickets(project)?
+            .into_iter()
+            .filter(|t| !ids.contains(&t.id) && t.state == TicketState::Backlog)
+            .filter(|t| t.starts_after.is_some_and(|a| ids.contains(&a)))
+            .map(|t| t.id)
+            .collect();
+        for w in waiting {
+            db.transition(project, w, |t| {
+                t.starts_after = None;
+                t.proposed = true;
+                t.updated_ms = now;
+                Ok(vec![(
+                    super::commands::PARKED_EVENT.to_string(),
+                    serde_json::json!({}),
+                )])
+            })?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })?;
+    delete_if_there(eng, project, Some(id))
+}
+
+/// Unlinked: whatever is on its way stays where it is.
+pub fn keep_all(eng: &TicketEngine, project: &str) -> Result<()> {
+    for m in moves(eng, project)? {
+        if m.status == "held" {
+            move_end(eng, project, &m.key, MoveEnd::Keep)?;
+        }
+    }
+    Ok(())
+}
+
+/// The held tickets, sub-tasks of a held epic included.
+pub(super) fn held_ids(db: &Db, project: &str, tickets: &[Ticket]) -> Result<HashSet<u32>> {
+    let top: HashSet<u32> = db
+        .moves(project)?
+        .into_iter()
+        .filter(|m| m.status == "held")
+        .filter_map(|m| m.ticket_id)
+        .collect();
+    let subs = tickets
+        .iter()
+        .filter(|t| t.parent_id.is_some_and(|p| top.contains(&p)))
+        .map(|t| t.id);
+    Ok(subs.chain(top.iter().copied()).collect())
 }
 
 #[cfg(test)]

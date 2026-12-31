@@ -261,3 +261,228 @@ fn moving_out_twice_is_one_move() {
     let b = move_out(&mac.eng, P, id, "devbox").unwrap();
     assert_eq!(a.key, b.key);
 }
+
+/// What the page does when both are connected again.
+fn settle(a: &Box_, b: &Box_) {
+    for (x, y) in [(a, b), (b, a)] {
+        for m in moves(&x.eng, P).unwrap() {
+            if m.status != "held" {
+                continue;
+            }
+            if m.dir == "out" {
+                let there = move_end(&y.eng, P, &m.key, MoveEnd::Refuse).unwrap();
+                if there.status == "refused" {
+                    move_end(&x.eng, P, &m.key, MoveEnd::Keep).unwrap();
+                } else {
+                    move_end(&x.eng, P, &m.key, MoveEnd::Remove).unwrap();
+                    move_end(&y.eng, P, &m.key, MoveEnd::Settle).unwrap();
+                }
+            } else {
+                let out = moves(&y.eng, P)
+                    .unwrap()
+                    .into_iter()
+                    .find(|o| o.key == m.key && o.dir == "out");
+                match out.as_ref().map(|o| o.status.as_str()) {
+                    Some("moved") | None => {
+                        move_end(&x.eng, P, &m.key, MoveEnd::Settle).unwrap();
+                    }
+                    Some("kept") => {
+                        move_end(&x.eng, P, &m.key, MoveEnd::Drop).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    a.eng.idle();
+    b.eng.idle();
+}
+
+/// A move of `id`, cut off after `steps` of its five.
+fn move_part(from: &Box_, to: &Box_, id: u32, steps: u32) {
+    if steps == 0 {
+        return;
+    }
+    let pkg = move_out(&from.eng, P, id, "there").unwrap();
+    if steps == 1 {
+        return;
+    }
+    for shot in pkg.tickets.iter().flat_map(|t| &t.shots) {
+        let file = move_file(&from.eng, P, &pkg.key, shot.n).unwrap();
+        move_put(&to.eng, P, &pkg.key, shot.n, &file).unwrap();
+    }
+    if steps == 2 {
+        return;
+    }
+    move_in(&to.eng, P, "here", &pkg).unwrap();
+    if steps == 3 {
+        return;
+    }
+    move_end(&from.eng, P, &pkg.key, MoveEnd::Remove).unwrap();
+    if steps == 4 {
+        return;
+    }
+    move_end(&to.eng, P, &pkg.key, MoveEnd::Settle).unwrap();
+}
+
+/// "Just before step n" and "just after step n-1" are the same state for the
+/// databases; both directions and every cut are covered by 0..=5, and a lost
+/// answer is the page's to test.
+#[test]
+fn a_cut_move_is_never_lost_and_never_on_two_boards() {
+    for steps in 0..=5 {
+        for back in [false, true] {
+            let (mac, devbox) = (machine(), machine());
+            let (from, to) = if back {
+                (&devbox, &mac)
+            } else {
+                (&mac, &devbox)
+            };
+            let shots = from.shots(&["one.png"]);
+            let id = from.add("Ship it", |n| n.screenshots = shots.clone());
+            from.eng
+                .with_db(|db| db.set_design(P, id, "design"))
+                .unwrap();
+            move_part(from, to, id, steps);
+            settle(from, to);
+            let (a, b) = (from.tickets(), to.tickets());
+            assert_eq!(a.len() + b.len(), 1, "cut after {steps}, back {back}");
+            let (owner, t) = match a.first() {
+                Some(t) => (from, t.clone()),
+                None => (to, b[0].clone()),
+            };
+            assert_eq!((t.title.as_str(), t.design.as_str()), ("Ship it", "design"));
+            assert_eq!(
+                std::fs::read(&t.screenshots[0]).unwrap(),
+                b"bytes of one.png"
+            );
+            assert_eq!(a.is_empty(), steps >= 3, "cut after {steps}");
+            owner.eng.start_if_free(P, t.id).unwrap();
+            owner.eng.idle();
+            assert_eq!(owner.ticket(t.id).state, TicketState::InProgress);
+        }
+    }
+}
+
+#[test]
+fn a_held_ticket_does_nothing() {
+    use crate::tickets::{commands, plan};
+    let (mac, devbox) = (machine(), machine());
+    mac.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({"auto_start": true})))
+        .unwrap();
+    let draft = mac.add("one", |n| {
+        n.proposed = true;
+        n.kind = TicketKind::Epic;
+    });
+    let (pkg, there) = carry(&mac, &devbox, draft);
+    for (x, id) in [(&mac, draft), (&devbox, there)] {
+        let e = &x.eng;
+        let refused = |r: Result<()>| {
+            let err = r.unwrap_err().to_string();
+            assert!(err.contains(&format!("T-{id} is")), "{err}");
+        };
+        refused(e.start_if_free(P, id).map(|_| ()));
+        refused(commands::ticket_update(
+            e,
+            P,
+            id,
+            Some("x".into()),
+            None,
+            None,
+        ));
+        refused(commands::ticket_ready(e, P, id));
+        refused(commands::ticket_park(e, P, id));
+        refused(commands::ticket_delete(e, P, id));
+        refused(plan::ticket_plan_approve(e, P, id).map(|_| ()));
+        refused(plan::ticket_pick_model(e, P, id, ModelTier::Base));
+        refused(
+            plan::ticket_plan_open(
+                e,
+                P,
+                id,
+                plan::PlanOpen {
+                    model: None,
+                    effort: None,
+                    files: vec![],
+                },
+            )
+            .map(|_| ()),
+        );
+        refused(plan::plan_save_design(e, P, id, "d".into()).map(|_| ()));
+        let sub = NewTicket {
+            title: "sub".into(),
+            description: String::new(),
+            acceptance: String::new(),
+            created_by: CreatedBy::User,
+            proposed: false,
+            screenshots: vec![],
+            starts_after: None,
+            kind: TicketKind::Task,
+            parent_id: Some(id),
+        };
+        refused(e.create(P, sub).map(|_| ()));
+        assert!(x.host.calls().iter().all(|c| !matches!(
+            c,
+            crate::tickets::fake_host::HostCall::CreatePlannerTab { .. }
+        )));
+    }
+    // The scheduler and auto plan leave a queued agent ticket alone.
+    let id = mac.add("chat", |n| n.created_by = CreatedBy::Chat);
+    mac.set_phase(id, Phase::Queued);
+    move_out(&mac.eng, P, id, "devbox").unwrap();
+    mac.eng.after(P);
+    mac.eng.idle();
+    assert_eq!(mac.ticket(id).state, TicketState::Backlog);
+    assert_eq!(
+        mac.eng
+            .with_db(|db| db.auto_plan(P, id))
+            .unwrap()
+            .unwrap()
+            .phase,
+        Phase::Queued
+    );
+    assert!(!pkg.key.is_empty());
+}
+
+#[test]
+fn a_refused_move_cannot_arrive_late() {
+    let (mac, devbox) = (machine(), machine());
+    let id = mac.add("one", |_| {});
+    let pkg = move_out(&mac.eng, P, id, "devbox").unwrap();
+    move_end(&devbox.eng, P, &pkg.key, MoveEnd::Refuse).unwrap();
+    let e = move_in(&devbox.eng, P, "This Mac", &pkg).unwrap_err();
+    assert!(e.to_string().contains("taken back"), "{e}");
+    assert!(devbox.tickets().is_empty());
+}
+
+#[test]
+fn keeping_it_on_the_source_drops_the_other_copy() {
+    let (mac, devbox) = (machine(), machine());
+    let id = mac.add("one", |_| {});
+    let (pkg, _) = carry(&mac, &devbox, id);
+    let row = move_end(&mac.eng, P, &pkg.key, MoveEnd::Keep).unwrap();
+    assert_eq!(row.status, "kept");
+    // The source is free at once, the other side still holds.
+    mac.eng.start_if_free(P, id).unwrap();
+    settle(&mac, &devbox);
+    assert_eq!((mac.tickets().len(), devbox.tickets().len()), (1, 0));
+}
+
+#[test]
+fn what_waited_for_a_moved_ticket_waits_as_a_draft() {
+    let (mac, devbox) = (machine(), machine());
+    let id = mac.add("first", |_| {});
+    let a = mac.add("a", |n| n.starts_after = Some(id));
+    let b = mac.add("b", |n| n.starts_after = Some(id));
+    let (pkg, _) = carry(&mac, &devbox, id);
+    for _ in 0..2 {
+        move_end(&mac.eng, P, &pkg.key, MoveEnd::Remove).unwrap();
+        move_end(&devbox.eng, P, &pkg.key, MoveEnd::Settle).unwrap();
+    }
+    for id in [a, b] {
+        let t = mac.ticket(id);
+        assert_eq!((t.starts_after, t.proposed), (None, true));
+    }
+    assert!(move_end(&mac.eng, P, "nothing", MoveEnd::Remove).is_err());
+}
