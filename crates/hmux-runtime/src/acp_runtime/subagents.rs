@@ -597,13 +597,31 @@ impl AcpRuntime {
         } else {
             return None;
         };
-        Some(vec![
+        let mut env = vec![
             ("HMUX_SOCKET", socket),
             ("HMUX_AGENT_ID", agent_id.to_string()),
             ("HMUX_MCP_TOKEN", token()),
             ("HMUX_MCP_ROLE", role.to_string()),
             ("HMUX_MCP_FEATURES", features),
-        ])
+        ];
+        if self.told_to_queue(agent_id) {
+            env.push(("HMUX_MCP_QUEUE", "1".to_string()));
+        }
+        Some(env)
+    }
+
+    /// The chat is told to queue full test runs: the setting is on and it is
+    /// none of the ticket engine's agents, whose prompts already say so.
+    pub(super) fn told_to_queue(&self, agent_id: &str) -> bool {
+        self.0.core.settings().queue_full_runs
+            && !self.ticket_tools().is_some_and(|t| {
+                t.is_planner_agent(agent_id)
+                    || t.is_plan_checker(agent_id)
+                    || t.is_merger_agent(agent_id)
+                    || t.is_proof_agent(agent_id)
+                    || t.is_reviewer_agent(agent_id)
+                    || t.is_ticket_agent(agent_id)
+            })
     }
 
     /// The role a request's caller acts in, from the store alone: a lead has no parent,

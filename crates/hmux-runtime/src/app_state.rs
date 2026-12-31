@@ -249,7 +249,9 @@ impl CoreState {
             features.push("sims");
         }
         let features = features.join(",");
-        match crate::tab_mcp::write_config(&dir, &hook, &self.paths.socket, &id.0, &features) {
+        let queue = self.settings().queue_full_runs;
+        match crate::tab_mcp::write_config(&dir, &hook, &self.paths.socket, &id.0, &features, queue)
+        {
             Ok(path) => {
                 let mut flags = crate::tab_mcp::launch_flag(&path);
                 if let Some(allow) = crate::tab_mcp::allow_flag(rules, sims) {
@@ -2509,6 +2511,27 @@ mod tests {
                 &format!("mcp__hmux__suggest_rule,{sims}"),
                 "board,rules,sims",
             );
+        }
+
+        #[test]
+        fn terminal_claude_is_told_to_queue_unless_switched_off() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, a, _) = core(&dir);
+            *lock(&core.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
+            let file =
+                crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));
+            let queue = |core: &CoreState| {
+                core.with_board_mcp(&a, "");
+                let v: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                v["mcpServers"]["hmux"]["env"]["HMUX_MCP_QUEUE"].clone()
+            };
+            assert_eq!(queue(&core), "1");
+            let core = core.with_settings(Settings {
+                queue_full_runs: false,
+                ..Settings::default()
+            });
+            assert!(queue(&core).is_null());
         }
 
         #[test]

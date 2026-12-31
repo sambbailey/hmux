@@ -2294,7 +2294,7 @@ fn sim_caller(h: &TestHost, kind: hmux_core::store::AgentKind) -> (String, Strin
     };
     let any = std::path::Path::new("/x");
     let dir = crate::tab_mcp::config_dir(&h.state.paths.data_dir);
-    let file = crate::tab_mcp::write_config(&dir, any, any, &id, "sims").unwrap();
+    let file = crate::tab_mcp::write_config(&dir, any, any, &id, "sims", false).unwrap();
     let v: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     let token = v["mcpServers"]["hmux"]["env"]["HMUX_MCP_TOKEN"].clone();
     (id, token.as_str().unwrap().into())

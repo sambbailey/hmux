@@ -66,15 +66,16 @@ fn config_path(dir: &Path, agent_id: &str) -> Option<PathBuf> {
 }
 
 /// The `--mcp-config` file for `agent_id`: hmux's MCP server in role `tab`
-/// offering `features`, and `token`.
+/// offering `features`, and `token`; told to queue full test runs when `queue`.
 pub fn config_json(
     hook: &Path,
     socket: &Path,
     agent_id: &str,
     token: &str,
     features: &str,
+    queue: bool,
 ) -> Value {
-    json!({"mcpServers": {"hmux": {
+    let mut v = json!({"mcpServers": {"hmux": {
         "type": "stdio",
         "command": hook.to_string_lossy(),
         "args": ["mcp"],
@@ -85,7 +86,11 @@ pub fn config_json(
             "HMUX_MCP_ROLE": "tab",
             "HMUX_MCP_FEATURES": features,
         },
-    }}})
+    }}});
+    if queue {
+        v["mcpServers"]["hmux"]["env"]["HMUX_MCP_QUEUE"] = json!("1");
+    }
+    v
 }
 
 /// Write `agent_id`'s config with a fresh token (the previous one stops
@@ -96,6 +101,7 @@ pub fn write_config(
     socket: &Path,
     agent_id: &str,
     features: &str,
+    queue: bool,
 ) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let path = config_path(dir, agent_id).ok_or_else(|| std::io::Error::other("bad agent id"))?;
@@ -104,8 +110,10 @@ pub fn write_config(
         .mode(0o700)
         .create(dir)?;
     let token = crate::acp_runtime::random_token();
-    let body = serde_json::to_vec_pretty(&config_json(hook, socket, agent_id, &token, features))
-        .map_err(std::io::Error::other)?;
+    let body = serde_json::to_vec_pretty(&config_json(
+        hook, socket, agent_id, &token, features, queue,
+    ))
+    .map_err(std::io::Error::other)?;
     // Written beside and renamed over, so a reader never sees half a file.
     let tmp = dir.join(format!(".{agent_id}.json.tmp"));
     let mut f = std::fs::OpenOptions::new()
