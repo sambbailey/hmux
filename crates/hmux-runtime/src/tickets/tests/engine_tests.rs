@@ -7127,3 +7127,74 @@ fn waiting_for_the_owner_is_not_board_work() {
     assert_eq!(state(&e, 3).state, TicketState::Backlog);
     assert!(!e.eng.at_work(), "a proposed ticket");
 }
+
+/// Samples `at_work` while the merge of T-1 waits five more times: never work.
+fn rests_while_the_merge_waits(e: &Env) {
+    wait_until("merge_waiting", || has_event(e, 1, "merge_waiting"));
+    wait_until("resting", || !e.eng.at_work());
+    let seen = merge_waits(e);
+    while merge_waits(e) < seen + 5 {
+        assert!(!e.eng.at_work(), "a waiting merge counted as work");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_merge_waiting_for_local_edits_is_not_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "ticket\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    e.eng.approve(P, 1).unwrap();
+    rests_while_the_merge_waits(&e);
+    run_git(&e.repo_path, &["checkout", "--", "a.txt"]);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn a_merge_waiting_for_a_lock_is_not_board_work() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    let lock = hold_lock(&e, "refs/heads/main.lock");
+    e.eng.approve(P, 1).unwrap();
+    rests_while_the_merge_waits(&e);
+    std::fs::remove_file(&lock).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!e.eng.at_work());
+}
+
+#[test]
+fn a_waiting_merge_that_checks_again_is_board_work() {
+    let marker = tempfile::tempdir().unwrap();
+    let marker = marker.path().join("slow");
+    let cmd = format!("if [ -e '{}' ]; then sleep 1; fi", marker.display());
+    let Some(e) = env(json!({
+        "check_command": cmd,
+        "rerun_checks_before_merge": "when_base_moved",
+    })) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "ticket\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    e.eng.approve(P, 1).unwrap();
+    wait_until("merge_waiting", || has_event(&e, 1, "merge_waiting"));
+    wait_until("resting", || !e.eng.at_work());
+    std::fs::write(&marker, "").unwrap();
+    // The base moves; the local edits stay uncommitted.
+    std::fs::write(e.repo_path.join("other.txt"), "o\n").unwrap();
+    run_git(&e.repo_path, &["add", "other.txt"]);
+    run_git(&e.repo_path, &["commit", "-q", "-m", "other"]);
+    wait_until("checks again", || is(&e, 1, ChecksState::Running));
+    assert!(e.eng.at_work(), "checking again");
+    run_git(&e.repo_path, &["checkout", "--", "a.txt"]);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}

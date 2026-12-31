@@ -6,7 +6,7 @@
 //! worker threads (see `effects.rs`) and report back through `apply`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -82,6 +82,8 @@ pub(super) struct Inner {
     pub(super) host: Arc<dyn TicketHost>,
     /// Running worker threads; `idle()` waits for zero.
     pub(super) workers: (Mutex<usize>, Condvar),
+    /// Workers that only wait (see `awake.rs`): they let the computer sleep.
+    pub(super) resting: AtomicUsize,
     /// Restarts over lost work that woke each agent since its last turn end.
     pub(super) lost_wakes: Mutex<HashMap<String, u32>>,
     /// Agents with an open permission prompt → generation of the open.
@@ -243,6 +245,7 @@ impl TicketEngine {
                 db: Mutex::new(db),
                 host,
                 workers: (Mutex::new(0), Condvar::new()),
+                resting: AtomicUsize::new(0),
                 lost_wakes: Mutex::default(),
                 perms: Mutex::new((0, HashMap::new())),
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
