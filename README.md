@@ -20,6 +20,7 @@ The main features are below. The full list is in [docs/features.md](docs/feature
   - **Codex** and **Grok Build**: chat tabs on your own installs.
   - **Local**: a private chat with an Ollama model on your Mac, through OpenCode.
 - With Xcode installed, an **iOS simulator** opens as a tab too (`+` menu or `⌘K`), beside a terminal or chat: watch it, tap, scroll and type. Settings › Simulators picks the ones each workspace uses.
+- **Link a terminal to a Claude tab** (⋯ › Link to agent…) and Claude can see it and type in it: a local shell, an SSH session, a full-screen program. In **Drive** it types, in **Guide** you do and it watches. Take over at any time; passwords are always yours to type, and hmux doesn't show them to the agent.
 - **Overview** (`⌥⌘0`) shows every workspace and its agents in one view, where you can open and answer them.
 - **Linked workspaces** show the same project on your Mac and a server as one, and bring tickets merged on the server into your Mac's base branch ([Link a workspace](docs/remote-daemon.md#link-a-workspace)).
 - Tabs, history and Claude sessions are restored when you reopen the app.
@@ -68,7 +69,7 @@ The main features are below. The full list is in [docs/features.md](docs/feature
 - **Git** (`⌘G`): changes, commits, history, branches, merges and stashes. **Files** (`⌘E`): browse and edit the workspace's files.
 - **Voice**: hold `⌥Space` to dictate into a chat or terminal. Speech is recognised on your Mac.
 - **Command palette** (`⌘K`): jump to any agent in any workspace, switch workspace, or run an action.
-- **`hmux` CLI**: inside an hmux tab, `hmux term new|ls|read|send|close` lets an agent (or you) open, read and type into named terminal tabs in the same workspace. An opt-in Claude skill teaches Claude about it.
+- **`hmux` CLI**: inside an hmux tab, `hmux term new|ls|read|send|close` lets an agent open terminal tabs in its workspace, and read and type into those and the ones you linked to it; in a plain terminal you can use it on any of them. An opt-in Claude skill teaches Claude about it.
 - **About you:** agents can suggest rules about how you work, you approve each one, and Settings > Agents > Claude > About you lists them.
 - Opt-in hmux status line for Claude Code, auto-updates, and a menu bar item.
 

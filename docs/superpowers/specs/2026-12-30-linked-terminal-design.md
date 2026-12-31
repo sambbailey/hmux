@@ -1,6 +1,6 @@
 # Linked terminal: design
 
-Status: approved by the owner 2026-12-30 (approach 1).
+Status: approved by the owner 2026-12-30 (approach 1). Stage 1 built 2026-12-31, with option A of the mock; checks in the real app are open (`docs/qa/2026-12-30-linked-terminal.md`).
 
 ## Intent
 

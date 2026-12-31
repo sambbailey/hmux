@@ -15,6 +15,7 @@ A feature listed here is in the code. That does not mean it has been checked in 
 - [Git](#git)
 - [Files](#files)
 - [iOS simulators](#ios-simulators)
+- [Linked terminals](#linked-terminals)
 - [Voice](#voice)
 - [Usage, context and machine load](#usage-context-and-machine-load)
 - [Staying alive](#staying-alive)
@@ -175,6 +176,16 @@ Needs Xcode.
 - Agents can open one, look, tap, swipe and type to check their own work. You can take over at any time.
 - Choose which simulators each workspace uses.
 
+## Linked terminals
+
+- Link a plain terminal to a Claude tab from its ⋯ menu. Claude sees what is on it and can type, press keys and wait for a command to end. Works for a local shell, an SSH session and full-screen programs.
+- Drive: Claude types. Guide: you type and Claude watches.
+- Take over stops Claude until you hand back; typing in the terminal takes over too.
+- When it asks for a password, only you can type it. Claude goes on afterwards.
+- Claude can wait for a long command after its turn has ended, and carries on when it is done.
+- After hmux restarts, terminals you linked are in Guide.
+- Everything shown in a linked terminal can be sent to the agent's model. Settings › Agents › Claude switches the feature off.
+
 ## Voice
 
 - Dictate into chats and terminals: hold `⌥Space` or click the mic. Words appear as you speak, and nothing is sent until you send it.
@@ -247,6 +258,7 @@ Which tools an agent has depends on its role and your settings.
 | Merger | `merge_context`, `merge_resolved`, `merge_give_up` |
 | Epic lead | `epic_*` |
 | Simulator | `sim_open`, `sim_close`, `sim_look`, `sim_tap`, `sim_swipe`, `sim_type`, `sim_press`, `sim_steps` |
+| Linked terminal | `term_open`, `term_look`, `term_type`, `term_press`, `term_wait` |
 | Rules | `suggest_rule` |
 
 ## Not built yet
