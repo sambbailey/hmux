@@ -5583,8 +5583,9 @@ fn gated_check(dir: &Path) -> (String, impl Fn(&str)) {
     let gate = dir.join("gate");
     let tmp = dir.join("tmp");
     let command = format!(
-        "until [ -e '{g}' ]; do sleep 0.02; done; r=$(cat '{g}'); rm '{g}'; exit $r",
-        g = gate.display()
+        "until [ -e '{g}' ]; do [ -d '{d}' ] || exit 1; sleep 0.02; done; r=$(cat '{g}'); rm '{g}'; exit $r",
+        g = gate.display(),
+        d = dir.display()
     );
     let release = move |code: &str| {
         std::fs::write(&tmp, code).unwrap();
@@ -6754,4 +6755,127 @@ fn a_subtask_is_ready_only_after_both() {
     e.eng.idle();
     assert!(sub_is(&e, 2, "ready to merge"));
     assert_eq!(agent_prompts(&e, &lead).len(), before + 1);
+}
+
+// ---- restart with checks and review going ----
+
+#[test]
+fn restart_during_both_keeps_a_live_reviewer() {
+    let cfg = json!({"reviewer_auto_merge": true, "on_restart": "auto_resume"});
+    let Some((e, _dir, release, _, reviewer)) = both_going(cfg) else {
+        return;
+    };
+    e.eng.reconcile_all();
+    wait_until("checks again", || {
+        e.eng.check_entries(Some((P, 1))).len() == 1 && is(&e, 1, ChecksState::Running)
+    });
+    assert!(sub_is(&e, 1, "checking and reviewing"));
+    assert_eq!(reviewer_of(&e, 1), Some(reviewer));
+    assert_eq!(reviewer_tabs(&e), 1);
+    release("0");
+    wait_until("checked", || sub_is(&e, 1, "reviewing"));
+    review_passes(&e, 1);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn restart_during_both_with_a_dead_reviewer() {
+    let cfg = json!({"on_restart": "auto_resume"});
+    let Some((e, _dir, _release, _, reviewer)) = both_going(cfg) else {
+        return;
+    };
+    e.host.mark_dead(&reviewer);
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert_eq!(checks(&e, 1), None);
+
+    let cfg = json!({"unattended": true, "on_restart": "auto_resume"});
+    let Some((e, _dir, release, _, reviewer)) = both_going(cfg) else {
+        return;
+    };
+    e.host.mark_dead(&reviewer);
+    e.eng.reconcile_all();
+    wait_until("new reviewer", || {
+        reviewer_of(&e, 1).is_some_and(|a| a != reviewer && !agent_prompts(&e, &a).is_empty())
+    });
+    wait_until("checks again", || {
+        e.eng.check_entries(Some((P, 1))).len() == 1 && is(&e, 1, ChecksState::Running)
+    });
+    release("0");
+    e.eng.idle();
+    assert!(sub_is(&e, 1, "reviewing"));
+}
+
+#[test]
+fn restart_after_the_review_passed_only_checks_again() {
+    let cfg = json!({"reviewer_auto_merge": true, "on_restart": "auto_resume"});
+    let Some((e, _dir, release, _, _)) = both_going(cfg) else {
+        return;
+    };
+    review_passes(&e, 1);
+    wait_until("reviewed", || sub_is(&e, 1, "running checks"));
+    e.eng.reconcile_all();
+    wait_until("checks again", || {
+        e.eng.check_entries(Some((P, 1))).len() == 1 && is(&e, 1, ChecksState::Running)
+    });
+    assert_eq!(reviewer_tabs(&e), 1);
+    release("0");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn restart_during_both_can_block() {
+    for reviewed in [false, true] {
+        let cfg = json!({"on_restart": "block"});
+        let Some((e, _dir, _release, _, reviewer)) = both_going(cfg) else {
+            return;
+        };
+        if reviewed {
+            review_passes(&e, 1);
+            wait_until("reviewed", || sub_is(&e, 1, "running checks"));
+        }
+        e.eng.reconcile_all();
+        let t = state(&e, 1);
+        assert_eq!(t.state, TicketState::Blocked, "reviewed={reviewed}");
+        let reason = t.blocked_reason.unwrap();
+        assert!(reason.contains("hmux restarted during checks"), "{reason}");
+        assert_eq!(reviewer_of(&e, 1), None);
+        wait_until("reviewer released", || {
+            e.host
+                .calls()
+                .contains(&HostCall::Archive(reviewer.clone()))
+        });
+    }
+}
+
+#[test]
+fn restart_during_both_without_its_worktree() {
+    let cfg = json!({"on_restart": "auto_resume"});
+    let Some((e, _dir, _release, _, _)) = both_going(cfg) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    std::fs::remove_dir_all(&run.worktree_path).unwrap();
+    e.eng.reconcile_all();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    let reason = t.blocked_reason.unwrap();
+    assert!(reason.contains("worktree"), "{reason}");
+}
+
+#[test]
+fn agents_at_work_counts_the_reviewer_during_both() {
+    let Some((e, _dir, release, _, reviewer)) = both_going(json!({})) else {
+        return;
+    };
+    assert_eq!(e.eng.agents_at_work(), std::slice::from_ref(&reviewer));
+    review_passes(&e, 1);
+    wait_until("reviewed", || sub_is(&e, 1, "running checks"));
+    assert!(e.eng.agents_at_work().is_empty());
+    release("0");
+    e.eng.idle();
 }

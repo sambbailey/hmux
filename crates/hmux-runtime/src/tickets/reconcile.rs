@@ -14,9 +14,9 @@ use super::engine::settle_direct;
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{
-    Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_APPLY, SUB_CONFLICT, SUB_INTEGRATING,
-    SUB_MERGE_WAIT, SUB_MERGING, SUB_PROVING, SUB_READY, SUB_RESOLVING, SUB_REVIEWING,
-    SUB_RUNNING_CHECKS,
+    checks_pending, under_review, Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_APPLY,
+    SUB_CONFLICT, SUB_INTEGRATING, SUB_MERGE_WAIT, SUB_MERGING, SUB_PROVING, SUB_READY,
+    SUB_RESOLVING, SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
 use super::review::STARTING;
 use super::stops::EndedBy;
@@ -83,7 +83,7 @@ impl TicketEngine {
                     let sub = t.sub_status.as_deref();
                     let working =
                         t.state == TicketState::InProgress && sub != Some(SUB_RUNNING_CHECKS);
-                    let reviewed = t.state == TicketState::Review && sub == Some(SUB_REVIEWING);
+                    let reviewed = under_review(&t);
                     let proved = t.state == TicketState::Review && sub == Some(SUB_PROVING);
                     if !working && !reviewed && !proved {
                         continue;
@@ -110,9 +110,10 @@ impl TicketEngine {
 
     fn reconcile_ticket(&self, project: &str, t: &Ticket) {
         let id = t.id;
-        if self.host().quiet() && t.state == TicketState::InProgress {
+        let checking = t.state == TicketState::Review && checks_pending(t);
+        if self.host().quiet() && (t.state == TicketState::InProgress || checking) {
             // Not cut off by a restart: the owner stopped everything.
-            return self.block_stopped(project, id, TicketState::InProgress);
+            return self.block_stopped(project, id, t.state);
         }
         // Under the scheduler lock: a start in flight finishes (run inserted)
         // before we look, so a live ticket is never mistaken for a dead one.
@@ -174,6 +175,10 @@ impl TicketEngine {
             // Waiting on the owner, not in flight.
             return;
         }
+        if checking {
+            self.reconcile_checking(project, t, &run, &cfg);
+            return;
+        }
         if t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_REVIEWING) {
             self.reconcile_reviewing(project, id, &run);
             return;
@@ -226,6 +231,35 @@ impl TicketEngine {
             }
             _ => {}
         }
+    }
+
+    /// A submitted ticket whose checks were cut off: they start again, and a
+    /// reviewer still at work carries on. No new submit, which would start a
+    /// second review.
+    fn reconcile_checking(&self, project: &str, t: &Ticket, run: &Run, cfg: &BoardConfig) {
+        let id = t.id;
+        if !run.worktree_path.exists() {
+            let reason = format!("{BLOCK_ERROR}: {WORKTREE_MISSING}");
+            return self.block_directly(project, id, &reason, WORKTREE_MISSING);
+        }
+        if cfg.on_restart == OnRestart::Block {
+            return self.block_restarted_checks(project, id);
+        }
+        if let Err(e) = self.exec(project, t, Some(run), vec![Effect::RunChecks]) {
+            return self.fail(project, id, &e);
+        }
+        if under_review(t) {
+            self.reconcile_reviewing(project, id, run);
+        }
+    }
+
+    fn block_restarted_checks(&self, project: &str, id: u32) {
+        self.block_directly(
+            project,
+            id,
+            &format!("{BLOCK_ERROR}: hmux restarted during checks"),
+            "hmux restarted during checks",
+        );
     }
 
     /// Re-send an integrating epic's prompt to its live lead.
@@ -342,13 +376,7 @@ impl TicketEngine {
 
     fn restart_checks(&self, project: &str, id: u32, run: &Run, cfg: &BoardConfig) {
         if cfg.on_restart == OnRestart::Block {
-            self.block_directly(
-                project,
-                id,
-                &format!("{BLOCK_ERROR}: hmux restarted during checks"),
-                "hmux restarted during checks",
-            );
-            return;
+            return self.block_restarted_checks(project, id);
         }
         let input = Input::Submit {
             summary: "Resubmitted after hmux restarted.".to_string(),

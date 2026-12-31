@@ -1030,6 +1030,9 @@ impl TicketEngine {
         });
         match res {
             Ok((t, run, cfg, true, was_blocked)) => {
+                if reviewed {
+                    self.stop_reviewer(project, id);
+                }
                 if let (Some(r), false) = (&run, was_blocked) {
                     self.host().set_needs_you(&r.agent_id, true);
                 }
