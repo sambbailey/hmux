@@ -21,8 +21,8 @@ use hmux_core::pty::{self, PtySession};
 use hmux_core::settings::Settings;
 use hmux_core::status::{on_viewed, Status};
 use hmux_core::store::{
-    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, RunOn, Store, WorkspaceLink,
-    MAX_WORKSPACE_NAME,
+    validate_workspace_name, AgentKind, CommandRun, Group, RunEnd, RunOn, ServerTab, Store,
+    WorkspaceLink, MAX_WORKSPACE_NAME,
 };
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use hmux_core::usage::{self, Usage};
@@ -151,6 +151,9 @@ pub struct CoreState {
     /// Rules about the user (see `about_you`). Unset: this machine does not
     /// have the feature (the remote daemon never sets it).
     pub about_you: std::sync::OnceLock<crate::about_you::AboutYou>,
+    /// Saved servers and their connections. Unset: this machine does not have
+    /// them (the remote daemon never sets it).
+    pub servers: std::sync::OnceLock<crate::servers::Servers>,
     /// Settings › Agents: how agents are found, and their installs.
     pub agent_setup: crate::agent_setup::AgentSetup,
     /// Whether this machine can have simulators now. Unset: agents never get
@@ -208,6 +211,7 @@ impl CoreState {
             is_ticket_tab: Mutex::new(None),
             system_dark: std::sync::atomic::AtomicBool::new(true),
             about_you: std::sync::OnceLock::new(),
+            servers: std::sync::OnceLock::new(),
             agent_setup: Default::default(),
             sim_probe: std::sync::OnceLock::new(),
             context_windows: Mutex::new(Default::default()),
@@ -1557,13 +1561,20 @@ impl AppState {
             .path
             .clone();
         // A saved project command reruns as saved: same folder, same env.
-        let (cwd, run_env, command) = match &a.run {
-            Some(r) => (
+        // A tab on a server opens a new shell there, by its address as it is now.
+        let server = a.server.as_ref().map(|s| s.id.clone());
+        let on_server = server
+            .as_deref()
+            .map(|id| self.shell_on_server(id))
+            .transpose()?;
+        let (cwd, run_env, command) = match (on_server, &a.run) {
+            (Some(ssh), _) => (cwd, vec![], ssh),
+            (None, Some(r)) => (
                 r.cwd.clone(),
                 r.env.clone(),
                 crate::term_ops::run_argv(&r.line),
             ),
-            None => (cwd, vec![], command(a.kind, a.claude_session_id.as_deref())),
+            (None, None) => (cwd, vec![], command(a.kind, a.claude_session_id.as_deref())),
         };
         let spec = SessionSpec {
             name: a.session.clone(),
@@ -1577,6 +1588,9 @@ impl AppState {
             command,
         };
         self.tmux.kill_session_if_exists(&spec.name)?;
+        if let (Some(id), Some(servers)) = (&server, self.servers.get()) {
+            servers.used(id);
+        }
         let pane = self.tmux.new_session(&spec);
         if let Ok(p) = &pane {
             store.agent_mut(&id).expect("checked above").lead_pane =
@@ -1615,6 +1629,10 @@ impl AppState {
         if let Some(r) = &mut a.run {
             r.started_ms = now_ms();
             r.ended = None;
+            self.hide_dead_line(&spec.name);
+        }
+        if let Some(s) = &mut a.server {
+            s.exit = None;
             self.hide_dead_line(&spec.name);
         }
         store.save()?;
@@ -1675,6 +1693,51 @@ impl AppState {
         Ok((id, true))
     }
 
+    /// The command of a shell on saved server `id`.
+    fn shell_on_server(&self, id: &str) -> anyhow::Result<Vec<String>> {
+        let servers = self
+            .servers
+            .get()
+            .ok_or_else(|| anyhow!("servers are not available here"))?;
+        servers.shell_command(id).map_err(|e| anyhow!(e))
+    }
+
+    /// Open a shell on saved server `server` in a new Terminal tab named after
+    /// it: `web-1`, then `web-1 2`.
+    pub fn open_server(&self, ws: &WorkspaceId, server: &str) -> anyhow::Result<AgentId> {
+        let command = self.shell_on_server(server)?;
+        let servers = self.servers.get().expect("just used");
+        let base = servers
+            .list()
+            .get(server)
+            .ok_or_else(|| anyhow!("this server is not saved any more"))?
+            .name;
+        let name = {
+            let store = lock(&self.store);
+            let w = store
+                .workspace(ws)
+                .ok_or_else(|| anyhow!("unknown workspace {ws}"))?;
+            let taken = |n: &String| w.agents.iter().any(|a| a.name == *n);
+            std::iter::once(base.clone())
+                .chain((2..).map(|n| format!("{base} {n}")))
+                .find(|n| !taken(n))
+                .expect("endless")
+        };
+        self.may_start()?;
+        servers.used(server);
+        let id = self.spawn_agent_kind(ws, Some(&name), AgentKind::Shell, Some(command))?;
+        let mut store = lock(&self.store);
+        if let Some(a) = store.agent_mut(&id) {
+            a.server = Some(ServerTab {
+                id: server.to_string(),
+                exit: None,
+            });
+            self.hide_dead_line(&a.session);
+        }
+        store.save()?;
+        Ok(id)
+    }
+
     /// The pane of a finished command says how it ended below the terminal, so
     /// tmux's own line is left out. Cosmetic: a failure is only logged.
     fn hide_dead_line(&self, session: &str) {
@@ -1716,7 +1779,20 @@ impl AppState {
     /// before its tab is marked Stopped; the store stays locked so a restart
     /// cannot swap the session in between.
     pub fn note_run_ends(&self, live: &[String]) -> Vec<EndedCommand> {
-        note_run_ends(&mut lock(&self.store), &self.tmux, live)
+        let (ended, lost) = {
+            let mut store = lock(&self.store);
+            let open = server_exits(&store);
+            let ended = note_run_ends(&mut store, &self.tmux, live);
+            let lost = server_exits(&store).into_iter().zip(open);
+            let lost = lost.filter(|((_, now), (_, was))| *now == Some(255) && was.is_none());
+            let lost: Vec<String> = lost.map(|((id, _), _)| id).collect();
+            (ended, lost)
+        };
+        // Before the tabs are told: their line goes by the connection's state.
+        if let Some(servers) = self.servers.get() {
+            lost.iter().for_each(|id| servers.lost(id));
+        }
+        ended
     }
 
     /// Open a Terminal tab named "Claude login" running `claude`, for a
@@ -1916,12 +1992,28 @@ pub struct EndedCommand {
     pub end: RunEnd,
 }
 
+/// Each server tab's server and how its shell ended, in the store's order.
+fn server_exits(store: &Store) -> Vec<(String, Option<i32>)> {
+    let agents = store.workspaces.iter().flat_map(|w| &w.agents);
+    let on = agents.filter_map(|a| a.server.as_ref());
+    on.map(|s| (s.id.clone(), s.exit)).collect()
+}
+
 /// See [`AppState::note_run_ends`]. Not saved: the caller marks the tabs Stopped
 /// and saves then.
 pub fn note_run_ends(store: &mut Store, tmux: &Tmux, live: &[String]) -> Vec<EndedCommand> {
     let mut ended = vec![];
     for a in store.workspaces.iter_mut().flat_map(|w| &mut w.agents) {
         if a.status == Status::Stopped || live.contains(&a.session) {
+            continue;
+        }
+        // A shell on a server ends without an alert: the owner typed `exit`, or
+        // the line under it says that the connection was lost.
+        if let Some(s) = a.server.as_mut().filter(|s| s.exit.is_none()) {
+            match tmux.exit_status(&a.session) {
+                Ok(end) => s.exit = end.map(|(code, _)| code),
+                Err(e) => eventlog::log(format!("exit status of {}: {e:#}", a.id)),
+            }
             continue;
         }
         let Some(r) = a.run.as_mut().filter(|r| r.ended.is_none()) else {
@@ -3098,6 +3190,114 @@ mod tests {
             assert_eq!((run.line.as_str(), run.ended), ("sleep 30", None));
             assert!(f.state.tmux.live_sessions().unwrap().contains(&session));
             assert!(!f.state.refresh_ended_command(&id).unwrap(), "still runs");
+        }
+
+        /// Saved servers whose terminals run a script: it writes its arguments
+        /// to `args` and stays, or ends with 255 once there is a file `end`.
+        /// No connection is made. Returns the id of the one server, web-1.
+        fn with_server(f: &Fx) -> String {
+            use crate::servers::{Servers, Ssh, Timing};
+            use std::os::unix::fs::PermissionsExt;
+            let dir = f._dir.path();
+            let script = dir.join("fake-ssh");
+            let text = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}/args'\n[ -f '{0}/end' ] && exit 255\nsleep 30\n",
+                dir.display()
+            );
+            std::fs::write(&script, text).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let ssh = Ssh {
+                program: script.to_string_lossy().into_owned(),
+                run: Arc::new(|_, _| Ok((255, String::new()))),
+            };
+            let s = Servers::start(&f.state.paths.data_dir, ssh, Timing::default(), true, || {});
+            let id = s.add(server_input("web")).unwrap().id;
+            assert!(f.state.servers.set(s).is_ok());
+            id
+        }
+
+        fn server_input(address: &str) -> crate::servers::ServerInput {
+            crate::servers::ServerInput {
+                name: "web-1".into(),
+                address: address.into(),
+                folder: None,
+                stay_connected: crate::servers::StayConnected::AfterFirstUse,
+            }
+        }
+
+        fn args_seen(f: &Fx) -> Vec<String> {
+            let text = std::fs::read_to_string(f._dir.path().join("args")).unwrap_or_default();
+            text.lines().map(str::to_string).collect()
+        }
+
+        #[test]
+        fn a_server_tab_is_a_shell_named_after_it() {
+            let f = fx();
+            let server = with_server(&f);
+            let a = f.state.open_server(&f.ws, &server).unwrap();
+            let b = f.state.open_server(&f.ws, &server).unwrap();
+            let store = reload(&f);
+            let (a, b) = (store.agent(&a).unwrap(), store.agent(&b).unwrap());
+            assert_eq!((a.name.as_str(), b.name.as_str()), ("web-1", "web-1 2"));
+            assert_eq!(a.kind, AgentKind::Shell);
+            let tab = a.server.as_ref().unwrap();
+            assert_eq!((tab.id.as_str(), tab.exit), (server.as_str(), None));
+            let command = f.state.servers.get().unwrap().shell_command(&server);
+            let want = command.unwrap()[1..].to_vec();
+            wait_for(|| args_seen(&f) == want);
+            assert!(f.state.open_server(&f.ws, "gone").is_err());
+        }
+
+        #[test]
+        fn restart_opens_a_new_shell_there() {
+            let f = fx();
+            let server = with_server(&f);
+            let id = f.state.open_server(&f.ws, &server).unwrap();
+            wait_for(|| args_seen(&f).last().is_some_and(|a| a == "web"));
+            let servers = f.state.servers.get().unwrap();
+            servers.edit(&server, server_input("other")).unwrap();
+            // As after a relaunch: the tab as it was saved.
+            *lock(&f.state.store) = reload(&f);
+            lock(&f.state.store)
+                .agent_mut(&id)
+                .unwrap()
+                .server
+                .as_mut()
+                .unwrap()
+                .exit = Some(255);
+            let mut sink = RecSink::default();
+            f.state
+                .restart_agent(&id.0, |_, _| vec!["false".into()], &mut sink)
+                .unwrap();
+            wait_for(|| args_seen(&f).last().is_some_and(|a| a == "other"));
+            let tab = reload(&f).agent(&id).unwrap().server.clone().unwrap();
+            assert_eq!((tab.id, tab.exit), (server, None));
+        }
+
+        #[test]
+        fn the_exit_code_of_a_server_tab_is_kept() {
+            let f = fx();
+            let server = with_server(&f);
+            std::fs::write(f._dir.path().join("end"), "").unwrap();
+            let id = f.state.open_server(&f.ws, &server).unwrap();
+            let session = lock(&f.state.store).agent(&id).unwrap().session.clone();
+            wait_for(|| f.state.tmux.exit_status(&session).unwrap().is_some());
+            let live = f.state.tmux.live_sessions().unwrap();
+            assert!(f.state.note_run_ends(&live).is_empty(), "no alert");
+            let mut sink = RecSink::default();
+            f.state.reconcile_live(&live, now_ms(), &mut sink);
+            let store = reload(&f);
+            let a = store.agent(&id).unwrap();
+            assert_eq!(a.status, Status::Stopped);
+            assert_eq!(a.server.as_ref().unwrap().exit, Some(255));
+        }
+
+        #[test]
+        fn a_store_without_servers_has_no_server_key() {
+            let f = fx();
+            spawn(&f);
+            let text = std::fs::read_to_string(&f.state.paths.store).unwrap();
+            assert!(!text.contains("\"server\""), "{text}");
         }
 
         #[test]

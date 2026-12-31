@@ -125,6 +125,40 @@ pub struct Connection {
     pub token: String,
 }
 
+/// The hosts an ssh config file names, in its order; patterns are left out.
+pub fn config_hosts(config: &Path) -> Vec<String> {
+    // Not a pipe or device, which reading could wait on for ever.
+    if !std::fs::metadata(config).is_ok_and(|m| m.is_file()) {
+        return Vec::new();
+    }
+    let Ok(text) = std::fs::read(config) else {
+        return Vec::new();
+    };
+    let mut hosts: Vec<String> = Vec::new();
+    for line in String::from_utf8_lossy(&text).lines() {
+        let line = line.trim();
+        let Some(end) = line.find(|c: char| c.is_whitespace() || c == '=') else {
+            continue;
+        };
+        let (word, rest) = line.split_at(end);
+        if !word.eq_ignore_ascii_case("host") {
+            continue;
+        }
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix('=').unwrap_or(rest);
+        for name in rest.split_whitespace().take_while(|n| !n.starts_with('#')) {
+            let name = name.trim_matches('"');
+            // Patterns are not names ssh could go to.
+            if ssh_tunnel::validate_destination(name, None).is_ok()
+                && !hosts.iter().any(|h| h == name)
+            {
+                hosts.push(name.to_string());
+            }
+        }
+    }
+    hosts
+}
+
 /// Told the id of a remote whose ssh exited by itself.
 type Lost = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -363,42 +397,9 @@ impl Remotes {
     /// The plain host names `Host` lines of the ssh config at `config` give,
     /// without those already saved. `Include` is not followed.
     pub fn ssh_config_hosts(&self, config: &Path) -> Vec<String> {
-        // Not a pipe or device, which reading could wait on for ever.
-        if !std::fs::metadata(config).is_ok_and(|m| m.is_file()) {
-            return Vec::new();
-        }
-        let Ok(text) = std::fs::read(config) else {
-            return Vec::new();
-        };
         let saved = self.list();
-        let mut hosts: Vec<String> = Vec::new();
-        for line in String::from_utf8_lossy(&text).lines() {
-            let line = line.trim();
-            let Some(end) = line.find(|c: char| c.is_whitespace() || c == '=') else {
-                continue;
-            };
-            let (word, rest) = line.split_at(end);
-            if !word.eq_ignore_ascii_case("host") {
-                continue;
-            }
-            let rest = rest.trim_start();
-            let rest = rest.strip_prefix('=').unwrap_or(rest);
-            for name in rest.split_whitespace().take_while(|n| !n.starts_with('#')) {
-                let name = name.trim_matches('"');
-                // Patterns are not names ssh could go to.
-                let target = Target {
-                    host: name.to_string(),
-                    user: None,
-                    daemon_port: 1,
-                };
-                if ssh_tunnel::validate(&target).is_ok()
-                    && !saved.iter().any(|r| r.ssh_host == name)
-                    && !hosts.iter().any(|h| h == name)
-                {
-                    hosts.push(target.host);
-                }
-            }
-        }
+        let mut hosts = config_hosts(config);
+        hosts.retain(|h| !saved.iter().any(|r| r.ssh_host == *h));
         hosts
     }
 
@@ -952,6 +953,14 @@ mod tests {
         assert_eq!(r.ssh_config_hosts(&config), ["a", "b", "d", "e"]);
         assert!(r.ssh_config_hosts(&d.path().join("missing")).is_empty());
         assert!(r.ssh_config_hosts(d.path()).is_empty(), "not a file");
+    }
+
+    #[test]
+    fn config_hosts_skips_patterns() {
+        let d = tempfile::tempdir().unwrap();
+        let config = d.path().join("config");
+        std::fs::write(&config, "Host web *.x !y\n").unwrap();
+        assert_eq!(config_hosts(&config), ["web"]);
     }
 
     #[test]

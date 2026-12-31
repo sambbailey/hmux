@@ -244,6 +244,8 @@ CREATE INDEX ticket_stops_ticket ON ticket_stops(project_id, ticket_id);
     CREATE INDEX ticket_proofs_ticket ON ticket_proofs (project_id, ticket_id);",
     "ALTER TABLE ticket_runs ADD COLUMN checked_sha TEXT;",
     "ALTER TABLE tickets ADD COLUMN model_pick TEXT;",
+    "ALTER TABLE ticket_runs ADD COLUMN diff_sha TEXT;
+    ALTER TABLE ticket_runs ADD COLUMN diff_stat TEXT;",
 ];
 
 const AUTO_PLAN_COLS: &str =
@@ -1174,6 +1176,43 @@ impl Db {
             )
             .optional()?
             .flatten())
+    }
+
+    /// The unended runs of the project's Review tickets.
+    pub fn review_runs(&self, project: &str) -> Result<Vec<Run>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {RUN_COLS} FROM ticket_runs WHERE project_id = ?1 AND ended_ms IS NULL \
+             AND ticket_id IN (SELECT id FROM tickets WHERE project_id = ?1 AND state = 'review') \
+             ORDER BY id"
+        ))?;
+        let rows = st.query_map([project], row_run)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Store the size of the run's diff (`[files, additions, deletions]`) at
+    /// commit `sha`. Kept out of `Run`, as `checked_sha` is.
+    pub fn set_run_diff(&mut self, run: i64, sha: &str, stat: [u32; 3]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ticket_runs SET diff_sha = ?2, diff_stat = ?3 WHERE id = ?1",
+            params![run, sha, serde_json::to_string(&stat)?],
+        )?;
+        Ok(())
+    }
+
+    /// The stored diff size and the commit it was measured at.
+    pub fn run_diff(&self, run: i64) -> Result<Option<(String, [u32; 3])>> {
+        let row: Option<(Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT diff_sha, diff_stat FROM ticket_runs WHERE id = ?1",
+                [run],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((Some(sha), Some(stat))) => serde_json::from_str(&stat).ok().map(|s| (sha, s)),
+            _ => None,
+        })
     }
 
     /// Latest unended run owned by this agent (tab) id.
@@ -2648,6 +2687,18 @@ mod tests {
         let r = db.active_run("A", 1).unwrap().unwrap();
         db.update_run(&r).unwrap();
         assert_eq!(db.checked_sha(run).unwrap().as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn run_diff_round_trips_and_survives_update_run() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let run = db.insert_run(&run_for("A", 1, "ag")).unwrap();
+        assert_eq!(db.run_diff(run).unwrap(), None);
+        db.set_run_diff(run, "abc", [2, 4, 1]).unwrap();
+        let r = db.active_run("A", 1).unwrap().unwrap();
+        db.update_run(&r).unwrap();
+        assert_eq!(db.run_diff(run).unwrap(), Some(("abc".into(), [2, 4, 1])));
     }
 
     #[test]

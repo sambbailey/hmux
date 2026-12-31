@@ -63,6 +63,9 @@ import { applyOrder, movable, movedBy } from './workspace-order';
 import { ProjectMenuComponent } from './project-menu.component';
 import { AgentKindListComponent } from './agent-kind-list.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
+import { ServerMenuComponent } from './servers/server-menu.component';
+import { serverState } from './servers/server-state.component';
+import { ServersService } from './servers/servers.service';
 import { isCollapsed, nextTarget, setCollapsed, trayState } from './team-tray';
 import { RailLabelComponent, type RailLabel } from './rail-label.component';
 import { ClaudeMarkComponent } from './claude-mark.component';
@@ -161,7 +164,7 @@ function readGitPaneOpen(): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, ScrollEdgesDirective, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent, MachineHeadComponent, MachineNameComponent],
+  imports: [MateIconComponent, NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, ServerMenuComponent, AgentKindListComponent, SideTabComponent, BurnerListComponent, RailLabelComponent, ClaudeMarkComponent, SimPaneComponent, CommandPaletteComponent, AddCommandComponent, ScrollEdgesDirective, SettingsPanelComponent, UsageHistoryComponent, MachineMeterComponent, UsageMeterComponent, GitPillComponent, LinkPillComponent, GitViewComponent, FilesViewComponent, GitPaneComponent, GitFileDiffComponent, GitCommitViewComponent, BoardComponent, TicketPageComponent, TabIconComponent, NotificationsComponent, RemoteFolderDialogComponent, ConfirmDialogComponent, StartScreenComponent, OverviewComponent, MachineHeadComponent, MachineNameComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -171,6 +174,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly voice = inject(VoiceService);
   private readonly pickerShortcuts = inject(PickerShortcuts);
   private readonly remotes = inject(RemotesService);
+  private readonly servers = inject(ServersService);
   private readonly claudeHere = inject(ClaudeHere);
   private readonly phoneAlerts = inject(PhoneAlertsService);
   /** Set where the runtime may be a server (see `server-state.ts`). */
@@ -534,6 +538,7 @@ export class AppComponent implements OnInit, OnDestroy {
     editCommands: () => void this.editCommands(),
     addCommand: () => this.addCommand(),
     openSimulator: (udid) => void this.openSimulator(udid),
+    openServer: (id) => void this.openServer(id),
   };
   /** The current project's saved commands, fetched each time ⌘K opens. */
   private readonly paletteCommands = signal<CommandsDto | null>(null);
@@ -563,6 +568,7 @@ export class AppComponent implements OnInit, OnDestroy {
         git: this.gitAvailable(),
         commands: this.paletteCommands(),
         simulators: this.sims.available() ? this.sims.devices() : null,
+        servers: this.servers.servers(),
       },
       this.paletteActions,
     ),
@@ -869,11 +875,12 @@ export class AppComponent implements OnInit, OnDestroy {
     // Capture phase: runs before xterm's textarea handlers see the key.
     window.addEventListener('keydown', this.onKeydown, true);
     void this.remotes.init();
+    this.servers.init();
     this.phoneAlerts.start();
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => {
         const before = this.store.workspaceOf(e.agentId)?.agents.find((a) => a.id === e.agentId)?.status;
-        this.store.setStatus(e.agentId, e.status, e.claudeActive, e.runEnd);
+        this.store.setStatus(e.agentId, e.status, e.claudeActive, e.runEnd, e.serverExit);
         // Read or answered, maybe on another Mac: the bell here has nothing new to say of it.
         // Done and working again, or an ask that lapsed, is neither.
         const seen = (before === 'done' && e.status === 'idle') || (before === 'needs_you' && e.status === 'running');
@@ -1059,7 +1066,9 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Status in words: Claude agents their status, command tabs how the command stands, shells "Terminal" (or Stopped). */
   statusText(agent: AgentDto): string {
-    return tabStatusLabel(agent);
+    // A shell on a saved server: how its connection is.
+    const on = agent.server && agent.status !== 'stopped' && !claudeLike(agent) ? this.servers.byId(agent.server.id) : undefined;
+    return on ? serverState(on.state).label : tabStatusLabel(agent);
   }
 
   /** When the usage limit a waiting tab waits for lifts ("16:10"), or null. */
@@ -2142,6 +2151,28 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     this.addAndSelect(ws.id, agent);
+  }
+
+  /** The arrow beside Terminals' + has something to list. The connections are this Mac's. */
+  protected serversFor(ws: WorkspaceDto): boolean {
+    return !ws.connectionId && (this.servers.servers().length > 0 || this.servers.available().length > 0);
+  }
+
+  /** A new shell on a saved server, in a tab of its own. */
+  async openServer(id: string, wsId = this.home()?.id): Promise<void> {
+    const ws = this.workspaces().find((w) => w.id === wsId);
+    if (!ws || ws.connectionId) return;
+    try {
+      this.addAndSelect(ws.id, await this.servers.open(ws.id, id));
+    } catch (e) {
+      this.error.set(`Could not open ${this.servers.byId(id)?.name ?? 'the server'}: ${errText(e)}`);
+    }
+  }
+
+  /** Settings › Servers › Sign in: its terminal, where ssh asks. */
+  async signInServer(id: string): Promise<void> {
+    const ws = this.toLocalWorkspace();
+    if (ws) await this.openServer(id, ws.id);
   }
 
   /** Open a simulator beside the focused tab, or show the tab it has. No `udid`: the one this workspace opens first. */

@@ -616,7 +616,10 @@ pub(super) fn project_repo(eng: &TicketEngine, project: &str) -> Option<PathBuf>
 }
 
 pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
-    let repo = project_repo(eng, project);
+    let is_git = eng
+        .host()
+        .project_dir(project)
+        .is_some_and(|d| worktree::in_repo(&d));
     let (cfg, rows) = eng.with_db(|db| -> Result<_> {
         let cfg = config::load(db, project)?;
         let mut rows = Vec::new();
@@ -639,6 +642,10 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 (None, None)
             };
             let proof = proof_state(db, &t, run.as_ref())?;
+            let diff = match &run {
+                Some(r) if t.state == TicketState::Review => db.run_diff(r.id)?,
+                _ => None,
+            };
             let active = if t.state == TicketState::Done {
                 active_ms(&db.events(project, t.id)?)
             } else {
@@ -671,12 +678,14 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 auto,
                 why,
                 proof,
+                diff,
             ));
         }
         Ok((cfg, rows))
     })?;
     let limited = eng.host().limited_until();
-    // Git runs outside the db lock.
+    // No git here: it would hold back every board. Diffs are stored ones, kept fresh behind.
+    eng.refresh_diffs(project);
     let tickets: Vec<TicketDto> = rows
         .iter()
         .map(
@@ -693,14 +702,10 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 auto,
                 why,
                 proof,
+                diff,
             )| {
-                let stat = match (&repo, run) {
-                    (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
-                        git::diff_stat(repo, &effective_base(repo, r), &r.branch).ok()
-                    }
-                    _ => None,
-                };
-                let mut dto = ticket_dto(t, run.as_ref(), *failing, stat);
+                let mut dto = ticket_dto(t, run.as_ref(), *failing, None);
+                dto.diff_stat = diff.as_ref().map(|(_, stat)| *stat);
                 dto.last_error = last_error.0.clone();
                 dto.review_verdict = last_error.1.clone();
                 dto.active_ms = *active;
@@ -731,7 +736,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         .filter(|t| t.state == TicketState::InProgress.as_str())
         .count() as u32;
     Ok(BoardDto {
-        is_git: repo.is_some(),
+        is_git,
         columns: cfg.columns,
         tickets,
         running,
