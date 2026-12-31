@@ -194,7 +194,7 @@ Needs Xcode.
 
 - Agents run apart from the app window, so they survive it quitting, crashing or updating.
 - If the tmux server itself dies, hmux notices and brings the agents back.
-- **Keep this Mac awake:** off, while agents work, or always. Closing the lid still sleeps the Mac.
+- **Keep this Mac awake:** off, while agents or the ticket board work, or always. Closing the lid still sleeps the Mac.
 - Updates install from inside the app.
 
 ## Privacy and safety
