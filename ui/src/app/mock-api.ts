@@ -25,6 +25,10 @@ import type { VoiceEvent } from './voice';
 import type {
   MergeViewDto, StopDto,
   AboutYouDto,
+  SavedServer,
+  ServerDto,
+  ServerInput,
+  ServersDto,
   QuestionField,
   AcpBlocksEvent,
   CommandsDto,
@@ -319,6 +323,25 @@ const CROWD: [string, Heat, string][] = [
 ];
 const MOCK_SILENT_MS: Record<Heat, number> = { active: 2_000, slow: 40_000, quiet: 360_000 };
 
+/** The saved servers of `?mock=1`: one per state. */
+function mockServers(): ServersDto {
+  const s = (id: string, user: string, host: string, state: ServerDto['state'], more: Partial<ServerDto> = {}): ServerDto => ({ id, name: id, user, host, stayConnected: 'always', state, openTabs: 0, ...more });
+  return {
+    servers: [
+      s('web-1', 'deploy', 'web-1.example.com', { kind: 'connected' }, { folder: '/srv/shop' }),
+      s('db-1', 'postgres', 'db-1.example.com', { kind: 'connecting' }),
+      s('staging', 'deploy', 'staging.example.com', { kind: 'signIn' }),
+      s('old-box', 'root', '192.0.2.14', { kind: 'offline', message: 'ssh: connect to host 192.0.2.14 port 22: Operation timed out' }),
+      s('build', 'ci', 'build.example.com', {
+        kind: 'hostKeyChanged',
+        message: 'WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nThe fingerprint for the ED25519 key sent by the remote host is\nSHA256:mVtR0c2vXyqk1mZ0exampleexampleexample.\nHost key verification failed.',
+      }),
+      s('lab', 'sam', 'lab.example.com', { kind: 'idle' }, { stayConnected: 'afterFirstUse' }),
+    ],
+    available: ['bastion', 'nas'],
+  };
+}
+
 /** The `terminals` scenario: three agents and five terminals, opened in turns. */
 function terminalsState(): StateDto {
   const shell = (id: string, name: string, status: AgentDto['status'] = 'idle'): AgentDto => ({ id, name, status, kind: 'shell' });
@@ -329,6 +352,11 @@ function terminalsState(): StateDto {
     { ...shell('t6', 'migrate', 'stopped'), runName: 'migrate', runEnd: { code: 1, tookMs: 3_000 } },
     { ...shell('t7', 'api'), runName: 'api' },
     shell('t3', 'zsh'),
+    { ...shell('v1', 'web-1'), server: { id: 'web-1' } },
+    { ...shell('v2', 'web-1 2', 'stopped'), server: { id: 'web-1', exit: 255 } },
+    { ...shell('v3', 'staging'), server: { id: 'staging' } },
+    { ...shell('v4', 'old-box', 'stopped'), server: { id: 'old-box', exit: 255 } },
+    { ...shell('v5', 'lab', 'stopped'), server: { id: 'lab', exit: 0 } },
     { id: 'c2', name: 'resize history', status: 'needs_you' },
     shell('t4', 'tauri dev'),
     { id: 'c3', name: 'qa notes', status: 'done' },
@@ -2187,6 +2215,67 @@ export class MockHmuxApi implements Api {
   onBoardChanged(cb: (e: BoardChangedEvent) => void): Promise<Unlisten> {
     return this.on('board-changed', cb);
   }
+  /** Saved servers; tests set them with `setServers`. */
+  private saved = mockServers();
+  setServers(d: ServersDto): void {
+    this.saved = d;
+    this.emit('servers-changed', {});
+  }
+  private shellsOn(id: string): AgentDto[] {
+    return this.state.workspaces.flatMap((w) => w.agents).filter((a) => a.server?.id === id);
+  }
+  private saveServer(id: string, i: ServerInput, state: ServerDto['state']): ServerDto {
+    const at = i.address.trim().split('@');
+    if (at.length > 2 || at.some((p) => !p || /\s/.test(p) || p.startsWith('-'))) throw 'Use user@host, a host or an ssh alias.';
+    if (this.saved.servers.some((s) => s.id !== id && s.name === i.name)) throw `There is already a server named ${i.name}.`;
+    return { id, name: i.name, host: at.at(-1)!, ...(at[1] ? { user: at[0] } : {}), folder: i.folder, stayConnected: i.stayConnected, state, openTabs: 0 };
+  }
+  private setServerState(id: string, state: ServerDto['state']): void {
+    this.setServers({ ...this.saved, servers: this.saved.servers.map((s) => (s.id === id ? { ...s, state } : s)) });
+  }
+  async servers(): Promise<ServersDto> {
+    const servers = this.saved.servers.map((s) => ({ ...s, openTabs: this.shellsOn(s.id).filter((a) => a.status !== 'stopped').length }));
+    return { servers, available: this.saved.available.filter((h) => !servers.some((s) => s.host === h)) };
+  }
+  async serversAdd(input: ServerInput): Promise<SavedServer> {
+    const s = this.saveServer(`s${this.nextId++}`, input, { kind: 'connecting' });
+    this.setServers({ ...this.saved, servers: [...this.saved.servers, s] });
+    setTimeout(() => this.setServerState(s.id, { kind: 'connected' }), 1200);
+    return s;
+  }
+  async serversEdit(id: string, input: ServerInput): Promise<SavedServer> {
+    const was = this.saved.servers.find((s) => s.id === id);
+    if (!was) throw 'This server is not saved any more.';
+    const s = this.saveServer(id, input, was.state);
+    if (s.host !== was.host || s.user !== was.user) for (const a of this.shellsOn(id)) this.setStatus(a.id, 'stopped', false);
+    this.setServers({ ...this.saved, servers: this.saved.servers.map((x) => (x.id === id ? s : x)) });
+    return s;
+  }
+  async serversRemove(id: string): Promise<void> {
+    for (const a of this.shellsOn(id)) {
+      await this.removeAgent(a.id);
+      this.emit('agent-removed', { agentId: a.id });
+    }
+    this.setServers({ ...this.saved, servers: this.saved.servers.filter((s) => s.id !== id) });
+  }
+  async serversTryAgain(id: string): Promise<void> {
+    this.setServerState(id, { kind: 'connecting' });
+    setTimeout(() => this.setServerState(id, { kind: 'connected' }), 1200);
+  }
+  async serversOpen(workspaceId: string, id: string): Promise<AgentDto> {
+    const base = this.saved.servers.find((s) => s.id === id)?.name;
+    if (!base) throw 'This server is not saved any more.';
+    const names = this.state.workspaces.find((w) => w.id === workspaceId)?.agents.map((a) => a.name) ?? [];
+    let name = base;
+    for (let n = 2; names.includes(name); n++) name = `${base} ${n}`;
+    const { id: tab } = await this.createAgent(workspaceId, name, 'shell');
+    const stored = this.agent(tab)!;
+    stored.server = { id };
+    return { ...stored };
+  }
+  onServersChanged(cb: () => void): Promise<Unlisten> {
+    return this.on('servers-changed', cb);
+  }
   /** About you; tests set it with `setAboutYou`. */
   private about: AboutYouDto = { available: true, writable: true, enabled: true, max: 30, rules: [], suggestions: [] };
   setAboutYou(d: AboutYouDto): void {
@@ -2305,6 +2394,7 @@ export class MockHmuxApi implements Api {
   async restartAgent(agentId: string): Promise<void> {
     const a = this.agent(agentId);
     if (a) delete a.runEnd;
+    if (a?.server) a.server = { id: a.server.id };
     this.setStatus(agentId, 'idle', false);
   }
   async setSystemDark(_dark: boolean): Promise<void> {}
@@ -2476,7 +2566,7 @@ export class MockHmuxApi implements Api {
       a.statusChangedMs = Date.now();
     }
     if (a && claudeActive !== undefined) a.claudeActive = claudeActive;
-    this.emit('agent-status', { agentId, status, claudeActive: a?.claudeActive ?? false, runEnd: a?.runEnd });
+    this.emit('agent-status', { agentId, status, claudeActive: a?.claudeActive ?? false, runEnd: a?.runEnd, serverExit: a?.server?.exit });
   }
   private startTicker(): void {
     if (this.still) return;

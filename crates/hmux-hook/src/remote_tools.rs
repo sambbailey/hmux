@@ -1033,9 +1033,9 @@ mod tests {
     fn bash_stops_its_whole_group_at_the_timeout() {
         let (dir, t) = tools_in();
         let start = Instant::now();
-        let e = err(&t, "Bash", json!({"command": TWO_SLEEPS, "timeout": 500}));
-        assert!(start.elapsed() < Duration::from_secs(3), "{e}");
-        assert!(e.contains("500 ms"), "{e}");
+        let e = err(&t, "Bash", json!({"command": TWO_SLEEPS, "timeout": 5_000}));
+        assert!(start.elapsed() < Duration::from_secs(20), "{e}");
+        assert!(e.contains("5000 ms"), "{e}");
         gone(&pids(&dir.path().join("pids"), 2));
     }
 

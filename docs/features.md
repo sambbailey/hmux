@@ -68,6 +68,7 @@ A feature listed here is in the code. That does not mean it has been checked in 
 - Terminal tabs run in tmux. hmux keeps 10,000 lines of scrollback and handles scrolling and selection itself.
 - Find in the terminal (`⌘F`).
 - **Saved commands:** from `.hmux/commands.json`, `.zed/tasks.json` and `.vscode/tasks.json`. Run them from `⌘K` in named tabs, with an alert when one ends.
+- **Saved servers:** hmux keeps an SSH connection to each server you save, so a terminal there opens at the prompt. Open one from the arrow beside Terminals or `⌘K`. Nothing is installed on the server; keys, ports and jump hosts come from your SSH config.
 - **`hmux` command line**, inside any hmux tab:
   - `hmux term new | ls | read | send | close` opens, reads and types into terminal tabs.
   - `hmux full-run -- <command>` queues full test runs, one at a time unless the [machine's settings](machine-settings.md) allow more. Every Claude, Codex and Grok chat in every workspace is told to use it, with a switch and the number of runs at once in Settings › General ([who is told](machine-settings.md#which-chats-are-told-to-queue)).
@@ -109,6 +110,7 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 - Agents rate each question from 1 to 11 and settle the easier ones. You set the level (6 to start, 10 at most).
 - Level 11 always reaches you: passwords, money, or anything that interrupts you.
 - A question can show its designs, so you can pick one by looking.
+- Planners and plan checks see your earlier answers from the same workspace. An earlier yes to a must-ask action is never reused.
 
 **More agents on the board**
 
@@ -123,6 +125,11 @@ Each git workspace has a board: Backlog, In Progress, Review, Done.
 **Running without you**
 
 - **Unattended:** one switch for tickets that run, get reviewed and merge with nobody there.
+  - It can be on in the defaults, and takes effect in each workspace that has a check command. A workspace without one stays attended.
+  - Tickets a reviewer raises are planned, checked and started, unless agent tickets are on **Hold for me** or you took the ticket out of the queue.
+  - Questions within your level are decided and logged, also ones already open when you raise the level or turn Unattended on.
+  - A merge that loses the race with other merges keeps trying, and the longest-waiting one lands first.
+  - Must-ask questions still reach you.
 - **Schedules:** create tickets every few hours, daily, on weekdays or on chosen days. Claude can list, add, change, pause, run and delete them from a chat.
 - **Stops log:** each time a ticket stopped, why, for how long and who settled it.
 

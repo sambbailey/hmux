@@ -207,6 +207,9 @@ pub fn reopened<H: Host>(host: &H) -> Result<(), String> {
         projects
     };
     eventlog::log("hmux opened again after a stop");
+    if let Some(servers) = core.servers.get() {
+        servers.resume();
+    }
     if let Some(e) = host.ticket_engine() {
         e.trigger_tick();
         // What was made while stopped is not held.
@@ -303,6 +306,9 @@ fn stop_everything<H: Host>(host: &H) -> StopReport {
         e.block_all_stopped();
     }
     end_sessions(&state.tmux, &mut report);
+    if let Some(servers) = core.servers.get() {
+        servers.stop_all();
+    }
     if report.failed.is_empty() {
         end_empty_tmux(&state.tmux);
         // A blocked ticket's agent shows that it needs the owner: not now.

@@ -334,7 +334,7 @@ describe('SettingsPanelComponent', () => {
     expect(el.querySelector('button.hmx-back')).toBeNull();
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
-    expect(items).toEqual(['General', 'Agents', 'Board', 'Simulators', 'Remotes', 'Notifications', 'Appearance', 'About']);
+    expect(items).toEqual(['General', 'Agents', 'Board', 'Simulators', 'Remotes', 'Servers', 'Notifications', 'Appearance', 'About']);
     expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('General');
     expect(el.querySelector('h2')!.textContent).toBe('General');
     await openAgent(f, 'claude');

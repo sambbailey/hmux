@@ -38,15 +38,21 @@ fn name_ok(s: &str, max: usize) -> bool {
 
 /// Host and user become one ssh argument, so keep them to plain names: no
 /// leading `-` (an option), no `@`, spaces, quotes or shell characters.
-pub fn validate(t: &Target) -> Result<(), String> {
-    if !name_ok(&t.host, 253) {
-        return Err(format!("not a valid ssh host: {:?}", t.host));
+pub fn validate_destination(host: &str, user: Option<&str>) -> Result<(), String> {
+    if !name_ok(host, 253) {
+        return Err(format!("not a valid ssh host: {host:?}"));
     }
-    if let Some(u) = &t.user {
+    if let Some(u) = user {
         if !name_ok(u, 64) {
             return Err(format!("not a valid ssh user: {u:?}"));
         }
     }
+    Ok(())
+}
+
+/// [`validate_destination`], and a port to go to there.
+pub fn validate(t: &Target) -> Result<(), String> {
+    validate_destination(&t.host, t.user.as_deref())?;
     if t.daemon_port == 0 {
         return Err("daemon port must be 1-65535".into());
     }
@@ -55,7 +61,7 @@ pub fn validate(t: &Target) -> Result<(), String> {
 
 /// macOS: take a passphrase-protected key's passphrase from the Keychain (no
 /// prompt), including after a reboot. Other systems ignore these.
-const KEYCHAIN: [&str; 6] = [
+pub const KEYCHAIN: [&str; 6] = [
     "-o",
     "IgnoreUnknown=UseKeychain",
     "-o",

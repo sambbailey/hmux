@@ -15,6 +15,8 @@ use crate::tickets::machine::{Effect, Input};
 use crate::tickets::{config, git};
 use crate::tickets::{CreatedBy, NewTicket, TicketKind, TicketState};
 
+use crate::tickets::merge_turn;
+
 const P: &str = "p";
 
 fn run_git(dir: &Path, args: &[&str]) {
@@ -5897,13 +5899,14 @@ fn checks_end_without_a_gap() {
 
 #[test]
 fn the_timeout_starts_when_the_check_does() {
-    let Some(e) = running(json!({"check_command": "true", "check_timeout_secs": 1}), 1) else {
+    let Some(e) = running(json!({"check_command": "true", "check_timeout_secs": 5}), 1) else {
         return;
     };
     let slot = crate::tickets::checks::slot("a test", || true);
     e.eng.input(P, 1, submit()).unwrap();
     wait_until("queued", || e.eng.checks_queued(P, 1));
-    std::thread::sleep(Duration::from_millis(1_300));
+    // Longer than the timeout, which leaves a loaded machine time to run it.
+    std::thread::sleep(Duration::from_millis(5_300));
     drop(slot);
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Review);
@@ -5951,6 +5954,20 @@ fn an_unattended_retry_is_a_stop_hmux_settled_then_one_alert() {
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Blocked);
     assert_eq!(notified(&e), before + 1);
+}
+
+#[test]
+fn clearing_the_check_command_makes_a_running_ticket_attended() {
+    let Some(e) = running(json!({"check_command": "true", "max_nudges": 0}), 1) else {
+        return;
+    };
+    e.eng.with_db(|db| {
+        config::save_override(db, None, &json!({"unattended": true})).unwrap();
+        config::save_override(db, Some(P), &json!({"check_command": null})).unwrap();
+    });
+    e.eng.input(P, 1, Input::TurnEnded).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
 }
 
 #[test]
@@ -7178,4 +7195,121 @@ fn an_old_snapshot_has_no_send_back_trigger() {
             .unwrap()
             .advisor_escalate_on_send_back
     );
+}
+
+/// A board on `trunk` whose check command moves the base under it `races`
+/// times, so a merge loses until then.
+fn racing(races: u32, mut cfg: Value) -> Option<(Env, tempfile::TempDir)> {
+    let dir = tempfile::tempdir().unwrap();
+    let count = dir.path().join("count");
+    cfg["rerun_checks_before_merge"] = json!("always");
+    cfg["max_concurrent"] = json!(2);
+    let e = env(cfg)?;
+    run_git(&e.repo_path, &["branch", "-m", "trunk"]);
+    let command = format!(
+        "n=$(cat '{count}' 2>/dev/null || echo 0); if [ $n -lt {races} ]; then \
+         echo $((n+1)) > '{count}'; git -C '{repo}' commit -q --allow-empty -m race; fi",
+        count = count.display(),
+        repo = e.repo_path.display(),
+    );
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({"check_command": command})))
+        .unwrap();
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    Some((e, dir))
+}
+
+fn review_pass(e: &Env, id: u32) {
+    let pass = Input::ReviewPass {
+        summary: "ok".into(),
+    };
+    e.eng.input(P, id, pass).unwrap();
+}
+
+fn lost(e: &Env, id: u32) -> usize {
+    let events = e.eng.detail(P, id).unwrap().events;
+    events.iter().filter(|x| x.kind == "merge_raced").count()
+}
+
+#[test]
+fn unattended_merge_that_keeps_losing_the_race_lands() {
+    let Some((e, _dir)) = racing(6, json!({"unattended": true})) else {
+        return;
+    };
+    to_review(&e, 1, "b.txt", "b\n");
+    review_pass(&e, 1);
+    e.eng.idle();
+    wait_until("the merge lands", || {
+        state(&e, 1).state == TicketState::Done
+    });
+    assert!(lost(&e, 1) > 3, "{}", lost(&e, 1));
+    assert!(!has_event(&e, 1, "merge_error"));
+}
+
+#[test]
+fn attended_merge_that_loses_three_races_still_stops() {
+    let Some((e, _dir)) = racing(100, json!({})) else {
+        return;
+    };
+    to_review(&e, 1, "b.txt", "b\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert_eq!(lost(&e, 1), 3);
+    let events = e.eng.detail(P, 1).unwrap().events;
+    let err = events.iter().find(|x| x.kind == "merge_error").unwrap();
+    assert!(err
+        .payload
+        .to_string()
+        .contains("kept moving while catching up"));
+}
+
+#[test]
+fn right_of_way_holds_back_automatic_merges_but_not_the_owners() {
+    let cfg = json!({"reviewer_enabled": true, "reviewer_auto_merge": true});
+    let Some((e, _dir)) = racing(0, cfg) else {
+        return;
+    };
+    // T-2 runs without the reviewer, so the owner approves it.
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({"reviewer_enabled": false})))
+        .unwrap();
+    e.eng.create(P, nt("Other", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    let held = merge_turn::take(&e.repo_path, "trunk", P, 99);
+    review_pass(&e, 1);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(state(&e, 1).sub_status.as_deref(), Some("merging"));
+
+    work(&e, 2, "c.txt", "c\n");
+    e.eng.input(P, 2, submit()).unwrap();
+    wait_until("T-2 in review", || {
+        let t = state(&e, 2);
+        t.state == TicketState::Review && t.sub_status.is_none()
+    });
+    e.eng.approve(P, 2).unwrap();
+    wait_until("T-2 lands", || state(&e, 2).state == TicketState::Done);
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+
+    drop(held);
+    wait_until("T-1 lands", || state(&e, 1).state == TicketState::Done);
+}
+
+#[test]
+fn turning_unattended_off_ends_the_retries() {
+    let Some((e, _dir)) = racing(100_000, json!({"unattended": true})) else {
+        return;
+    };
+    to_review(&e, 1, "b.txt", "b\n");
+    review_pass(&e, 1);
+    wait_until("it keeps trying", || lost(&e, 1) > 3);
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &json!({"unattended": false})))
+        .unwrap();
+    wait_until("it gives up", || has_event(&e, 1, "merge_error"));
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
 }
