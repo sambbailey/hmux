@@ -7,6 +7,4 @@ description = "Helpers the other crates' tests share. A dev-dependency only: not
 publish = false
 
 [dependencies]
-
-[dev-dependencies]
 tempfile.workspace = true

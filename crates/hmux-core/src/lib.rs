@@ -3,6 +3,7 @@
 
 pub mod atomic;
 pub mod build_id;
+pub mod check_cache;
 pub mod claude_sessions;
 pub mod claude_window;
 pub mod control;

@@ -28,7 +28,7 @@ pub fn slot(what: &str, wanted: impl Fn() -> bool) -> Option<Slot> {
     let inherited = full_run::inherited();
     // Read once here so a bad value is logged once; the wait reads it again.
     full_run_limit();
-    full_run::wait(
+    let slot = full_run::wait(
         &lock_path(),
         current_limit,
         what,
@@ -38,8 +38,34 @@ pub fn slot(what: &str, wanted: impl Fn() -> bool) -> Option<Slot> {
     .unwrap_or_else(|e| {
         crate::eventlog::log(format!("full-run queue unusable, running anyway: {e}"));
         Some(Slot::unqueued())
-    })
+    });
+    if let Some(s) = &slot {
+        trim_cache(s);
+    }
+    slot
 }
+
+/// Clear this turn's check cache when it is over the cap (see `check_cache`).
+#[cfg(not(test))]
+fn trim_cache(slot: &Slot) {
+    use hmux_core::check_cache;
+    let Some(root) = check_cache::real_root() else {
+        return;
+    };
+    let cap = check_cache::CAP_GB * hmux_core::disk::GB;
+    if let Some(freed) = check_cache::trim(slot, &root, cap) {
+        crate::eventlog::log(format!(
+            "check cache of slot {} cleared: {:.1} GB over the {} GB cap",
+            slot.number(),
+            freed as f64 / hmux_core::disk::GB as f64,
+            check_cache::CAP_GB
+        ));
+    }
+}
+
+/// Tests never touch the real cache.
+#[cfg(test)]
+fn trim_cache(_: &Slot) {}
 
 /// How many full runs this machine allows at once.
 #[cfg(not(test))]

@@ -88,11 +88,30 @@ fn turn(command: &str) -> Slot {
             )
         }
     });
-    match taken {
+    let slot = match taken {
         Ok(t) => t.unwrap_or_else(Slot::unqueued),
         Err(e) => {
             eprintln!("hmux: full-run queue unusable, running anyway: {e}");
             Slot::unqueued()
         }
+    };
+    trim_cache(&slot);
+    slot
+}
+
+/// Clear this turn's check cache when it is over the cap (see `check_cache`).
+fn trim_cache(slot: &Slot) {
+    use hmux_core::check_cache;
+    let Some(root) = check_cache::real_root() else {
+        return;
+    };
+    let cap = check_cache::CAP_GB * hmux_core::disk::GB;
+    if let Some(freed) = check_cache::trim(slot, &root, cap) {
+        eprintln!(
+            "hmux: cleared the check cache of slot {}: {:.1} GB, over the {} GB cap",
+            slot.number(),
+            freed as f64 / hmux_core::disk::GB as f64,
+            check_cache::CAP_GB
+        );
     }
 }

@@ -698,7 +698,8 @@ struct Fx {
     banners: Arc<Banners>,
     fake: Fake,
     id: String,
-    _dir: tempfile::TempDir,
+    /// Last: removed once the runtime above has gone.
+    _dir: hmux_test_util::GoneDir,
 }
 
 fn fx(script: Script) -> Fx {
@@ -743,7 +744,7 @@ fn fx_on(script: Script, local: bool) -> Fx {
         banners,
         fake,
         id: id.0,
-        _dir: dir,
+        _dir: hmux_test_util::GoneDir(dir),
     }
 }
 

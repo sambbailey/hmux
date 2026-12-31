@@ -618,3 +618,83 @@ fn a_ticket_cut_off_before_its_run_goes_back_to_backlog_at_restart() {
         Some("start: hmux restarted before the ticket started")
     );
 }
+
+// ---- Finished and reset tickets leave no folder ----
+
+/// `target/` ignored on main, so every worktree has it as an ignored folder.
+fn ignore_target(e: &Env) {
+    std::fs::write(e.repo_path.join(".gitignore"), "target/\n").unwrap();
+    run_git(&e.repo_path, &["add", ".gitignore"]);
+    run_git(&e.repo_path, &["commit", "-q", "-m", "ignore target"]);
+}
+
+/// A build folder in the ticket's worktree, as a check run leaves one.
+fn built(run: &crate::tickets::Run) {
+    let t = run.worktree_path.join("target/debug");
+    std::fs::create_dir_all(&t).unwrap();
+    std::fs::write(t.join("hmux"), vec![1u8; 4096]).unwrap();
+}
+
+#[test]
+fn a_merged_ticket_leaves_no_worktree_or_target() {
+    let Some(e) = env(json!({})) else { return };
+    ignore_target(&e);
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    built(&run);
+    to_review(&e, 1, "b.txt", "b\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!run.worktree_path.exists(), "worktree and its target/ gone");
+    assert!(!branch_exists(&e, &run.branch));
+}
+
+#[test]
+fn a_reset_ticket_leaves_none() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    ignore_target(&e);
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.input(P, 1, Input::Start).unwrap();
+    e.eng.idle();
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    built(&run);
+    work(&e, 1, "w.txt", "w\n");
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    assert!(!run.worktree_path.exists(), "worktree and its target/ gone");
+    assert!(!branch_exists(&e, &run.branch));
+}
+
+#[test]
+fn one_left_by_a_kill_goes_at_the_next_start() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    ignore_target(&e);
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.input(P, 1, Input::Start).unwrap();
+    e.eng.idle();
+    let mut run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    built(&run);
+    // hmux was killed after the reset ended the run, before the worktree went.
+    run.ended_ms = Some(1);
+    e.eng
+        .with_db(|db| {
+            db.update_run(&run)?;
+            db.transition(P, 1, |t| {
+                t.state = TicketState::Backlog;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    assert!(run.worktree_path.exists());
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert!(!run.worktree_path.exists(), "worktree and its target/ gone");
+    assert!(!branch_exists(&e, &run.branch));
+}

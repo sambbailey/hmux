@@ -32,7 +32,7 @@ pub(super) struct TestHost {
     pub events: Arc<Mutex<Vec<(String, Value)>>>,
     poller: Arc<crate::usage_poller::Poller>,
     pub ws: String,
-    _dir: Arc<tempfile::TempDir>,
+    _dir: Arc<IdleDir>,
 }
 
 impl Host for TestHost {
@@ -75,13 +75,30 @@ pub(super) fn host_for(project: &Path, trusted: bool) -> TestHost {
         Some(project.to_path_buf()),
         dir.path().join("worktrees"),
     ));
+    let engine = TicketEngine::new(Db::open_in_memory().unwrap(), fake);
     TestHost {
-        engine: TicketEngine::new(Db::open_in_memory().unwrap(), fake),
+        engine: engine.clone(),
         poller: Arc::new(crate::usage_poller::Poller::new(core.clone())),
         state: Arc::new(AppState::new(core, tmux)),
         events: Arc::default(),
         ws: id.0,
-        _dir: Arc::new(dir),
+        _dir: Arc::new(IdleDir {
+            engine,
+            _dir: hmux_test_util::GoneDir(dir),
+        }),
+    }
+}
+
+/// The test's folder, removed once the board's workers are done: one still
+/// starting a ticket would make its worktree folder, and the test's, again.
+pub(super) struct IdleDir {
+    engine: TicketEngine,
+    _dir: hmux_test_util::GoneDir,
+}
+
+impl Drop for IdleDir {
+    fn drop(&mut self) {
+        self.engine.idle();
     }
 }
 

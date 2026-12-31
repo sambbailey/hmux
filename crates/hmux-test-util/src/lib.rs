@@ -86,12 +86,14 @@ pub fn built_program(build: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf>
     Some(copy)
 }
 
-/// One per checkout: every test process of it takes turns on this.
+/// One per checkout: every test process of it takes turns on this. In `/tmp`,
+/// not `$TMPDIR`: each `scripts/rust-tests.sh` run has a temp folder of its
+/// own, and runs of one checkout must still share the lock.
 fn lock_file() -> std::fs::File {
     use std::hash::{Hash, Hasher};
     let mut hash = std::hash::DefaultHasher::new();
     env!("CARGO_MANIFEST_DIR").hash(&mut hash);
-    let path = std::env::temp_dir().join(format!("hmux-test-build-{:x}.lock", hash.finish()));
+    let path = Path::new("/tmp").join(format!("hmux-test-build-{:x}.lock", hash.finish()));
     std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -114,6 +116,37 @@ fn make_executable(path: &Path) {
     let mode = std::fs::Permissions::from_mode(0o755);
     std::fs::set_permissions(path, mode)
         .unwrap_or_else(|e| panic!("chmod {}: {e}", path.display()));
+}
+
+/// A test's temp folder that is gone for good when dropped. `TempDir` tries
+/// once and gives up when a background thread of the test saves a last file
+/// into the folder while it is being removed, which left a folder holding only
+/// `store.json` for every such test. A save no longer makes the folder again
+/// (`hmux_core::atomic::write_in`), so trying again a few times removes it.
+pub struct GoneDir(pub tempfile::TempDir);
+
+impl GoneDir {
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for GoneDir {
+    fn drop(&mut self) {
+        remove_for_good(self.0.path());
+    }
+}
+
+/// Remove `path` with everything in it, trying again while something writes
+/// into it as it goes (at most about a second).
+pub fn remove_for_good(path: &Path) {
+    for _ in 0..50 {
+        let _ = std::fs::remove_dir_all(path);
+        if std::fs::symlink_metadata(path).is_err() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 #[cfg(test)]

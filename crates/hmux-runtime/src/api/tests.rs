@@ -33,15 +33,50 @@ impl Drop for Cleanup {
 }
 
 /// A host with no window and no ticket engine; records what is emitted.
-#[derive(Clone)]
 struct TestHost {
     state: Arc<AppState>,
     events: Arc<Mutex<Vec<(String, Value)>>>,
     _dir: Arc<tempfile::TempDir>,
+    /// More folders the test made, gone with the host.
+    dirs: Arc<Mutex<Vec<tempfile::TempDir>>>,
     _cleanup: Arc<Cleanup>,
     poller: Arc<crate::usage_poller::Poller>,
     engine: Option<TicketEngine>,
     active: Option<bool>,
+    /// The host the test made, not a clone: see the `Drop`.
+    made: bool,
+}
+
+impl Clone for TestHost {
+    fn clone(&self) -> Self {
+        TestHost {
+            state: self.state.clone(),
+            events: self.events.clone(),
+            _dir: self._dir.clone(),
+            dirs: self.dirs.clone(),
+            _cleanup: self._cleanup.clone(),
+            poller: self.poller.clone(),
+            engine: self.engine.clone(),
+            active: self.active,
+            made: false,
+        }
+    }
+}
+
+/// A clone kept in the host's own state (a Claude runtime's sink holds one) is
+/// never dropped, and nor would be its folders and tmux server. So the host the
+/// test made removes them when it goes, clones or not.
+impl Drop for TestHost {
+    fn drop(&mut self) {
+        if !self.made {
+            return;
+        }
+        let _ = self._cleanup.0.kill_server();
+        for d in lock(&self.dirs).iter() {
+            let _ = std::fs::remove_dir_all(d.path());
+        }
+        let _ = std::fs::remove_dir_all(self._dir.path());
+    }
 }
 
 impl Host for TestHost {
@@ -94,7 +129,9 @@ fn host_with(with: impl FnOnce(&mut CoreState)) -> TestHost {
         state: Arc::new(AppState::new(core, tmux)),
         events: Arc::default(),
         _dir: Arc::new(dir),
+        dirs: Arc::default(),
         _cleanup: cleanup,
+        made: true,
     }
 }
 
@@ -547,7 +584,7 @@ fn host_with_board() -> TestHost {
     let wt = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeHost::new(None, wt.path().to_path_buf()));
     h.engine = Some(TicketEngine::new(Db::open_in_memory().unwrap(), fake));
-    std::mem::forget(wt);
+    h.dirs.lock().unwrap().push(wt);
     h
 }
 
@@ -818,7 +855,9 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 
 /// A workspace on a fresh git repo with one commit; its id.
 fn repo_workspace(h: &TestHost) -> (String, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
+    h.dirs.lock().unwrap().push(tmp);
     git(&dir, &["init", "-q", "-b", "main"]);
     // Commands under test run a plain `git commit`: give the repo its own identity
     // so they do not depend on the machine's global one (CI has none).

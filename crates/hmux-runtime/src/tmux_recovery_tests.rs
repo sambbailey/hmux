@@ -25,7 +25,7 @@ impl Notifier for RecNotify {
 
 struct Server {
     tmux: Tmux,
-    dir: tempfile::TempDir,
+    dir: hmux_test_util::GoneDir,
 }
 impl Server {
     fn kill(&self) {
@@ -38,14 +38,31 @@ impl Drop for Server {
     }
 }
 
-#[derive(Clone)]
 struct TestHost {
     state: Arc<AppState>,
     events: Arc<Mutex<Vec<(String, Value)>>>,
     banners: Banners,
-    server: Arc<Server>,
+    server: std::sync::Weak<Server>,
+    /// Held by a host the test made, not by its clones: a Claude runtime's
+    /// sink keeps a clone for good, and would keep the server's tmux and
+    /// folder with it.
+    _made: Option<Arc<Server>>,
     poller: Arc<crate::usage_poller::Poller>,
     ws: WorkspaceId,
+}
+
+impl Clone for TestHost {
+    fn clone(&self) -> Self {
+        TestHost {
+            state: self.state.clone(),
+            events: self.events.clone(),
+            banners: self.banners.clone(),
+            server: self.server.clone(),
+            _made: None,
+            poller: self.poller.clone(),
+            ws: self.ws.clone(),
+        }
+    }
 }
 
 impl Host for TestHost {
@@ -80,7 +97,10 @@ fn host() -> TestHost {
     let tmux = Tmux::for_tests(&socket, paths.tmux_conf.clone()).unwrap();
     let mut store = Store::load(&paths.store).unwrap();
     let ws = store.add_workspace("p", dir.path()).unwrap().0;
-    let server = Arc::new(Server { tmux, dir });
+    let server = Arc::new(Server {
+        tmux,
+        dir: hmux_test_util::GoneDir(dir),
+    });
     launch(server, store, ws, BootDeath::None)
 }
 
@@ -99,12 +119,16 @@ fn launch(server: Arc<Server>, store: Store, ws: WorkspaceId, death: BootDeath) 
         state: Arc::new(AppState::new(core, server.tmux.clone())),
         events: Default::default(),
         banners,
-        server,
+        server: Arc::downgrade(&server),
+        _made: Some(server),
         ws,
     }
 }
 
 impl TestHost {
+    fn server(&self) -> Arc<Server> {
+        self.server.upgrade().expect("the test holds the server")
+    }
     fn spawn(&self) -> String {
         let cmd = Some(vec!["sleep".into(), "300".into()]);
         let id = self
@@ -124,7 +148,11 @@ impl TestHost {
     }
     fn is_live(&self, id: &str) -> bool {
         let session = self.state.tmux_session_of(id).unwrap();
-        self.server.tmux.live_sessions().unwrap().contains(&session)
+        self.server()
+            .tmux
+            .live_sessions()
+            .unwrap()
+            .contains(&session)
     }
     fn recovered(&self) {
         let end = Instant::now() + Duration::from_secs(60);
@@ -222,8 +250,8 @@ fn agents_come_back_after_their_server_is_killed_but_a_stopped_one_does_not() {
     h.state
         .stop_agent(&stopped, &mut AppSink(h.clone()))
         .unwrap();
-    let first = h.server.tmux.server_id().unwrap().unwrap();
-    h.server.kill();
+    let first = h.server().tmux.server_id().unwrap().unwrap();
+    h.server().kill();
     // The dying agents' own exits get in first.
     h.set_status(&a, Status::Stopped);
     tick(&h);
@@ -251,7 +279,7 @@ fn one_agent_ending_is_no_death_even_when_it_was_the_last() {
     let a = h.spawn();
     tick(&h);
     let session = h.state.tmux_session_of(&a).unwrap();
-    h.server.tmux.kill_session(&session).unwrap();
+    h.server().tmux.kill_session(&session).unwrap();
     tick(&h);
     assert!(!h.state.recovering());
     assert_eq!(h.status(&a), Status::Stopped);
@@ -263,7 +291,7 @@ fn one_stopped_by_the_owner_during_the_recovery_stays_stopped() {
     let h = host();
     let a = h.spawn();
     tick(&h);
-    h.server.kill();
+    h.server().kill();
     tick(&h);
     h.state.stop_agent(&a, &mut AppSink(h.clone())).unwrap();
     h.recovered();
@@ -277,7 +305,7 @@ fn a_server_that_keeps_dying_is_left_dead() {
     let a = h.spawn();
     tick(&h);
     lock(&h.state.store).tmux_deaths = vec![now_ms() - 2_000, now_ms() - 1_000];
-    h.server.kill();
+    h.server().kill();
     tick(&h);
     assert!(!h.state.recovering());
     assert_eq!(h.status(&a), Status::Stopped);
@@ -292,15 +320,15 @@ fn a_server_whose_socket_was_deleted_is_reached_again_and_nothing_restarts() {
     let h = host();
     let a = h.spawn();
     tick(&h);
-    let first = h.server.tmux.server_id().unwrap();
-    std::fs::remove_file(h.server.tmux.socket_file()).unwrap();
+    let first = h.server().tmux.server_id().unwrap();
+    std::fs::remove_file(h.server().tmux.socket_file()).unwrap();
     for _ in 0..2 {
         tick(&h);
         assert!(!h.state.recovering());
         assert_eq!(h.status(&a), Status::Idle);
     }
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(h.server.tmux.server_id().unwrap(), first);
+    assert_eq!(h.server().tmux.server_id().unwrap(), first);
     tick(&h);
     assert!(h.is_live(&a));
     assert!(h.restarted().is_empty());
@@ -315,7 +343,7 @@ fn a_death_while_hmux_was_closed_is_recovered_at_startup() {
         .stop_agent(&stopped, &mut AppSink(h.clone()))
         .unwrap();
     h.set_status(&a, Status::Running);
-    let (server, ws) = (h.server.clone(), h.ws.clone());
+    let (server, ws) = (h.server(), h.ws.clone());
     drop(h);
     server.kill();
 
@@ -346,12 +374,12 @@ fn a_plain_restart_of_hmux_revives_nothing() {
     let a = h.spawn();
     tick(&h);
     let mut store = Store::load(&h.state.paths.store).unwrap();
-    let death = crate::boot::reconcile_store(&mut store, &h.server.tmux).unwrap();
+    let death = crate::boot::reconcile_store(&mut store, &h.server().tmux).unwrap();
     assert_eq!(death, BootDeath::None);
     // Nor does the first start of a version that records the server.
-    h.server.kill();
+    h.server().kill();
     store.tmux_server = None;
-    let death = crate::boot::reconcile_store(&mut store, &h.server.tmux).unwrap();
+    let death = crate::boot::reconcile_store(&mut store, &h.server().tmux).unwrap();
     assert_eq!(death, BootDeath::None);
     let a = store.agent(&AgentId(a)).unwrap();
     assert_eq!(a.status, Status::Stopped);
@@ -367,7 +395,7 @@ struct Tabs {
 /// The runtime's sink holds the host and the host the runtime: neither is ever dropped.
 impl Drop for Tabs {
     fn drop(&mut self) {
-        let _ = self.h.server.tmux.kill_server();
+        let _ = self.h.server().tmux.kill_server();
     }
 }
 
@@ -375,7 +403,7 @@ fn tabs() -> Option<Tabs> {
     use crate::acp_runtime::{app::AppAcpSink, host as acp_host, launch::LaunchSpec, AcpRuntime};
     let hook = acp_host::test_hook_bin()?;
     let h = host();
-    let dir = h.server.dir.path().to_path_buf();
+    let dir = h.server().dir.path().to_path_buf();
     let prompts = dir.join("prompts");
     let script = dir.join("fake-acp.sh");
     let body = r#"#!/bin/sh
@@ -398,7 +426,7 @@ done
         env: vec![("PATH".into(), "/usr/bin:/bin".into())],
     };
     let relay = Arc::new(acp_host::Host::new(
-        h.server.tmux.clone(),
+        h.server().tmux.clone(),
         dir.join("acp"),
         hook,
     ));
@@ -435,7 +463,7 @@ impl Tabs {
     }
     /// End the server as a crash or `kill -9` would.
     fn kill_server(&self) {
-        let pid = self.h.server.tmux.server_id().unwrap().unwrap().pid;
+        let pid = self.h.server().tmux.server_id().unwrap().unwrap().pid;
         // SAFETY: plain syscall on this test's own tmux server.
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     }
@@ -465,7 +493,7 @@ fn a_claude_tab_mid_turn_goes_on_after_its_server_is_killed() {
     });
     // One that crashes by itself from now on is a plain crash again.
     let session = crate::acp_runtime::host::session_name(&id);
-    t.h.server.tmux.kill_session(&session).unwrap();
+    t.h.server().tmux.kill_session(&session).unwrap();
     t.wait("the crash", || t.h.status(&id) == Status::Stopped);
 }
 
@@ -500,22 +528,22 @@ fn agents_already_back_are_left_alone_when_hmux_ended_during_a_recovery() {
     let (a, b) = (h.spawn(), h.spawn());
     tick(&h);
     let first = lock(&h.state.store).tmux_server.clone();
-    h.server.kill();
+    h.server().kill();
     // `a` is back on a new server; then hmux ended, with the old one still on record.
     let session = h.state.tmux_session_of(&a).unwrap();
     let spec = hmux_core::tmux::SessionSpec {
         name: session.clone(),
-        cwd: h.server.dir.path().to_path_buf(),
+        cwd: h.server().dir.path().to_path_buf(),
         env: vec![],
         command: vec!["sleep".into(), "300".into()],
     };
-    h.server.tmux.new_session(&spec).unwrap();
-    let pane = || h.server.tmux.list_panes(&session).unwrap()[0].pid;
+    h.server().tmux.new_session(&spec).unwrap();
+    let pane = || h.server().tmux.list_panes(&session).unwrap()[0].pid;
     let before = pane();
     let mut store = Store::load(&h.state.paths.store).unwrap();
     assert_eq!(store.tmux_server, first);
-    let death = crate::boot::reconcile_store(&mut store, &h.server.tmux).unwrap();
-    let next = launch(h.server.clone(), store, h.ws.clone(), death);
+    let death = crate::boot::reconcile_store(&mut store, &h.server().tmux).unwrap();
+    let next = launch(h.server(), store, h.ws.clone(), death);
     resume_boot(&next);
     next.recovered();
     assert_eq!(pane(), before, "restarted a healthy agent");
@@ -528,7 +556,7 @@ fn a_tab_the_owner_started_before_the_death_was_noticed_is_left_alone() {
     let h = host();
     let a = h.spawn();
     tick(&h);
-    h.server.kill();
+    h.server().kill();
     let new = h.spawn();
     tick(&h);
     h.recovered();
@@ -541,9 +569,9 @@ fn startup_repairs_a_deleted_socket_and_stops_nobody() {
     let h = host();
     let a = h.spawn();
     tick(&h);
-    std::fs::remove_file(h.server.tmux.socket_file()).unwrap();
+    std::fs::remove_file(h.server().tmux.socket_file()).unwrap();
     let mut store = Store::load(&h.state.paths.store).unwrap();
-    let death = crate::boot::reconcile_store(&mut store, &h.server.tmux).unwrap();
+    let death = crate::boot::reconcile_store(&mut store, &h.server().tmux).unwrap();
     assert_eq!(death, BootDeath::None);
     let status = store.agent(&AgentId(a.clone())).unwrap().status;
     assert_eq!(status, Status::Idle);
@@ -560,7 +588,7 @@ fn mid_recovery(h: &TestHost, current: Option<ServerId>) {
 
 fn dead_server(h: &TestHost) -> ServerId {
     ServerId {
-        socket: h.server.tmux.socket_name().into(),
+        socket: h.server().tmux.socket_name().into(),
         ..id(4_000_000)
     }
 }
@@ -568,8 +596,8 @@ fn dead_server(h: &TestHost) -> ServerId {
 /// End `a`'s session as its server's death would, with another server up by now.
 fn lose(h: &TestHost, a: &str) {
     let session = h.state.tmux_session_of(a).unwrap();
-    h.server.tmux.kill_session(&session).unwrap();
-    assert!(server_died(&h.state.core, &h.server.tmux));
+    h.server().tmux.kill_session(&session).unwrap();
+    assert!(server_died(&h.state.core, &h.server().tmux));
     h.state.core.note_lost(a);
     assert!(!h.state.core.is_reviving(a), "a death nobody would count");
 }
@@ -610,7 +638,7 @@ fn a_second_death_before_the_new_server_was_noted_is_not_missed() {
         r.seen.insert(a.clone(), (mark, now_ms()));
     }
     let session = h.state.tmux_session_of(&a).unwrap();
-    h.server.tmux.kill_session(&session).unwrap();
+    h.server().tmux.kill_session(&session).unwrap();
     h.state.core.note_lost(&a);
     assert!(!h.state.core.is_reviving(&a));
     counted_and_revived(&h, &a);
@@ -625,23 +653,23 @@ fn during_a_recovery_a_crash_on_the_new_server_is_a_plain_crash() {
     // Lost with the first server, its exit only came in late: this recovery's.
     h.state.core.note_lost(&late);
     assert!(h.state.core.is_reviving(&late));
-    assert!(!server_died(&h.state.core, &h.server.tmux));
+    assert!(!server_died(&h.state.core, &h.server().tmux));
     assert_eq!(
         lock(&h.state.core.recovery).current,
-        h.server.tmux.server_id().unwrap()
+        h.server().tmux.server_id().unwrap()
     );
 }
 
 /// A saved command that ends by itself; returns its tab once it has.
 fn ended_command(h: &TestHost, line: &str) -> String {
-    let dir = h.server.dir.path().join(".hmux");
+    let dir = h.server().dir.path().join(".hmux");
     std::fs::create_dir_all(&dir).unwrap();
     let json = serde_json::json!([{ "name": "build", "command": line }]);
     std::fs::write(dir.join("commands.json"), json.to_string()).unwrap();
     let (id, _) = h.state.run_project_command(&h.ws, "build").unwrap();
     let session = h.state.tmux_session_of(&id.0).unwrap();
     let end = Instant::now() + Duration::from_secs(60);
-    while h.server.tmux.exit_status(&session).unwrap().is_none() {
+    while h.server().tmux.exit_status(&session).unwrap().is_none() {
         assert!(Instant::now() < end, "the command did not end");
         std::thread::sleep(Duration::from_millis(20));
     }

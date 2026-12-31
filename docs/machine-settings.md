@@ -58,6 +58,19 @@ so raising it lets it in; lowering it never stops a run that has started. When
 its buttons are off. hmux cannot see an `HMUX_FULL_RUNS` set only in a tab's
 shell, which still wins for the runs started from that shell.
 
+## The check cache's cap
+
+Each slot's folder in `~/Library/Caches/hmux-checks` (`target`, `target-2`, …)
+is capped at 15 GB (`CAP_GB` in `crates/hmux-core/src/check_cache.rs`, with the
+measurements). A full run that takes its turn (the board's checks, or
+`hmux full-run`) clears its own slot's folder when it is over the cap, before it
+starts, and says so in the events log or on stderr. Only a run that holds the
+slot itself does: a run nested in another, or one that could not queue, never
+clears. A folder something still builds in or copies from (cargo's build lock is
+held) is left for the next turn. No other slot's folder, and nothing outside
+the cache, is touched. Nothing else clears it: a low disk makes the board wait
+(`HMUX_DISK_STOP_GB`), it never clears a cache.
+
 ## Which chats are told to queue
 
 With Settings › General › Queue full test runs on (the default), new and
