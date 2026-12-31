@@ -8,6 +8,8 @@ import { BurnerPopup } from './burner-popup';
 import { SubagentNames } from './subagent-names.service';
 import { PhoneAlertsService } from './phone-alerts.service';
 import { LinkService } from './link/link.service';
+import { SharedSettingsService } from './link/shared-settings.service';
+import { TicketMoveService } from './link/ticket-move.service';
 import { RemotesService } from './remotes.service';
 import { PickerShortcuts } from './picker-shortcuts.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -71,8 +73,6 @@ class StubPane {
 @Component({ selector: 'hmx-board', template: '' })
 class StubBoard {
   claude = input(true);
-  machines = input<{ name: string; far: boolean; away: boolean } | null>(null);
-  machine = output<boolean>();
   addClaude = output<void>();
   workspaceId = input.required<string>();
   workspaceName = input<string>('');
@@ -80,7 +80,7 @@ class StubBoard {
   agentLimits = input<Record<string, number>>({});
   notify = output<string>();
   openTab = output<string>();
-  openTicketTab = output<number>();
+  openTicketTab = output<{ workspaceId: string; id: number }>();
 }
 
 @Component({ selector: 'hmx-ticket-page', template: '', providers: [{ provide: TicketPageComponent, useExisting: StubTicketPage }] })
@@ -239,6 +239,9 @@ function setup(
       { provide: ServerCalls, useValue: { lastActions: signal(new Map()), watchActions: () => () => {} } },
       { provide: RemotesService, useValue: remotesStub },
       { provide: LinkService, useFactory: linkStarted },
+      // They work between the two machines on their own: their specs cover that.
+      { provide: SharedSettingsService, useValue: {} },
+      { provide: TicketMoveService, useValue: {} },
       { provide: PhoneAlertsService, useValue: { on: signal(true), phones: signal([]), start: () => {} } },
       { provide: AgentMenuService, useValue: menu },
       { provide: WorkspaceMenuService, useValue: wsMenu },
@@ -1335,7 +1338,7 @@ describe('AppComponent', () => {
     const openFromBoard = async (f: any, id: number) => {
       el(f).querySelector<HTMLButtonElement>('.chrome button.board-btn')!.click();
       await settle(f);
-      (f.debugElement.query((d: any) => d.name === 'hmx-board').componentInstance as StubBoard).openTicketTab.emit(id);
+      (f.debugElement.query((d: any) => d.name === 'hmx-board').componentInstance as StubBoard).openTicketTab.emit({ workspaceId: 'w1', id });
       await settle(f);
     };
     const twoWs: StateDto = {
@@ -8110,18 +8113,6 @@ describe('AppComponent with a linked workspace', () => {
     expect((f.componentInstance as any).menuWorkspaces().map((w: any) => w.id)).toEqual(['w1', 'far']);
   });
 
-  it('the board is the machine’s of the tab, with a switch to the other’s', async () => {
-    const { f } = await open();
-    const app = f.componentInstance as any;
-    app.toggleBoard();
-    await settle(f);
-    const board = () => f.debugElement.query((d) => d.componentInstance instanceof StubBoard).componentInstance as StubBoard;
-    expect([board().workspaceId(), board().machines()]).toEqual(['w1', { name: 'devbox', far: false, away: false }]);
-    board().machine.emit(true);
-    await settle(f);
-    expect([board().workspaceId(), board().machines()?.far]).toEqual(['far', true]);
-  });
-
   it('a twin kept from memory is not asked for anything until it is fetched again', async () => {
     const { h, el, f, getState } = await open();
     await press(f, '3');
@@ -8154,8 +8145,8 @@ describe('AppComponent with a linked workspace', () => {
   it('Git and Files from the remote’s board are the Mac’s', async () => {
     const { f } = await open();
     const app = f.componentInstance as any;
+    app.switchWorkspace('far');
     app.toggleBoard();
-    app.showBoardOf(true);
     await settle(f);
     app.openFiles();
     await settle(f);
@@ -8184,8 +8175,8 @@ describe('AppComponent with a linked workspace', () => {
   it('the Git pane opens and closes beside the remote’s board without leaving it, showing the Mac’s', async () => {
     const { f } = await open();
     const app = f.componentInstance as any;
+    app.switchWorkspace('far');
     app.toggleBoard();
-    app.showBoardOf(true);
     await settle(f);
     app.gitRepo.set(true);
     for (const shown of [!app.gitPaneShown(), app.gitPaneShown()]) {

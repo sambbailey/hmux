@@ -320,11 +320,6 @@ export class AppComponent implements OnInit, OnDestroy {
   });
   protected readonly twinFolded = computed(() => !!this.twin() && this.overview.isFolded(this.twin()!.id));
   protected readonly twinCounts = computed<MachineCounts>(() => machineCounts(this.twinOffline() ? [] : (this.twin()?.agents ?? []), (a) => !!this.heats.tabQuiet(a, this.now())));
-  /** The board header's This Mac | remote switch; none unless linked. */
-  protected readonly boardMachines = computed(() => {
-    const t = this.twin();
-    return t ? { name: this.twinName(), far: this.workspace()?.id === t.id, away: this.twinOffline() } : null;
-  });
   /** The agents the sidebar's own + offers: the listed workspace's. */
   protected readonly homeOffered = computed<readonly AgentId[]>(() => (this.home()?.connectionId ? REMOTE_AGENTS : this.added()));
   protected readonly remoteAgents = REMOTE_AGENTS;
@@ -1693,14 +1688,6 @@ export class AppComponent implements OnInit, OnDestroy {
   protected openOverviewMenu(ev: MouseEvent, { agent, sim }: WorkRow): void {
     if (sim) this.openSimMenu(ev, sim);
     else if (agent) this.showAgentMenu(agent, ev);
-  }
-
-  /** The same board view, of the pair's other machine: the tab underneath goes there too. */
-  protected showBoardOf(far: boolean): void {
-    const to = far ? this.twin() : this.home();
-    if (!to) return;
-    this.switchWorkspace(to.id);
-    this.boardOpen.set(this.boardAvailable());
   }
 
   /** ⌘B: Tabs ⇄ Board (from Settings it goes to the Board). */
