@@ -1105,7 +1105,7 @@ fn after_names_what_to_wait_for_and_refuses_bad_references() {
     for (args, want) in [
         (json!({"after": "T-99"}), "no T-99"),
         (json!({"after": "T-1.9"}), "no T-1.9"),
-        (json!({"after": "soon"}), "ticket number"),
+        (json!({"after": "soon"}), "no ticket or local branch"),
         (json!({"after": "T-4", "parent_id": 1}), "sibling"),
         (json!({"after": "T-1.1", "parallel": true}), "not both"),
     ] {
@@ -1392,4 +1392,185 @@ fn only_a_linked_chats_changes_are_marked() {
     linked(&e, "board_reorder", json!({"ids": [1]})).unwrap();
     linked(&e, "board_answer", json!({"id": 1, "text": "yes"})).unwrap_err();
     assert!(linked_lines(&e, 1).is_empty());
+}
+
+// ---- after: several tickets and local branches ----
+
+/// A local branch `name` off main with one commit of its own.
+fn worked_branch(e: &Env, name: &str) {
+    let repo = e._repo.path();
+    run_git(repo, &["checkout", "-q", "-b", name]);
+    std::fs::write(repo.join(format!("{name}.txt")), "x\n").unwrap();
+    run_git(repo, &["add", "."]);
+    run_git(repo, &["commit", "-q", "-m", "work"]);
+    run_git(repo, &["checkout", "-q", "main"]);
+}
+
+fn waits(e: &Env, id: u32) -> Vec<crate::tickets::Wait> {
+    ticket(e, id).unwrap().starts_after
+}
+
+fn branch_wait(e: &Env, id: u32) -> crate::tickets::BranchWait {
+    waits(e, id)
+        .into_iter()
+        .find_map(|w| match w {
+            crate::tickets::Wait::Branch(b) => Some(b),
+            _ => None,
+        })
+        .expect("a branch wait")
+}
+
+/// Env with tickets T-1 "A" and T-2 "B", not auto-started.
+fn two_tickets() -> Option<Env> {
+    let e = env(json!({"auto_start": false}))?;
+    for title in ["A", "B"] {
+        call(&e, "board_create", json!({"title": title})).unwrap();
+    }
+    Some(e)
+}
+
+#[test]
+fn after_takes_a_list_of_tickets_and_branches() {
+    let Some(e) = two_tickets() else {
+        return;
+    };
+    use crate::tickets::{BranchState, Wait};
+    let out = call(
+        &e,
+        "board_create",
+        json!({"title": "Both", "after": ["T-1", 2, "t-1"]}),
+    )
+    .unwrap();
+    assert!(out.contains("T-3 starts after T-1 and T-2."), "{out}");
+    assert_eq!(waits(&e, 3), [Wait::Ticket(1), Wait::Ticket(2)]);
+    worked_branch(&e, "side");
+    run_git(e._repo.path(), &["branch", "fresh"]);
+    let out = call(
+        &e,
+        "board_create",
+        json!({"title": "Mixed", "after": ["T-1", "side", "fresh"]}),
+    )
+    .unwrap();
+    assert!(
+        out.contains("T-4 starts after T-1, side and fresh."),
+        "{out}"
+    );
+    assert!(out.contains("fresh has no commits of its own yet"), "{out}");
+    assert!(!out.contains("side has no commits"), "{out}");
+    let b = branch_wait(&e, 4);
+    assert_eq!(
+        (b.name.as_str(), b.own, b.state),
+        ("side", true, BranchState::Open)
+    );
+    assert!(b.tip.is_some());
+    for (after, want) in [
+        (json!(["T-1", "none"]), "stands alone"),
+        (json!(["T-1", ""]), "ticket number"),
+        (json!("nope"), "no ticket or local branch \"nope\""),
+        (json!("main"), "main is the base branch"),
+    ] {
+        let err = call(&e, "board_create", json!({"title": "Bad", "after": after})).unwrap_err();
+        assert!(err.contains(want), "{after}: {err}");
+    }
+    // Clearing: "none" or an empty list.
+    let out = call(&e, "board_update", json!({"id": 3, "after": []})).unwrap();
+    assert!(out.contains("It waits for no other ticket."), "{out}");
+    assert!(waits(&e, 3).is_empty());
+}
+
+#[test]
+fn a_loop_through_any_entry_is_refused() {
+    let Some(e) = two_tickets() else {
+        return;
+    };
+    call(&e, "board_create", json!({"title": "C", "after": "T-1"})).unwrap();
+    let err = call(
+        &e,
+        "board_update",
+        json!({"id": 1, "after": ["T-2", "T-3"]}),
+    )
+    .unwrap_err();
+    assert!(err.contains("T-1 can't start after T-3"), "{err}");
+    assert!(waits(&e, 1).is_empty());
+}
+
+#[test]
+fn a_running_tickets_branch_becomes_that_ticket_and_closes_a_loop() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    user_ticket(&e, "Runs");
+    e.eng.input(P, 1, Input::Start).unwrap();
+    e.eng.idle();
+    let branch = e
+        .eng
+        .with_db(|db| db.active_run(P, 1))
+        .unwrap()
+        .expect("running")
+        .branch;
+    call(
+        &e,
+        "board_create",
+        json!({"title": "Next", "after": branch.clone()}),
+    )
+    .unwrap();
+    assert_eq!(waits(&e, 2), [crate::tickets::Wait::Ticket(1)]);
+    // Its own branch is itself. Put back by hand, so the run is still active.
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.state = TicketState::Backlog;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    let err = call(&e, "board_update", json!({"id": 1, "after": branch})).unwrap_err();
+    assert!(err.contains("T-1 can't start after T-1"), "{err}");
+}
+
+#[test]
+fn a_sub_task_cannot_wait_for_a_branch() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    worked_branch(&e, "side");
+    epic_with_subs(&e, &[json!({})]);
+    let err = call(
+        &e,
+        "board_create",
+        json!({"title": "Part", "parent_id": 1, "after": "side"}),
+    )
+    .unwrap_err();
+    assert!(err.contains("let the epic wait for side"), "{err}");
+    let err = call(&e, "board_update", json!({"id": 2, "after": "side"})).unwrap_err();
+    assert!(err.contains("let the epic wait for side"), "{err}");
+}
+
+#[test]
+fn an_edit_keeps_what_is_known_about_a_branch_that_stays() {
+    let Some(e) = two_tickets() else {
+        return;
+    };
+    run_git(e._repo.path(), &["branch", "side"]);
+    call(&e, "board_create", json!({"title": "C", "after": "side"})).unwrap();
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 3, |t| {
+                let crate::tickets::Wait::Branch(b) = &mut t.starts_after[0] else {
+                    unreachable!()
+                };
+                b.own = true;
+                b.tip = Some("abc".into());
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    call(
+        &e,
+        "board_update",
+        json!({"id": 3, "after": ["T-1", "side"]}),
+    )
+    .unwrap();
+    let b = branch_wait(&e, 3);
+    assert_eq!((b.own, b.tip.as_deref()), (true, Some("abc")));
 }

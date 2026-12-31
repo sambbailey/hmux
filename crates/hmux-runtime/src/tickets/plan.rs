@@ -7,7 +7,7 @@ use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::board_tools::{refuse_loop, Order};
+use super::board_tools::{refuse_loop, wait_names, Order};
 use super::engine::{StartOutcome, TicketEngine};
 use super::{
     CreatedBy, ModelPick, ModelTier, NewTicket, PickedBy, PlanStep, StepStatus, Ticket, TicketKind,
@@ -1066,27 +1066,28 @@ pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result
                 Ok(vec![])
             })?;
         }
-        Ok::<_, anyhow::Error>((
-            db.plan_agent(project, id)?,
-            t.starts_after
-                .iter()
-                .find_map(Wait::ticket)
-                .filter(|_| waits),
-        ))
+        Ok::<_, anyhow::Error>((db.plan_agent(project, id)?, waits.then_some(t)))
     })?;
     // Done before the planner is stopped: its cancelled turn is not the owner's.
     eng.end_auto_plan(project, id)?;
     if let Some(p) = planner {
         eng.host().stop_agent(&p);
     }
-    if let Some(after) = waits_for {
+    if let Some(t) = waits_for {
         eng.after(project);
-        let after = eng.label_of(project, after);
+        let open = eng.open_waits(project, &t);
+        let names: Vec<String> = open.iter().map(|(n, _)| n.clone()).collect();
+        let after = wait_names(&names);
+        // One ticket is "done"; a branch or several things are just named.
+        let done = match open.as_slice() {
+            [(_, Wait::Ticket(_))] => " is done",
+            _ => "",
+        };
         let auto = eng
             .with_db(|db| super::config::load(db, project))?
             .auto_start;
         return Ok(StartOutcome::Queued(if auto {
-            format!("Approved. Starts after {after} is done")
+            format!("Approved. Starts after {after}{done}")
         } else {
             format!("Approved. Waits for {after}; auto-start is off, so start it yourself")
         }));
