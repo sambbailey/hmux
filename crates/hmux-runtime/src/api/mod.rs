@@ -213,6 +213,8 @@ rpc_commands! {
     set_usage_card_open(CardOpenArgs) => set_usage_card_open;
     get_settings(NoArgs) => get_settings;
     get_context_windows(NoArgs) => get_context_windows;
+    get_full_runs(NoArgs) => get_full_runs;
+    set_full_runs(FullRunsArgs) => set_full_runs;
     update_settings(UpdateSettingsArgs) => update_settings;
     set_compaction(CompactionArgs) => set_compaction;
     set_system_dark(DarkArgs) => set_system_dark;

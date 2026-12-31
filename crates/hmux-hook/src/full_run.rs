@@ -79,7 +79,13 @@ fn turn(command: &str) -> Slot {
                 .collect();
             let others = others.join("; ");
             eprintln!("hmux: waiting for another full run to finish: {others}");
-            full_run::wait(&path, limit, &what, inherited.as_ref(), || true)
+            full_run::wait(
+                &path,
+                || full_run::limit().0,
+                &what,
+                inherited.as_ref(),
+                || true,
+            )
         }
     });
     match taken {

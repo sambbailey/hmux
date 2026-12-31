@@ -332,9 +332,13 @@ impl TicketEngine {
         let wait = move || {
             let path = eng.host().proof_lock();
             // One proof at a time, however many full runs the machine allows.
-            let turn = full_run::wait(&path, 1, &format!("proof T-{id}"), None, || {
-                eng.proof_wanted(&project, id)
-            });
+            let turn = full_run::wait(
+                &path,
+                || 1,
+                &format!("proof T-{id}"),
+                None,
+                || eng.proof_wanted(&project, id),
+            );
             let turn = match turn {
                 Ok(Some(t)) => t,
                 Ok(None) => return,
@@ -897,7 +901,7 @@ impl TicketEngine {
         let path = self.host().proof_lock();
         let what = format!("proof replay T-{id}");
         // A replay is a proof: one at a time (see `wait_for_proof_turn`).
-        let Some(_turn) = full_run::wait(&path, 1, &what, None, merging)? else {
+        let Some(_turn) = full_run::wait(&path, || 1, &what, None, merging)? else {
             return Ok(ReplayAfter::Stopped);
         };
         if let Err(why) = self.host().proof_preflight(cfg) {

@@ -671,7 +671,7 @@ fn root_of(header: &str) -> Option<PathBuf> {
 /// running would otherwise hold [`serve`] open.
 fn serve_tools(tools: &Tools, input: impl BufRead, out: &mut (impl Write + Send)) {
     let input = Ending { input, tools };
-    serve(input, out, &self::tools(), &|name, args| {
+    serve(input, out, &self::tools(), false, &|name, args| {
         tools.call(name, args)
     });
 }

@@ -22,7 +22,7 @@ import {
   viewChild,
   AfterViewInit,
 } from '@angular/core';
-import { AgentId, AlertSound, HarnessModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
+import { AgentId, AlertSound, FullRunsDto, HarnessModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { CLAUDE_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, CONTEXT_WINDOWS, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
 import { defaultModelChoices, listedModel } from './model';
 import { formatTokens } from './transcript-status';
@@ -182,6 +182,44 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                     <button type="button" role="radio" [attr.aria-checked]="awake() === o.value" (click)="setAwake(o.value)">{{ o.label }}</button>
                   }
                 </div>
+              </div>
+            </div>
+            <div class="group full-runs">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Queue full test runs</div>
+                  <div class="note">New chats in every workspace on this Mac are told to wait for a turn before running a whole test suite. Tickets always do. Open chats follow after a restart.</div>
+                </div>
+                <button type="button" role="switch" class="switch" aria-label="Queue full test runs"
+                  [attr.aria-checked]="local().queueFullRuns !== false"
+                  (click)="patch({ queueFullRuns: local().queueFullRuns === false })"><span></span></button>
+              </div>
+              <div class="row">
+                <div class="text">
+                  <div class="label">Full runs at once</div>
+                  <div class="note">Chats, tickets and checks share these. Each one after the first can take about 20 GB of disk for hmux’s own checks.</div>
+                  @if (fullRuns(); as r) {
+                    @if (r.fromEnv) {
+                      <div class="note">Set to {{ r.runs }} by HMUX_FULL_RUNS in hmux’s environment, which wins over this setting.</div>
+                    } @else if (r.note) {
+                      <div class="note">{{ r.note }}</div>
+                    }
+                  }
+                  @if (fullRunsError(); as e) {
+                    <div class="field-error" role="alert">Could not read it: {{ e }}</div>
+                  }
+                </div>
+                @if (fullRuns(); as r) {
+                  <div class="stepper" role="group" aria-label="Full runs at once">
+                    <button type="button" aria-label="Fewer full runs at once"
+                      [disabled]="r.fromEnv || runsShown() <= 1"
+                      (click)="setRuns(runsShown() - 1)">−</button>
+                    <span class="font-value" aria-live="polite">{{ runsShown() }}</span>
+                    <button type="button" aria-label="More full runs at once"
+                      [disabled]="r.fromEnv || runsShown() >= r.max"
+                      (click)="setRuns(runsShown() + 1)">+</button>
+                  </div>
+                }
               </div>
             </div>
           </section>
@@ -709,6 +747,34 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     this.patch({ keepAwake: v !== 'off', keepAwakeAlways: v === 'always' });
   }
 
+  /** This Mac's number of full test runs at once, as last saved; null until read. */
+  protected readonly fullRuns = signal<FullRunsDto | null>(null);
+  protected readonly fullRunsError = signal<string | null>(null);
+  /** The number pressed and not saved yet. */
+  private readonly runsDraft = signal<number | null>(null);
+  protected readonly runsShown = computed(() => this.runsDraft() ?? this.fullRuns()?.runs ?? 1);
+  private runsSeq = 0;
+
+  /** Save the number of full runs at once; the last press wins. */
+  protected async setRuns(runs: number): Promise<void> {
+    const seq = ++this.runsSeq;
+    this.runsDraft.set(runs);
+    clearTimeout(this.savedTimer);
+    this.save.set({ kind: 'saving' });
+    try {
+      const saved = await this.api.setFullRuns(runs);
+      if (seq !== this.runsSeq || this.destroyed) return;
+      this.fullRuns.set(saved);
+      this.runsDraft.set(null);
+      this.save.set({ kind: 'saved' });
+      this.savedTimer = setTimeout(() => this.save.set({ kind: 'idle' }), SAVED_MS);
+    } catch (e) {
+      if (seq !== this.runsSeq || this.destroyed) return;
+      this.runsDraft.set(null);
+      this.save.set({ kind: 'error', text: errText(e) });
+    }
+  }
+
   /** Pick a sound and play it, so the choice is heard as it is made. */
   protected pickSound(sound: AlertSound): void {
     if ((this.local().alertSound ?? 'pop') !== sound) this.patch({ alertSound: sound });
@@ -885,6 +951,12 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
       (h) => this.hooks.set(h),
       (e: unknown) => this.hooksError.set(`Could not check hooks: ${errText(e)}`),
     );
+    Promise.resolve()
+      .then(() => this.api.getFullRuns())
+      .then(
+        (r) => this.fullRuns.set(r),
+        (e: unknown) => this.fullRunsError.set(errText(e)),
+      );
     Promise.resolve()
       .then(() => this.api.getContextWindows())
       .then(

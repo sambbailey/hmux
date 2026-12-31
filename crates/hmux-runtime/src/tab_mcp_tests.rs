@@ -70,6 +70,7 @@ fn setup(agent: &str) -> (tempfile::TempDir, PathBuf, String) {
         Path::new("/x/hmux.sock"),
         agent,
         "board",
+        true,
     )
     .unwrap();
     let t = token_in(&p);
@@ -92,6 +93,7 @@ fn config_runs_the_hook_as_a_board_only_tab_server() {
     assert_eq!(s["env"]["HMUX_MCP_FEATURES"], "board");
     assert_eq!(s["env"]["HMUX_AGENT_ID"], "a000001");
     assert_eq!(s["env"]["HMUX_SOCKET"], "/x/hmux.sock");
+    assert_eq!(s["env"]["HMUX_MCP_QUEUE"], "1");
     assert_eq!(token.len(), 32);
     assert_eq!(
         std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -107,7 +109,13 @@ fn config_runs_the_hook_as_a_board_only_tab_server() {
 fn each_launch_gets_a_fresh_token_and_the_old_one_stops_working() {
     let (_d, dir, old) = setup("a1");
     assert!(token_ok(&dir, "a1", &old));
-    let p = write_config(&dir, Path::new("/h"), Path::new("/s"), "a1", "board").unwrap();
+    let p = write_config(&dir, Path::new("/h"), Path::new("/s"), "a1", "board", false).unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&std::fs::read(&p).unwrap()).unwrap()["mcpServers"]["hmux"]
+            ["env"]
+            .get("HMUX_MCP_QUEUE")
+            .is_none()
+    );
     let new = token_in(&p);
     assert_ne!(old, new);
     assert!(!token_ok(&dir, "a1", &old));
@@ -128,7 +136,8 @@ fn unsafe_agent_ids_get_no_file() {
         Path::new("/h"),
         Path::new("/s"),
         "../evil",
-        "board"
+        "board",
+        true
     )
     .is_err());
     assert!(!token_ok(d.path(), "../evil", "x"));

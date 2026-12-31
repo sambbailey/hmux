@@ -107,6 +107,16 @@ fn dispatch_unknown_method_is_not_found() {
 }
 
 #[test]
+fn full_runs_outside_one_to_eight_are_refused() {
+    // Never a valid number: this test must not touch the developer's machine.conf.
+    let h = host();
+    for bad in [0, 9] {
+        let err = dispatch(&h, "set_full_runs", json!({"runs": bad})).unwrap_err();
+        assert!(err.message.contains("1 to 8"), "{}", err.message);
+    }
+}
+
+#[test]
 fn dispatch_bad_args_is_invalid() {
     let h = host();
     let err = dispatch(&h, "select_workspace", json!({"wrong": 1})).unwrap_err();
@@ -2368,7 +2378,7 @@ fn sim_caller(h: &TestHost, kind: hmux_core::store::AgentKind) -> (String, Strin
     };
     let any = std::path::Path::new("/x");
     let dir = crate::tab_mcp::config_dir(&h.state.paths.data_dir);
-    let file = crate::tab_mcp::write_config(&dir, any, any, &id, "sims").unwrap();
+    let file = crate::tab_mcp::write_config(&dir, any, any, &id, "sims", false).unwrap();
     let v: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     let token = v["mcpServers"]["hmux"]["env"]["HMUX_MCP_TOKEN"].clone();
     (id, token.as_str().unwrap().into())

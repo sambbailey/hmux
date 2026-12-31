@@ -252,6 +252,9 @@ pub struct Settings {
     /// Claude may open them too (its `sim_open` tool). Needs `show_simulators`.
     #[serde(skip_serializing_if = "is_true")]
     pub agent_simulators: bool,
+    /// New chats are told to queue whole test suites with `hmux full-run`.
+    #[serde(skip_serializing_if = "is_true")]
+    pub queue_full_runs: bool,
     /// Agents may use the terminals the owner links to them, and have the
     /// `term_*` tools.
     #[serde(skip_serializing_if = "is_true")]
@@ -323,6 +326,7 @@ impl Default for Settings {
             theme_light: DEFAULT_THEME_LIGHT.into(),
             show_simulators: true,
             agent_simulators: true,
+            queue_full_runs: true,
             agent_terminals: true,
             agents: None,
         }
@@ -1202,6 +1206,7 @@ mod tests {
             theme_light: "latte".into(),
             show_simulators: false,
             agent_simulators: false,
+            queue_full_runs: false,
             agent_terminals: false,
             agents: Some(vec!["claude".into()]),
         };
@@ -1237,6 +1242,21 @@ mod tests {
         };
         let v = serde_json::to_value(&off).unwrap();
         assert_eq!(v["agentSimulators"], false);
+        assert_eq!(serde_json::from_value::<Settings>(v).unwrap(), off);
+    }
+
+    #[test]
+    fn chats_are_told_to_queue_unless_switched_off() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.queue_full_runs);
+        let on = serde_json::to_value(&s).unwrap();
+        assert!(on.get("queueFullRuns").is_none(), "{on}");
+        let off = Settings {
+            queue_full_runs: false,
+            ..s
+        };
+        let v = serde_json::to_value(&off).unwrap();
+        assert_eq!(v["queueFullRuns"], false);
         assert_eq!(serde_json::from_value::<Settings>(v).unwrap(), off);
     }
 

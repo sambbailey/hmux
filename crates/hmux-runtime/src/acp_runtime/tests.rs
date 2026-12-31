@@ -1245,10 +1245,64 @@ fn grok_names_its_stored_login_before_the_session_and_sends_its_mode() {
         ["initialize", "authenticate", "session/new"]
     );
     assert_eq!(seen.auth, Some(json!({"methodId": "cached_token"})));
-    assert_eq!(
-        seen.session_params.as_ref().unwrap()["_meta"],
-        json!({"autoMode": true, "yoloMode": false})
-    );
+    let meta = &seen.session_params.as_ref().unwrap()["_meta"];
+    assert_eq!(meta["autoMode"], true);
+    assert_eq!(meta["yoloMode"], false);
+}
+
+/// The `session/new` and then `session/load` params of a tab of `agent`,
+/// with the queue setting `queue`.
+fn session_params_of(agent: &str, queue: bool) -> (Value, Value) {
+    let script = || Script {
+        load: true,
+        auth_method: (agent == "grok").then_some("cached_token"),
+        ..Script::default()
+    };
+    let f = fx_agent(agent, script());
+    let mut s = f.core.settings();
+    s.queue_full_runs = queue;
+    f.core.update_settings(s).unwrap();
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    let new = lock(&f.fake.seen).session_params.clone().unwrap();
+    let (l, fake) = launcher(script());
+    let rt = AcpRuntime::new(f.core.clone(), f.sink.clone(), l);
+    assert!(rt.resume(&f.id));
+    wait_for("loaded", || rt.state(&f.id) == AcpTabState::Ready);
+    let seen = lock(&fake.seen);
+    assert!(seen.methods.iter().any(|m| m == "session/load"), "{agent}");
+    let loaded = seen.session_params.clone().unwrap();
+    (new, loaded)
+}
+
+#[test]
+fn codex_and_grok_are_told_to_queue() {
+    let rule = hmux_core::full_run::chat_rule();
+    let prompt = json!({"mode": "append", "content": [{"type": "text", "text": rule}]});
+    let (new, loaded) = session_params_of("codex", true);
+    assert_eq!(new["systemPrompt"], prompt);
+    assert_eq!(loaded["systemPrompt"], prompt);
+    assert!(loaded["sessionId"].is_string());
+    assert!(new["_meta"].get("rules").is_none());
+
+    let (new, loaded) = session_params_of("grok", true);
+    assert_eq!(new["_meta"]["rules"], json!(rule));
+    assert_eq!(new["_meta"]["autoMode"], false);
+    assert!(new.get("systemPrompt").is_none());
+    assert!(loaded["_meta"].get("rules").is_none(), "{loaded}");
+
+    for (agent, queue) in [
+        ("codex", false),
+        ("grok", false),
+        ("claude", true),
+        ("local", true),
+    ] {
+        let (new, loaded) = session_params_of(agent, queue);
+        for p in [&new, &loaded] {
+            assert!(p.get("systemPrompt").is_none(), "{agent}: {p}");
+            assert!(p["_meta"].get("rules").is_none(), "{agent}: {p}");
+        }
+    }
 }
 
 #[test]
@@ -10511,6 +10565,52 @@ fn ticket_feature_only_for_ticket_leads() {
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
         Some("teams,tickets,terms")
     );
+}
+
+#[test]
+fn the_queue_rule_follows_the_setting_and_skips_ticket_agents() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    teams_on(&f);
+    let queue = |id: &str| env_of(&f.rt.mcp_servers(id), "HMUX_MCP_QUEUE");
+    assert_eq!(queue(&f.id).as_deref(), Some("1"), "no engine wired yet");
+    let tm = spawn_tm(&f, "alpha");
+    sub_ready(&f, &tm);
+    assert_eq!(queue(&tm.id).as_deref(), Some("1"), "a teammate");
+    let lead2 = {
+        let mut store = lock(&f.core.store);
+        let ws = store
+            .agent(&AgentId(f.id.clone()))
+            .unwrap()
+            .workspace_id
+            .clone();
+        store.add_acp_agent(&ws, Some("Other"), "claude").unwrap().0
+    };
+    let reviewer = {
+        let mut store = lock(&f.core.store);
+        let ws = store
+            .agent(&AgentId(f.id.clone()))
+            .unwrap()
+            .workspace_id
+            .clone();
+        store.add_acp_agent(&ws, Some("Rev"), "claude").unwrap().0
+    };
+    let tools = ticket_tools_for(&f, &[&f.id]);
+    lock(&tools.reviewers).push(reviewer.clone());
+    assert_eq!(queue(&lead2).as_deref(), Some("1"), "a plain chat");
+    assert_eq!(queue(&f.id), None, "a ticket agent");
+    assert_eq!(queue(&reviewer), None, "a reviewer");
+    lock(&tools.history).push(lead2.clone());
+    assert_eq!(
+        queue(&lead2).as_deref(),
+        Some("1"),
+        "a chat that once worked a ticket"
+    );
+    let mut s = f.core.settings();
+    s.queue_full_runs = false;
+    f.core.update_settings(s).unwrap();
+    assert_eq!(queue(&lead2), None, "switched off");
+    assert_eq!(queue(&tm.id), None, "switched off");
 }
 
 #[test]

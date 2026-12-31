@@ -47,6 +47,45 @@ HMUX_FULL_RUNS=1
 - **Every hmux on the machine must be up to date** (apps, daemons and the `hmux`
   command). An older one only knows slot 1, and would queue behind it.
 
+The number is also in Settings › General › Full runs at once (1 to 8). Saving
+there changes only the `HMUX_FULL_RUNS` line of `machine.conf` (or adds one at
+the end) and keeps every other line and comment; a linked `machine.conf` stays a
+link. A run that is already waiting reads the number again about once a second,
+so raising it lets it in; lowering it never stops a run that has started. When
+`HMUX_FULL_RUNS` is set in hmux's own environment it wins: the row says so and
+its buttons are off. hmux cannot see an `HMUX_FULL_RUNS` set only in a tab's
+shell, which still wins for the runs started from that shell.
+
+## Which chats are told to queue
+
+With Settings › General › Queue full test runs on (the default), new and
+restarted chats in every workspace on this Mac are told to start a whole suite
+as `hmux full-run -- <command>`, to run it in the background if their command
+tool has a time limit, that targeted tests don't need it, and to run the command
+directly if `hmux full-run` isn't available. Nothing is set up per workspace or
+repo. Open chats follow after a restart. The setting is `queueFullRuns` in
+hmux's `settings.json` (absent = on).
+
+| Chat | How it is told |
+| --- | --- |
+| Claude chat, teammate, Claude run on this Mac for a remote | hmux's MCP server `instructions` |
+| Claude Code terminal tab | hmux's MCP server `instructions` |
+| Codex chat | `systemPrompt` in append mode on `session/new` and `session/load`; codex-acp adds it after your own `developer_instructions` |
+| Grok chat | `_meta.rules` on `session/new` ("extra rules appended to the system prompt") |
+| A Claude chat's plain subagents | no MCP server of their own; the rule asks the chat to pass it on |
+| Ticket agents, reviewers, planners, plan checkers, mergers, Proof agents | not sent: their prompts already say what to run, switch on or off |
+
+Not told (gaps): Local (Ollama) chats, and `codex` or `grok` typed into a
+terminal tab.
+
+The Codex and Grok routes were checked against the bundled codex-acp 2.18.0
+source and Grok's agent-mode guide, and by tests of the exact fields hmux
+sends, not in a live session.
+
+A remote server's chats are told too, by default: its daemon has its own
+`settings.json` and `machine.conf`, and this Mac's two settings don't change
+the server's.
+
 ## cargo-nextest
 
 Optional. Where `cargo nextest --version` works, the checks run the Rust tests

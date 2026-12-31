@@ -220,15 +220,48 @@ impl AcpRuntime {
     }
 
     pub(super) fn new_session(&self, agent_id: &str, tab: &mut Tab) {
-        let cwd = self.cwd(agent_id);
         if let Some(conn) = tab.conn.as_mut() {
             Self::request(
                 conn,
                 "session/new",
                 Pending::New,
-                json!({"cwd": cwd, "mcpServers": self.mcp_servers(agent_id), "_meta": self.session_meta(agent_id)}),
+                self.session_params(agent_id, true),
             );
         }
+    }
+
+    /// The params of `session/new` (`new`) or `session/load`, without the
+    /// latter's `sessionId`. A Codex or Grok chat that is told to queue full
+    /// test runs gets the rule through its own system-prompt addition: Codex's
+    /// `systemPrompt` in append mode, Grok's `_meta.rules` (new sessions only).
+    pub(super) fn session_params(&self, agent_id: &str, new: bool) -> Value {
+        let mut params = json!({
+            "cwd": self.cwd(agent_id),
+            "mcpServers": self.mcp_servers(agent_id),
+            "_meta": self.session_meta(agent_id),
+        });
+        if !self.told_to_queue(agent_id) {
+            return params;
+        }
+        let agent = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref().map(|i| i.agent.clone()))
+            .unwrap_or_default();
+        let rule = hmux_core::full_run::chat_rule();
+        match agent.as_str() {
+            "codex" => {
+                params["systemPrompt"] =
+                    json!({"mode": "append", "content": [{"type": "text", "text": rule}]});
+            }
+            "grok" if new => {
+                if !params["_meta"].is_object() {
+                    params["_meta"] = json!({});
+                }
+                params["_meta"]["rules"] = json!(rule);
+            }
+            _ => {}
+        }
+        params
     }
 
     /// Which Claude Code settings the agent's session loads: none with "Use

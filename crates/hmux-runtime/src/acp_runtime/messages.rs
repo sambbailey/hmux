@@ -12,16 +12,10 @@ impl AcpRuntime {
         match self.session_id(agent_id).filter(|_| load && !force_new) {
             Some(sid) => {
                 tab.conv = Conversation::default();
-                let cwd = self.cwd(agent_id);
+                let mut params = self.session_params(agent_id, false);
+                params["sessionId"] = json!(sid);
                 if let Some(conn) = tab.conn.as_mut() {
-                    Self::request(
-                        conn,
-                        "session/load",
-                        Pending::Load,
-                        json!({
-                            "sessionId": sid, "cwd": cwd, "mcpServers": self.mcp_servers(agent_id), "_meta": self.session_meta(agent_id),
-                        }),
-                    );
+                    Self::request(conn, "session/load", Pending::Load, params);
                 }
             }
             None => self.new_session(agent_id, tab),

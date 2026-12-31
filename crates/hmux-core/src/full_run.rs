@@ -7,7 +7,9 @@ use std::fs::{File, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
 
 use crate::machine_conf;
 
@@ -22,7 +24,17 @@ pub const SLOT_ENV: &str = "HMUX_FULL_RUN_SLOT";
 /// How many full runs may go at once on this machine: an environment variable
 /// or a line of the settings file (see [`machine_conf`]).
 pub const RUNS_ENV: &str = "HMUX_FULL_RUNS";
-const MAX_RUNS: usize = 8;
+/// The most full runs a machine may allow at once.
+pub const MAX_RUNS: usize = 8;
+
+/// How to queue for a full run, for any agent. Ticket prompts add their own
+/// sentences after it; chats get [`chat_rule`].
+pub const QUEUE_RULE: &str = "Full test runs queue on this machine: start a whole suite as `hmux full-run -- <command>` (several commands: `hmux full-run -- sh -c '<commands>'`). It may wait for another run, so run it in the background if your command tool has a time limit. Targeted tests don't need it. If `hmux full-run` isn't available, run the command directly.";
+
+/// What every chat that is told to queue receives.
+pub fn chat_rule() -> String {
+    format!("{QUEUE_RULE} Pass this on to subagents you start.")
+}
 
 const POLL: Duration = Duration::from_millis(50);
 
@@ -58,6 +70,45 @@ pub fn parse_limit(value: Option<&str>) -> (usize, Option<String>) {
 /// This machine's number of slots, read now.
 pub fn limit() -> (usize, Option<String>) {
     parse_limit(machine_conf::value(RUNS_ENV).as_deref())
+}
+
+/// The number of full runs at once, as the settings show it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunsSetting {
+    pub runs: usize,
+    pub max: usize,
+    /// Set by [`RUNS_ENV`] in this process's environment, which wins over the file.
+    pub from_env: bool,
+    /// Why the value in use is not the one asked for.
+    pub note: Option<String>,
+}
+
+/// This machine's number of full runs at once, and where it comes from.
+pub fn setting() -> RunsSetting {
+    let env = machine_conf::env_value(RUNS_ENV);
+    let file = machine_conf::path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| machine_conf::value_in(&t, RUNS_ENV));
+    setting_from(env.as_deref(), file.as_deref())
+}
+
+fn setting_from(env: Option<&str>, file: Option<&str>) -> RunsSetting {
+    let (runs, note) = parse_limit(env.or(file));
+    RunsSetting {
+        runs,
+        max: MAX_RUNS,
+        from_env: env.is_some(),
+        note,
+    }
+}
+
+/// Save `runs` as this machine's number in the settings file at `path`.
+pub fn save_limit(path: &Path, runs: usize) -> anyhow::Result<()> {
+    if !(1..=MAX_RUNS).contains(&runs) {
+        anyhow::bail!("full runs at once must be 1 to {MAX_RUNS}");
+    }
+    machine_conf::save(path, RUNS_ENV, &runs.to_string())
 }
 
 /// The lock file of `slot`, counted from 1: `base` itself for the first, so an
@@ -200,16 +251,27 @@ pub fn try_take(
     Ok(None)
 }
 
-/// Wait for a slot. `Ok(None)` as soon as the run is no longer `wanted`.
+/// How often a waiting run reads the number of slots again.
+const LIMIT_EVERY: Duration = Duration::from_secs(1);
+
+/// Wait for one of `limit()` slots, read at the start and then about once a
+/// second, so a raised number lets a waiting run in. `Ok(None)` as soon as the
+/// run is no longer `wanted`.
 pub fn wait(
     base: &Path,
-    limit: usize,
+    limit: impl Fn() -> usize,
     what: &str,
     inherited: Option<&Inherited>,
     wanted: impl Fn() -> bool,
 ) -> io::Result<Option<Slot>> {
+    let mut n = limit();
+    let mut read = Instant::now();
     loop {
-        if let Some(slot) = try_take(base, limit, what, inherited)? {
+        if read.elapsed() >= LIMIT_EVERY {
+            n = limit();
+            read = Instant::now();
+        }
+        if let Some(slot) = try_take(base, n, what, inherited)? {
             return Ok(Some(slot));
         }
         if !wanted() {
@@ -317,7 +379,7 @@ mod tests {
     fn waiting_gives_up_when_no_longer_wanted() {
         let (_d, p) = lock();
         let _held = take(&p, 1, "other").unwrap();
-        assert!(wait(&p, 1, "me", None, || false).unwrap().is_none());
+        assert!(wait(&p, || 1, "me", None, || false).unwrap().is_none());
     }
 
     #[test]
@@ -333,6 +395,53 @@ mod tests {
                 format!("HMUX_FULL_RUNS={bad} is not 1 to 8: using 1")
             );
         }
+    }
+
+    #[test]
+    fn waiting_follows_a_raised_limit() {
+        let (_d, p) = lock();
+        let _held = take(&p, 1, "other").unwrap();
+        let limit = std::sync::atomic::AtomicUsize::new(1);
+        let turn = std::thread::scope(|s| {
+            let w = s.spawn(|| {
+                wait(
+                    &p,
+                    || limit.load(std::sync::atomic::Ordering::SeqCst),
+                    "me",
+                    None,
+                    || true,
+                )
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            limit.store(2, std::sync::atomic::Ordering::SeqCst);
+            w.join().unwrap().unwrap().unwrap()
+        });
+        assert_eq!(turn.slot, 2);
+    }
+
+    #[test]
+    fn save_limit_refuses_out_of_range() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("machine.conf");
+        for bad in [0, 9] {
+            let e = save_limit(&p, bad).unwrap_err();
+            assert_eq!(e.to_string(), "full runs at once must be 1 to 8");
+        }
+        assert!(!p.exists());
+        save_limit(&p, 3).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "HMUX_FULL_RUNS=3\n");
+    }
+
+    #[test]
+    fn the_setting_prefers_the_environment_and_reports_a_bad_value() {
+        let s = setting_from(Some("3"), Some("2"));
+        assert_eq!((s.runs, s.from_env, s.max, s.note), (3, true, 8, None));
+        let s = setting_from(None, Some("2"));
+        assert_eq!((s.runs, s.from_env), (2, false));
+        assert_eq!(setting_from(None, None).runs, 1);
+        let s = setting_from(None, Some("12"));
+        assert_eq!(s.runs, 1);
+        assert_eq!(s.note.unwrap(), "HMUX_FULL_RUNS=12 is not 1 to 8: using 1");
     }
 
     #[test]

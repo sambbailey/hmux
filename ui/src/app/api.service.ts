@@ -643,6 +643,16 @@ export interface AgentSetupDto {
 
 export type AlertSound = 'pop' | 'knock' | 'system';
 
+/** This machine's number of full test runs at once (`HMUX_FULL_RUNS` in machine.conf). */
+export interface FullRunsDto {
+  runs: number;
+  max: number;
+  /** Set by `HMUX_FULL_RUNS` in hmux's environment, which wins over the file. */
+  fromEnv: boolean;
+  /** Why the number in use is not the one asked for. */
+  note: string | null;
+}
+
 export interface SettingsDto {
   /** Extra flags appended to `claude` for new and restarted agents. */
   claudeArgs: string;
@@ -701,6 +711,8 @@ export interface SettingsDto {
   showSimulators?: boolean;
   /** With `showSimulators`: Claude may open them too; absent = on. */
   agentSimulators?: boolean;
+  /** New chats are told to queue whole test suites with `hmux full-run`; absent = on. */
+  queueFullRuns?: boolean;
   /** Agents may use the terminals linked to them; absent = on. */
   agentTerminals?: boolean;
   /** UI theme; `system` follows macOS between `themeDark` and `themeLight`. */
@@ -2118,6 +2130,14 @@ export class HmuxApi {
   /** Context windows (tokens) terminal Claude tabs reported, by model id: what Auto uses. */
   getContextWindows(): Promise<Record<string, number>> {
     return this.t.call<Record<string, number>>('get_context_windows');
+  }
+  /** This machine's number of full test runs at once. */
+  getFullRuns(): Promise<FullRunsDto> {
+    return this.t.call<FullRunsDto>('get_full_runs');
+  }
+  /** Save the number of full test runs at once in machine.conf; the setting as read again. */
+  setFullRuns(runs: number): Promise<FullRunsDto> {
+    return this.t.call<FullRunsDto>('set_full_runs', { runs });
   }
   /** This machine's CPU and memory; null where they cannot be read. */
   machineStats(): Promise<MachineStatsDto | null> {

@@ -26,8 +26,16 @@ pub struct CheckOutcome {
 /// full-run` shares. `None` as soon as the check is no longer `wanted`.
 pub fn slot(what: &str, wanted: impl Fn() -> bool) -> Option<Slot> {
     let inherited = full_run::inherited();
-    let limit = full_run_limit();
-    full_run::wait(&lock_path(), limit, what, inherited.as_ref(), wanted).unwrap_or_else(|e| {
+    // Read once here so a bad value is logged once; the wait reads it again.
+    full_run_limit();
+    full_run::wait(
+        &lock_path(),
+        current_limit,
+        what,
+        inherited.as_ref(),
+        wanted,
+    )
+    .unwrap_or_else(|e| {
         crate::eventlog::log(format!("full-run queue unusable, running anyway: {e}"));
         Some(Slot::unqueued())
     })
@@ -46,6 +54,17 @@ pub(crate) fn full_run_limit() -> usize {
 /// A developer's own settings must not change the tests.
 #[cfg(test)]
 pub(crate) fn full_run_limit() -> usize {
+    1
+}
+
+/// The number again, while waiting, without logging.
+#[cfg(not(test))]
+fn current_limit() -> usize {
+    full_run::limit().0
+}
+
+#[cfg(test)]
+fn current_limit() -> usize {
     1
 }
 
@@ -242,7 +261,7 @@ mod tests {
 
     #[test]
     fn a_check_waits_for_another_full_run() {
-        let other = full_run::wait(&lock_path(), 1, "an agent", None, || true)
+        let other = full_run::wait(&lock_path(), || 1, "an agent", None, || true)
             .unwrap()
             .unwrap();
         let (tx, rx) = std::sync::mpsc::channel();

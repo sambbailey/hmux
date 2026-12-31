@@ -1064,8 +1064,9 @@ fn reply_of(data: Option<&Value>) -> Reply {
 /// names until a tool is looked up, so what the board can do must be said here.
 const BOARD_INSTRUCTIONS: &str = "This workspace has a ticket board. If work has to wait for a ticket, offer to create a ticket that starts after it (board_create with after: \"T-3\"), or set after on an existing Backlog ticket with board_update. It then starts by itself when the board starts tickets automatically. Never tell the user to come back and say when. A ticket can wait for one ticket, not for a branch. For work that repeats, the board has schedules (board_schedule_list, board_schedule_create). A workspace linked to another machine has a board there too: board_list names it, and every board tool takes machine to use it.";
 
-/// The `initialize` result for a tab offered `tools`.
-fn hello(protocol: &str, tools: &Value) -> Value {
+/// The `initialize` result for a tab offered `tools`, told to queue full test
+/// runs when `queue`.
+fn hello(protocol: &str, tools: &Value, queue: bool) -> Value {
     let mut v = json!({
         "protocolVersion": protocol,
         "capabilities": {"tools": {}},
@@ -1074,8 +1075,15 @@ fn hello(protocol: &str, tools: &Value) -> Value {
     let board = tools
         .as_array()
         .is_some_and(|t| t.iter().any(|t| t["name"] == "board_create"));
+    let mut parts = Vec::new();
+    if queue {
+        parts.push(hmux_core::full_run::chat_rule());
+    }
     if board {
-        v["instructions"] = json!(BOARD_INSTRUCTIONS);
+        parts.push(BOARD_INSTRUCTIONS.to_string());
+    }
+    if !parts.is_empty() {
+        v["instructions"] = json!(parts.join("\n\n"));
     }
     v
 }
@@ -1088,6 +1096,7 @@ pub fn serve(
     input: impl BufRead,
     out: &mut (impl Write + Send),
     tools: &Value,
+    queue: bool,
     call: &(dyn Fn(&str, &Value) -> Result<Reply, String> + Sync),
 ) {
     let out = std::sync::Mutex::new(out);
@@ -1109,7 +1118,9 @@ pub fn serve(
                     let protocol = msg["params"]["protocolVersion"]
                         .as_str()
                         .unwrap_or("2024-11-05");
-                    reply(json!({"jsonrpc": "2.0", "id": id, "result": hello(protocol, tools)}))
+                    reply(
+                        json!({"jsonrpc": "2.0", "id": id, "result": hello(protocol, tools, queue)}),
+                    )
                 }
                 "ping" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
                 "tools/list" => {
@@ -1207,6 +1218,8 @@ struct Settings {
     token: String,
     role: String,
     features: String,
+    /// Tell the chat to queue full test runs.
+    queue: bool,
 }
 
 impl Settings {
@@ -1218,6 +1231,7 @@ impl Settings {
             token: var("MCP_TOKEN"),
             role: var("MCP_ROLE"),
             features: var("MCP_FEATURES"),
+            queue: var("MCP_QUEUE") == "1",
         }
     }
 }
@@ -1257,12 +1271,14 @@ pub fn run() -> i32 {
         token,
         role,
         features,
+        queue,
     } = settings;
     let mut stdout = std::io::stdout();
     serve(
         input,
         &mut stdout,
         &tools_for(&role, &features),
+        queue,
         &|name, args| {
             forward(
                 Path::new(&socket),
@@ -1288,7 +1304,13 @@ mod tests {
     ) -> Vec<Value> {
         let input = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
         let mut out = Vec::new();
-        serve(input.as_bytes(), &mut out, &tools_for("lead", ""), call);
+        serve(
+            input.as_bytes(),
+            &mut out,
+            &tools_for("lead", ""),
+            false,
+            call,
+        );
         String::from_utf8(out)
             .unwrap()
             .lines()
@@ -1306,6 +1328,7 @@ mod tests {
             input.as_bytes(),
             &mut out,
             &tools_for(role, features),
+            false,
             &|_, _| Ok(Reply::default()),
         );
         let v: Value =
@@ -1318,6 +1341,7 @@ mod tests {
         let header = json!({"env": {
             "HMUX_SOCKET": "/s", "HMUX_AGENT_ID": "a1", "HMUX_MCP_TOKEN": "t",
             "HMUX_MCP_ROLE": "lead", "HMUX_MCP_FEATURES": "board",
+            "HMUX_MCP_QUEUE": "1",
         }});
         let mut input = std::io::Cursor::new(format!("{header}\nrest\n"));
         let env = header_env(&mut input).unwrap();
@@ -1326,6 +1350,8 @@ mod tests {
             [s.socket, s.agent_id, s.token, s.role, s.features],
             ["/s", "a1", "t", "lead", "board"]
         );
+        assert!(s.queue);
+        assert!(!Settings::from(|_| None).queue);
         // Only the header is read: what follows is MCP.
         let mut rest = String::new();
         input.read_line(&mut rest).unwrap();
@@ -2095,7 +2121,7 @@ mod tests {
     #[test]
     fn only_chats_with_the_board_are_told_a_ticket_can_wait() {
         let told = |role: &str, features: &str| {
-            hello("2025-03-26", &tools_for(role, features))["instructions"].clone()
+            hello("2025-03-26", &tools_for(role, features), false)["instructions"].clone()
         };
         for role in ["lead", "tab"] {
             let text = told(role, "board");
@@ -2116,6 +2142,48 @@ mod tests {
         let create = tools.iter().find(|t| t["name"] == "board_create").unwrap();
         let text = create["description"].as_str().unwrap();
         assert!(text.contains("pass after"), "{text}");
+    }
+
+    #[test]
+    fn every_chat_is_told_to_queue() {
+        let told = |role: &str, features: &str, queue: bool| {
+            hello("2025-03-26", &tools_for(role, features), queue)["instructions"].clone()
+        };
+        for (role, features) in [
+            ("lead", ""),
+            ("lead", "board"),
+            ("tab", ""),
+            ("tab", "board"),
+            ("teammate", "teams"),
+        ] {
+            let text = told(role, features, true);
+            let text = text.as_str().unwrap_or_default();
+            assert!(
+                text.contains("hmux full-run -- <command>"),
+                "{role}: {text}"
+            );
+            assert!(text.contains("Pass this on to subagents"), "{role}: {text}");
+            let board = features == "board";
+            assert_eq!(
+                text.contains("board_create with after"),
+                board,
+                "{role}: {text}"
+            );
+            if board {
+                assert!(text.starts_with("Full test runs queue"), "{text}");
+                assert!(
+                    text.contains(".\n\nThis workspace has a ticket board"),
+                    "{text}"
+                );
+            }
+            assert!(text.chars().count() < 2000, "{}", text.len());
+            let today = if board {
+                json!(BOARD_INSTRUCTIONS)
+            } else {
+                Value::Null
+            };
+            assert_eq!(told(role, features, false), today, "{role}");
+        }
     }
 
     #[test]
