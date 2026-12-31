@@ -38,6 +38,8 @@ impl TicketEngine {
                 return;
             }
         };
+        // First: resuming a tab below reads them.
+        self.restore_picks(&projects);
         for project in projects {
             self.recover_combines(&project);
             match self.with_db(|db| db.tickets(&project)) {
@@ -56,6 +58,36 @@ impl TicketEngine {
             self.sweep_orphans(&project);
             self.reconcile_auto_plans(&project);
             self.after(&project);
+        }
+    }
+
+    /// Give every active run's agent the mode, model and effort of its run:
+    /// a tab keeps them only in memory.
+    fn restore_picks(&self, projects: &[String]) {
+        for project in projects {
+            let runs: anyhow::Result<Vec<Run>> = self.with_db(|db| {
+                let mut runs = Vec::new();
+                for t in db.tickets(project)? {
+                    if matches!(
+                        t.state,
+                        TicketState::InProgress | TicketState::Blocked | TicketState::Review
+                    ) {
+                        runs.extend(db.active_run(project, t.id)?);
+                    }
+                }
+                Ok(runs)
+            });
+            // Outside the database lock: the host takes its own.
+            match runs {
+                Ok(runs) => {
+                    for run in runs {
+                        if let Some(cfg) = snapshot(&run) {
+                            self.host().restore_picks(&run.agent_id, &cfg);
+                        }
+                    }
+                }
+                Err(e) => eventlog::log(format!("reconcile {project}: picks not restored: {e:#}")),
+            }
         }
     }
 
