@@ -13,11 +13,24 @@ Status: approved by the owner 2026-12-29. Builds on `2026-12-29-at-agents-design
 - `ask_agent` returns at once. When that turn ends, its final message comes back to Claude and wakes it, as a background subagent's does today. A failed or stopped turn is reported too.
 - Both tabs show the exchange, marked with who sent it.
 - The other agent is told the message comes from another agent, not from the owner. Permission prompts and questions in its tab still go to the owner; Claude can't answer them.
-- Without an `@` from the owner, Claude can't message a tab.
+- Without an `@` from the owner, Claude can't message a tab, unless the board setting below is on and the tab is building a ticket (T-54).
+
+## Ticket agents without an @ (T-54)
+
+The owner told a chat to message a ticket's agent and was refused, because only an `@` gave permission.
+
+- **Setting:** "Chats can message ticket agents" (`chats_message_ticket_agents`), per workspace with a global default, off by default. Messages use the other agent's account. Read live on every call, so turning it off works at once and an open chat can use it at once.
+- **Who may use it:** a Claude tab's lead that is a plain chat and never worked a ticket. Not ticket agents, reviewers, planners, plan checkers, mergers, subagents, teammates or other agent kinds.
+- **Whom:** the agent of a ticket's active run (an epic's lead included) in the chat's own workspace.
+- **Naming it:** by ticket (`T-44`, `T-18.1`; a bare number is not one), id or tab name. A ticket with no running agent, or no such ticket, is refused with a message saying so.
+- **Limit:** 3 messages to an agent per message from the owner. Only the owner writing in the asking chat restarts the count. A reply's wake does not, although it is delivered as the owner's prompt, so two agents cannot keep each other going. With an `@` as well, the limit is still 3, not 6.
+- **Unchanged:** an `@` works as before, setting on or off. So do the 90% usage stop, one open question per agent, the sender shown in both tabs, and permission prompts and questions going to the owner.
+- **Texts:** the `ask_agent` description tells Claude to message a ticket agent only when the owner asks for it or has agreed to it. With the setting off, the refusal to such a chat names the setting.
+- **Not included:** other workspaces, linked remotes, a setting for the limits.
 
 ## Usage
 
-1. **Three messages per `@`.** After that the tool refuses and Claude reports to the owner. `@` it again for three more. This also stops endless back-and-forth.
+1. **Three messages per `@`.** After that the tool refuses and Claude reports to the owner. `@` it again for three more. This also stops endless back-and-forth. Under the board setting (T-54, below) it is three per message from the owner.
 2. **Stop near a limit.** If any known window of the target's account is at 90% or more, and has not reset since, the message is not sent. Claude is told which limit and when it resets, and tells the owner. The owner can still type in that tab.
 3. **Unknown never blocks.** Codex and Grok limits come from `agent_limits`, Claude's from `usage_poller`. The tool result says when usage is unknown.
 4. **Claude sees what is left.** Each `ask_agent` result includes the target's usage, for example `Codex: session 41% used, week 63% used`, with the reading's age.
@@ -38,7 +51,7 @@ One cost remains: a message to a tab with a long chat makes that agent process i
 - The grant (asker, target, messages left) is made when a message with an agent chip is sent, and saved so it survives a restart. The message tells Claude the target's id.
 - `finish_turn` returns early for a tab with no parent, so the asker is saved with the turn, and the reply goes through the existing `pending_wakes`. A new `NoteKind` says "agent", not "subagent".
 - Only the turn started by the ask is reported back, never turns the owner starts in that tab.
-- Checked at send time: same workspace, target still open, grant left, usage. A refused or failed send does not use up a message.
+- Checked at send time: same workspace, target still open, grant left (or the board setting, T-54), usage. A refused or failed send does not use up a message.
 - Marking the sender reuses the look of today's notes. Anything new gets a mock first.
 
 ## Checks

@@ -3559,3 +3559,45 @@ fn an_open_must_ask_carries_its_label() {
         assert_eq!(open.must_ask.as_deref(), Some(label), "{tool}");
     }
 }
+
+#[test]
+fn agent_of_ticket_finds_the_building_agent() {
+    let Some(e) = env(json!({})) else { return };
+    let found = |t: &str| e.eng.agent_of_ticket(P, t);
+    assert_eq!(found("T-1"), Some(Ok(agent(&e, 1))));
+    assert_eq!(found(" t-1 "), Some(Ok(agent(&e, 1))));
+    assert_eq!(found("1"), None);
+    assert_eq!(found("widget"), None);
+    assert_eq!(
+        found("T-99"),
+        Some(Err("There is no T-99 on this board.".into()))
+    );
+
+    let Some(e) = epic_env(json!({})) else { return };
+    assert_eq!(e.eng.agent_of_ticket(P, "T-1.1"), Some(Ok(agent(&e, 2))));
+}
+
+#[test]
+fn agent_of_ticket_says_when_nobody_works_on_it() {
+    let Some(e) = env_with(json!({"auto_start": false}), true) else {
+        return;
+    };
+    assert_eq!(
+        e.eng.agent_of_ticket(P, "T-1"),
+        Some(Err(
+            "T-1 has no running agent, so nothing was sent. Tell the user.".into()
+        ))
+    );
+}
+
+#[test]
+fn chats_message_ticket_agents_reads_the_live_config() {
+    let Some(e) = env(json!({})) else { return };
+    assert!(!e.eng.chats_message_ticket_agents(P));
+    e.eng
+        .with_db(|db| {
+            config::save_override(db, Some(P), &json!({"chats_message_ticket_agents": true}))
+        })
+        .unwrap();
+    assert!(e.eng.chats_message_ticket_agents(P));
+}

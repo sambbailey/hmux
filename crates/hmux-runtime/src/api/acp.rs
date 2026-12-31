@@ -50,6 +50,8 @@ pub fn acp_prompt<H: Host>(host: &H, a: PromptArgs) -> Result<(), String> {
         engine.on_owner_message(&a.agent_id, a.text.trim());
     }
     let rt = acp(host.state())?;
+    // The owner wrote here (only typed messages come this way, never a wake).
+    rt.owner_wrote(&a.agent_id);
     // Before the prompt, which carries the note saying who may be asked.
     rt.grant_asks(&a.agent_id, &a.mentions.unwrap_or_default());
     rt.prompt_with_files(&a.agent_id, a.text.trim(), &files)

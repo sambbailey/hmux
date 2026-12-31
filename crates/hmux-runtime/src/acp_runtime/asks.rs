@@ -1,6 +1,8 @@
 //! `ask_agent`: a Claude tab messages an agent the owner mentioned with @, in
-//! that agent's own tab, and is woken by its answer. The mention is the
-//! permission and allows [`ASKS_PER_MENTION`] messages. Text is never logged.
+//! that agent's own tab, and is woken by its answer. The permission is the
+//! mention, or the board setting "Chats can message ticket agents" for the
+//! agent building a ticket; either allows [`ASKS_PER_MENTION`] messages (per
+//! mention, or per message from the owner). Text is never logged.
 
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
@@ -25,6 +27,12 @@ const REVIVAL_STARTS_WITHIN: Duration = Duration::from_secs(10);
 fn asks_mut<'a>(store: &'a mut Store, asker: &str) -> Option<&'a mut Vec<AskGrant>> {
     let a = store.agent_mut(&AgentId(asker.to_string()))?;
     Some(&mut a.acp.as_mut()?.asks)
+}
+
+fn not_a_ticket_agent(who: &str) -> String {
+    format!(
+        "The user has not mentioned \"{who}\" in this chat, and it is not an agent working on a ticket in this workspace. Ask them to type @ and pick it."
+    )
 }
 
 fn save(store: &Store) {
@@ -120,17 +128,40 @@ impl AcpRuntime {
                     g.left = ASKS_PER_MENTION;
                     g.name = name;
                     g.untold = true;
+                    g.by_setting = false;
+                    g.asked = 0;
                 }
                 None => info.asks.push(AskGrant {
                     agent: id,
                     name,
                     left: ASKS_PER_MENTION,
                     untold: true,
+                    asked: 0,
+                    by_setting: false,
                     waiting: None,
                 }),
             }
         }
         save(&store);
+    }
+
+    /// The owner wrote in `asker`: the count of messages starts again. Only for
+    /// typed messages (`acp_prompt`): a reply's wake is delivered as the
+    /// owner's too, and must not let two agents keep each other going.
+    pub fn owner_wrote(&self, asker: &str) {
+        let mut store = lock(&self.0.core.store);
+        let Some(asks) = asks_mut(&mut store, asker) else {
+            return;
+        };
+        let mut changed = false;
+        for g in asks.iter_mut() {
+            changed |= std::mem::take(&mut g.asked) != 0;
+        }
+        let before = asks.len();
+        asks.retain(|g| !g.by_setting || g.left > 0 || g.waiting.is_some());
+        if changed || asks.len() != before {
+            save(&store);
+        }
     }
 
     /// Who this Claude tab may message, for the mentions it was not told of yet.
@@ -163,42 +194,147 @@ impl AcpRuntime {
         }
     }
 
-    /// The mentioned agent `who` (id or name) means.
+    /// Whether `me` is a chat the board setting can cover: a Claude tab's lead,
+    /// a plain chat, never one that worked a ticket or checks a plan.
+    /// Asks the ticket engine: never call it under the store lock.
+    fn may_use_setting(&self, me: &Agent) -> bool {
+        me.acp.as_ref().is_some_and(|i| i.is_claude())
+            && self.caller_role(&me.id.0) == Some(CallerRole::Lead)
+            && self.is_plain_chat(me)
+            && self
+                .ticket_tools()
+                .is_some_and(|t| !t.is_plan_checker(&me.id.0) && !t.has_ticket_history(&me.id.0))
+    }
+
+    /// Whether `me` can use the setting and it is on for its workspace now.
+    fn setting_on(&self, me: &Agent) -> bool {
+        self.may_use_setting(me)
+            && self
+                .ticket_tools()
+                .is_some_and(|t| t.chats_message_ticket_agents(&me.workspace_id.0))
+    }
+
+    /// Whether the setting lets `me` message `target` without an @.
+    /// Never call it under the store lock.
+    fn setting_covers(&self, me: &Agent, target: &Agent) -> bool {
+        self.setting_on(me)
+            && target.workspace_id == me.workspace_id
+            && self.can_be_asked(target)
+            && self
+                .ticket_tools()
+                .is_some_and(|t| t.is_ticket_agent(&target.id.0))
+    }
+
+    /// The agent `who` means: a mentioned one (id or name), or with the setting
+    /// on, the agent building a ticket (`T-44`, id or name).
     fn resolve_ask(&self, asker: &str, who: &str) -> Result<AskGrant, String> {
-        let store = lock(&self.0.core.store);
-        let asks = store
-            .agent(&AgentId(asker.to_string()))
-            .and_then(|a| a.acp.as_ref())
-            .map(|i| i.asks.clone())
-            .unwrap_or_default();
+        // Copies: the ticket engine is asked about them, never under the store lock.
+        let (me, mut asks, agents) = {
+            let store = lock(&self.0.core.store);
+            let me = store.agent(&AgentId(asker.to_string())).cloned();
+            let asks = me
+                .as_ref()
+                .and_then(|a| a.acp.as_ref())
+                .map(|i| i.asks.clone())
+                .unwrap_or_default();
+            let agents: Vec<Agent> = store
+                .workspaces
+                .iter()
+                .flat_map(|w| &w.agents)
+                .cloned()
+                .collect();
+            (me, asks, agents)
+        };
+        let me = me.ok_or("This tab is gone.")?;
+        let may_use = self.may_use_setting(&me);
+        let on = may_use && self.setting_on(&me);
+        // An entry the setting made does not count while it is off.
+        asks.retain(|g| !g.by_setting || on);
         if let Some(g) = asks.iter().find(|g| g.agent == who) {
             return Ok(g.clone());
         }
+        let new_grant = |to: &str| {
+            asks.iter()
+                .find(|g| g.agent == to)
+                .cloned()
+                .unwrap_or_else(|| AskGrant {
+                    agent: to.to_string(),
+                    name: agents
+                        .iter()
+                        .find(|a| a.id.0 == to)
+                        .map_or_else(|| who.to_string(), |a| a.name.clone()),
+                    left: 0,
+                    untold: false,
+                    asked: 0,
+                    by_setting: true,
+                    waiting: None,
+                })
+        };
+        let ticket = if on {
+            self.ticket_tools()
+                .and_then(|t| t.agent_of_ticket(&me.workspace_id.0, who))
+        } else {
+            None
+        };
+        let no_agent = match ticket {
+            Some(Ok(to)) => return Ok(new_grant(&to)),
+            Some(Err(why)) => Some(why),
+            None => None,
+        };
         let name = |g: &AskGrant| {
-            store
-                .agent(&AgentId(g.agent.clone()))
+            agents
+                .iter()
+                .find(|a| a.id.0 == g.agent)
                 .map_or_else(|| g.name.clone(), |a| a.name.clone())
         };
-        let mut named = asks
+        let named: Vec<&AskGrant> = asks
             .iter()
-            .filter(|g| name(g).eq_ignore_ascii_case(who) || g.name.eq_ignore_ascii_case(who));
-        match (named.next(), named.next()) {
-            (Some(g), None) => Ok(g.clone()),
-            (Some(a), Some(b)) => {
-                let ids: Vec<&str> = [a, b]
-                    .into_iter()
-                    .chain(named)
-                    .map(|g| g.agent.as_str())
-                    .collect();
-                Err(format!(
+            .filter(|g| name(g).eq_ignore_ascii_case(who) || g.name.eq_ignore_ascii_case(who))
+            .collect();
+        match named[..] {
+            [g] => return Ok(g.clone()),
+            [] => {}
+            _ => {
+                let ids: Vec<&str> = named.iter().map(|g| g.agent.as_str()).collect();
+                return Err(format!(
                     "The user mentioned more than one agent named \"{who}\": use its id ({}).",
                     ids.join(" or ")
-                ))
+                ));
             }
-            _ => Err(format!(
-                "The user has not mentioned an agent \"{who}\" in this chat. Ask them to type @ and pick it."
-            )),
         }
+        if let Some(why) = no_agent {
+            return Err(why);
+        }
+        if on {
+            let theirs: Vec<&Agent> = agents
+                .iter()
+                .filter(|a| a.id.0 != asker && self.setting_covers(&me, a))
+                .collect();
+            if let Some(a) = theirs.iter().find(|a| a.id.0 == who) {
+                return Ok(new_grant(&a.id.0));
+            }
+            let named: Vec<&str> = theirs
+                .iter()
+                .filter(|a| a.name.eq_ignore_ascii_case(who))
+                .map(|a| a.id.0.as_str())
+                .collect();
+            return match named[..] {
+                [id] => Ok(new_grant(id)),
+                [] => Err(not_a_ticket_agent(who)),
+                _ => Err(format!(
+                    "More than one agent working on a ticket is named \"{who}\": use its id ({}).",
+                    named.join(" or ")
+                )),
+            };
+        }
+        let fix = if may_use {
+            ", or to turn on \"Chats can message ticket agents\" in this workspace's board settings"
+        } else {
+            ""
+        };
+        Err(format!(
+            "The user has not mentioned an agent \"{who}\" in this chat. Ask them to type @ and pick it{fix}."
+        ))
     }
 
     /// `asker` messages the mentioned agent `who`. The result, or why nothing
@@ -222,6 +358,8 @@ impl AcpRuntime {
         if target.workspace_id != me.workspace_id || !self.can_be_asked(&target) {
             return Err(format!("Agent \"{}\" can't be messaged.", target.name));
         }
+        let covered = self.setting_covers(&me, &target);
+        let may_send = move |g: &AskGrant| g.left > 0 || covered && g.asked < ASKS_PER_MENTION;
         let (from, name) = (me.name, target.name);
         // Another Mac's account pays for a `run_on` tab: this machine's says nothing of it.
         let elsewhere = target.acp.as_ref().is_some_and(|i| i.run_on.is_some());
@@ -231,7 +369,15 @@ impl AcpRuntime {
                 "Agent \"{name}\" has not answered your last message yet. You will be told when it does."
             ));
         }
-        if grant.left == 0 {
+        if !may_send(&grant) {
+            if covered {
+                return Err(format!(
+                    "You have sent \"{name}\" {ASKS_PER_MENTION} messages since the user last wrote here. Tell the user where things stand; you can message it again after they write."
+                ));
+            }
+            if grant.by_setting {
+                return Err(not_a_ticket_agent(&name));
+            }
             return Err(format!(
                 "You have used the {ASKS_PER_MENTION} messages this mention allowed. Tell the user where things stand; they can mention \"{name}\" again for more."
             ));
@@ -256,7 +402,7 @@ impl AcpRuntime {
             }
         };
         // Saved before it goes out, so an answer always finds who asked.
-        let n = {
+        let (n, took, left) = {
             let mut store = lock(&self.0.core.store);
             let last = store
                 .workspaces
@@ -269,14 +415,28 @@ impl AcpRuntime {
                 .unwrap_or(0);
             // A time, so that [`Self::sweep_asks`] knows its age; and never one in use.
             let n = now_ms().max(last + 1);
-            let g = asks_mut(&mut store, asker)
-                .and_then(|l| l.iter_mut().find(|g| g.agent == to))
-                .filter(|g| g.waiting.is_none() && g.left > 0)
+            let asks = asks_mut(&mut store, asker).ok_or("This tab is gone.")?;
+            // The setting's first message to it: saved with the message it takes.
+            if grant.by_setting && !asks.iter().any(|g| g.agent == to) {
+                asks.push(grant.clone());
+            }
+            let g = asks
+                .iter_mut()
+                .find(|g| g.agent == to)
+                .filter(|g| g.waiting.is_none() && may_send(g))
                 .ok_or("Another message to it is already on its way.")?;
-            g.left -= 1;
+            let took = u8::from(g.left > 0);
+            g.left -= took;
+            g.asked = g.asked.saturating_add(1);
             g.waiting = Some(n);
+            let by_setting = if covered {
+                ASKS_PER_MENTION.saturating_sub(g.asked)
+            } else {
+                0
+            };
+            let left = g.left.max(by_setting);
             save(&store);
-            n
+            (n, took, left)
         };
         let note = render_note(&NoteKind::AgentAsked {
             from,
@@ -287,19 +447,25 @@ impl AcpRuntime {
             if let Some(g) = asks_mut(&mut store, asker)
                 .and_then(|l| l.iter_mut().find(|g| g.waiting == Some(n)))
             {
-                g.left += 1;
+                g.left += took;
+                g.asked = g.asked.saturating_sub(1);
                 g.waiting = None;
             }
             save(&store);
             return Err(format!("Not sent to \"{name}\": {e}"));
         }
         eventlog::log(format!("acp {asker} asked {to}"));
+        let left = match left {
+            1 => "1 message".to_string(),
+            n => format!("{n} messages"),
+        };
+        let until = if covered {
+            "until the user writes again"
+        } else {
+            "for this mention"
+        };
         Ok(format!(
-            "Sent to \"{name}\". You will be told when it answers; don't wait or check. {usage} {} left for this mention.",
-            match grant.left - 1 {
-                1 => "1 message".to_string(),
-                n => format!("{n} messages"),
-            }
+            "Sent to \"{name}\". You will be told when it answers; don't wait or check. {usage} {left} left {until}."
         ))
     }
 
